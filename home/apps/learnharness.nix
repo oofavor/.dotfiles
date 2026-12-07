@@ -8,10 +8,10 @@ let
   # Not in nixpkgs: the upstream AppImage, wrapped. In-app updates can't touch the
   # store; scripts/update-learnharness.sh bumps version + hash (weekly PR, `just update`).
   pname = "learnharness";
-  version = "0.7.0";
+  version = "0.8.0";
   src = pkgs.fetchurl {
     url = "https://github.com/amosblomqvist/learnharness/releases/download/v${version}/LearnHarness-${version}-x86_64.AppImage";
-    hash = "sha256-dyteBNOAy+inKnXb/yaa62pH9NRFJxGx2oBZqHIGdhM=";
+    hash = "sha256-r3ibkQGXV3fXKaoE120msGuNsU86vNiuoVhVfGFPoLo=";
   };
   contents = pkgs.appimageTools.extractType2 { inherit pname version src; };
 
