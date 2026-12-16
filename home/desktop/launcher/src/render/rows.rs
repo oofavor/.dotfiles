@@ -560,53 +560,8 @@ impl Renderer {
                 && rx - lx > 150.0
             {
                 let bar_w = 88.0;
-                let bar_h = 3.0;
                 let bar_x = rx - bar_w;
-                let bar_y = ry + (row_h - bar_h) * 0.5;
-                let frac = (value as f32 / 100.0).clamp(0.0, 1.0);
-                let fill_w = (bar_w * frac).clamp(0.0, bar_w);
-
-                fill_rounded_rect(
-                    pixmap,
-                    scale,
-                    bar_x,
-                    bar_y,
-                    bar_w,
-                    bar_h,
-                    1.5,
-                    t.fg.alpha(if is_selected { 0.16 } else { 0.10 }),
-                );
-                if fill_w > 0.5 {
-                    let fill_col = if dimmed {
-                        t.dim.alpha(0.55)
-                    } else if is_selected {
-                        t.accent
-                    } else {
-                        t.accent.alpha(0.78)
-                    };
-                    fill_rounded_rect(pixmap, scale, bar_x, bar_y, fill_w, bar_h, 1.5, fill_col);
-                }
-                let thumb_w = 2.0;
-                let thumb_h = 10.0;
-                let thumb_x =
-                    (bar_x + fill_w - thumb_w * 0.5).clamp(bar_x, bar_x + bar_w - thumb_w);
-                let thumb_y = ry + (row_h - thumb_h) * 0.5;
-                fill_rounded_rect(
-                    pixmap,
-                    scale,
-                    thumb_x,
-                    thumb_y,
-                    thumb_w,
-                    thumb_h,
-                    1.0,
-                    if dimmed {
-                        t.dim
-                    } else if is_selected {
-                        t.text_strong
-                    } else {
-                        t.fg.alpha(0.75)
-                    },
-                );
+                Self::draw_level_track(pixmap, scale, t, bar_x, ry, bar_w, row_h, value, dimmed, is_selected);
                 if matches!(item.action, ItemAction::AdjustLevel { .. }) {
                     hits.targets.push((
                         LogicalRect {
@@ -836,5 +791,56 @@ impl Renderer {
                 }
             }
         }
+    }
+}
+
+impl Renderer {
+    pub(super) fn draw_level_track(pixmap: &mut Pixmap, scale: f32, t: &crate::config::Theme,
+        bar_x: f32, ry: f32, bar_w: f32, row_h: f32, value: u8, dimmed: bool, is_selected: bool) {
+        let bar_h = 3.0;
+        let bar_y = ry + (row_h - bar_h) * 0.5;
+        let frac = (value as f32 / 100.0).clamp(0.0, 1.0);
+        let fill_w = (bar_w * frac).clamp(0.0, bar_w);
+        fill_rounded_rect(
+            pixmap,
+            scale,
+            bar_x,
+            bar_y,
+            bar_w,
+            bar_h,
+            1.5,
+            t.fg.alpha(if is_selected { 0.16 } else { 0.10 }),
+        );
+        if fill_w > 0.5 {
+            let fill_col = if dimmed {
+                t.dim.alpha(0.55)
+            } else if is_selected {
+                t.accent
+            } else {
+                t.accent.alpha(0.78)
+            };
+            fill_rounded_rect(pixmap, scale, bar_x, bar_y, fill_w, bar_h, 1.5, fill_col);
+        }
+        let thumb_w = 2.0;
+        let thumb_h = 10.0;
+        let thumb_x =
+            (bar_x + fill_w - thumb_w * 0.5).clamp(bar_x, bar_x + bar_w - thumb_w);
+        let thumb_y = ry + (row_h - thumb_h) * 0.5;
+        fill_rounded_rect(
+            pixmap,
+            scale,
+            thumb_x,
+            thumb_y,
+            thumb_w,
+            thumb_h,
+            1.0,
+            if dimmed {
+                t.dim
+            } else if is_selected {
+                t.text_strong
+            } else {
+                t.fg.alpha(0.75)
+            },
+        );
     }
 }

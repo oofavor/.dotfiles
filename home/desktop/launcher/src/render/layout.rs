@@ -200,7 +200,7 @@ pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> Sh
     let preview = state.preview_visible() && !state.show_help;
     // A preview divides the existing sheet; it never resizes the surface.
     let dashboard = state.dashboard() && !state.show_help;
-    let sheet_w = (screen_w - 32).clamp(320, if dashboard { 744 } else { 840 });
+    let sheet_w = (screen_w - 32).clamp(320, 840);
     let preview_w = if preview && sheet_w >= MIN_PREVIEW_WIDTH {
         (sheet_w as f32 * 0.41).round() as i32
     } else {
@@ -216,7 +216,7 @@ pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> Sh
     // Keep the surface and cached chrome stable as the result count changes.
     let mut body_h = body_height(state, screen_h);
     if dashboard {
-        body_h = body_h.min(if state.items.len() > crate::state::dashboard::MEDIA { 396 } else { 316 });
+        body_h = body_h.min(if state.items.len() > crate::state::dashboard::MEDIA { 322 } else { 254 });
     }
     let footer_y = INPUT_H + 1 + body_h + 1;
     let sheet_h = footer_y + FOOTER_H;

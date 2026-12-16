@@ -115,6 +115,16 @@ impl LauncherState {
         let Some(item) = self.items.get(self.selected) else {
             return String::new();
         };
+        if self.dashboard() {
+            return match self.selected {
+                0 => "Open Wi-Fi", 1 => "Open Bluetooth", 2 => "Open Power",
+                3 => "Open Audio", 4 => "Open Display",
+                5..=7 if !self.shell_online => "",
+                5..=7 if item.badge == "On" => "Turn off",
+                5..=7 => "Turn on",
+                _ => &item.name,
+            }.into();
+        }
         match item.kind {
             ItemKind::App => "Open".into(),
             ItemKind::Window => "Focus".into(),
@@ -259,6 +269,16 @@ impl LauncherState {
         if !self.armed.is_empty() { return String::new(); }
         if self.pending_network.is_some() { return "Alt+H  Show / hide".into(); }
         if let Some(status) = self.effects.status() { return status; }
+        if self.dashboard() {
+            return match self.selected {
+                0 if self.sys.wifi.available => "Space  Toggle Wi-Fi",
+                1 if self.sys.bluetooth.available => "Space  Toggle Bluetooth",
+                3 if self.levels.volume_available => "←→  Adjust   ·   Space  Mute",
+                4 if self.levels.brightness_available => "←→  Adjust",
+                5..=7 if !self.shell_online => "Shell unavailable",
+                _ => "Type to search",
+            }.into();
+        }
         if self.undo_hidden.is_some() && !self.qs.privacy { return "Ctrl+Z  Undo hide".into(); }
         if self.mode() == Mode::Clip && !self.marked_clips.is_empty() && !self.qs.privacy {
             return format!("Ctrl+Y  Copy {} marked", self.marked_clips.len());

@@ -162,7 +162,7 @@ impl LauncherState {
                 profile
             },
             &self.sys.battery,
-            "battery_full",
+            "bolt",
             open("power"),
         );
         let l = &self.levels;

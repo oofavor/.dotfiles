@@ -51,7 +51,7 @@ impl Renderer {
                 ("vertical_split", HitTarget::TogglePreview),
             ] {
                 let preview = matches!(target, HitTarget::TogglePreview);
-                if preview && (layout.sheet_w < MIN_PREVIEW_WIDTH || !state.can_preview()) {
+                if preview && (state.dashboard() || layout.sheet_w < MIN_PREVIEW_WIDTH || !state.can_preview()) {
                     continue;
                 }
                 pill(pixmap, left, 38.);
@@ -84,6 +84,10 @@ impl Renderer {
         let mut buttons = Vec::with_capacity(2);
         if state.show_help {
             buttons.push(("Close", "Ctrl+/", HitTarget::ToggleHelp));
+        } else if state.dashboard() {
+            if !primary.is_empty() {
+                buttons.push((primary.as_str(), "↵", HitTarget::ActivateSelected));
+            }
         } else if let Some(menu) = panel {
             if menu.confirming {
                 buttons.push(("Cancel", "Ctrl+H", HitTarget::PanelBack));

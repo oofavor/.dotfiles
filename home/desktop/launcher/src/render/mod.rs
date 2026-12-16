@@ -638,10 +638,10 @@ impl Renderer {
 
         if state.dashboard() && !state.show_help {
             self.draw_dashboard(&mut pixmap, &mut hits, state, layout, scale);
-            return (self.scratch.insert(pixmap), hits);
+        } else {
+            self.draw_input_bar(&mut pixmap, &mut hits, state, layout, scale, frame);
+            self.draw_body(&mut pixmap, &mut hits, state, layout, scale, frame);
         }
-        self.draw_input_bar(&mut pixmap, &mut hits, state, layout, scale, frame);
-        self.draw_body(&mut pixmap, &mut hits, state, layout, scale, frame);
         self.draw_footer(&mut pixmap, &mut hits, state, layout, scale, frame);
 
         let pm_ref = self.scratch.insert(pixmap);
