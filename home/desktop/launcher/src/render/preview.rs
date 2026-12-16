@@ -437,7 +437,10 @@ impl Renderer {
             } else {
                 item.name.as_str()
             };
-            let box_h = (max_y - cy - 28.0).max(52.0);
+            let avail_h = (max_y - cy - 28.0).max(52.0);
+            let max_avail_lines = ((avail_h - 18.0) / 18.5).floor().max(1.0) as usize;
+            let text_h = self.measure_wrapped_height(scale, raw, &mono, 12.5, inner_w - 18.0, max_avail_lines);
+            let box_h = (text_h + 18.0).clamp(52.0, avail_h);
             fill_rounded_rect(
                 pm,
                 scale,
@@ -468,7 +471,7 @@ impl Renderer {
                 12.5,
                 t.fg,
                 inner_x + 9.0,
-                cy + 8.0,
+                cy + 9.0,
                 inner_w - 18.0,
                 max_lines,
             );
@@ -602,7 +605,7 @@ impl Renderer {
             );
         } else {
             // Unread state is already signaled by the single dot in the list row;
-            // keep the preview focused on metadata, headline, and full message body.
+            // keep the preview focused on quiet metadata, headline, and clear message body.
             let unread = item.badge.eq_ignore_ascii_case("Unread");
             let meta = if unread || item.badge.is_empty() {
                 item.detail.clone()
@@ -617,7 +620,7 @@ impl Renderer {
                     scale,
                     &meta,
                     &sans,
-                    12.0,
+                    11.5,
                     Weight::MEDIUM,
                     Style::Normal,
                     None,
@@ -627,7 +630,7 @@ impl Renderer {
                     inner_w,
                     true,
                 );
-                cy += 22.0;
+                cy += 20.0;
             }
             cy = self.draw_wrapped_text(
                 pm,
@@ -643,14 +646,14 @@ impl Renderer {
             );
             cy += 10.0;
             if !item.body.is_empty() {
-                let rem_lines = ((max_y - cy) / 18.5).floor().max(1.0) as usize;
+                let rem_lines = ((max_y - cy) / 20.0).floor().max(1.0) as usize;
                 self.draw_wrapped_text(
                     pm,
                     scale,
                     &item.body,
                     &sans,
-                    12.5,
-                    t.fg.alpha(0.84),
+                    13.5,
+                    t.fg.alpha(0.92),
                     inner_x,
                     cy,
                     inner_w,

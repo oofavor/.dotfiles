@@ -34,49 +34,26 @@ impl Renderer {
 
         if state.show_help {
             self.draw_help_overlay(pixmap, hits, state, layout, scale, frame);
-        } else if let Some(ref net_name) = state.pending_network {
-            let info_h = 64.0;
-            let blue = Rgba::from_hex("#2979d6");
-            draw_icon_tile(
-                pixmap,
-                scale,
-                ox + 18.0,
-                y + (info_h - 22.0) * 0.5,
-                22.0,
-                blue.alpha(if t.is_light { 0.14 } else { 0.18 }),
-                Some(blue.alpha(0.32)),
-            );
-            self.draw_icon_centered(
-                pixmap,
-                scale,
-                "wifi_lock",
-                13.5,
-                ox + 18.0 + 11.0,
-                y + info_h * 0.5,
-                if t.is_light {
-                    blue
-                } else {
-                    Rgba::from_hex("#69b1ff")
-                },
-            );
+        } else if state.pending_network.is_some() {
+            let info_h = 60.0;
             let msg = if state.wifi_error {
-                "Enter a password to connect.".to_string()
+                "Password required — enter the Wi-Fi passphrase above."
             } else {
-                format!("Password for {net_name}")
+                "Enter the Wi-Fi passphrase above and press Enter to connect."
             };
             self.draw_text(
                 pixmap,
                 scale,
-                &msg,
+                msg,
                 &sans,
                 13.0,
                 Weight::NORMAL,
                 Style::Normal,
                 None,
-                t.dim,
-                ox + 48.0,
+                if state.wifi_error { t.bar_alert } else { t.dim },
+                ox + 52.0,
                 y + (info_h - 16.0) * 0.5,
-                sw - 66.0,
+                sw - 70.0,
                 true,
             );
         } else if layout.visible_rows > 0 {
@@ -86,6 +63,7 @@ impl Renderer {
             let is_answer = state.calculator_answer();
             let uniform_kind = state.items.iter().all(|row| row.kind == state.items[0].kind);
             let has_scroll = state.items.len() > layout.max_rows;
+            let content_a = frame.content_alpha.clamp(0.0, 1.0);
             let pill_x = ox + 8.0;
             let pill_w = if has_scroll {
                 list_w - 24.0
@@ -106,7 +84,7 @@ impl Renderer {
                     pill_w,
                     row_h,
                     10.,
-                    t.fg.alpha(0.05 * frame.hover),
+                    t.fg.alpha(0.05 * frame.hover * content_a),
                 );
             }
             if state
@@ -116,13 +94,47 @@ impl Renderer {
                 && let Some(sy) = layout.row_y(state.selected, row_h)
             {
                 let sy = sy + frame.selection;
+                let sel_a = frame.selection_alpha.clamp(0.0, 1.0) * content_a;
                 let bg = if armed {
-                    t.bar_alert.alpha(0.20)
+                    t.bar_alert.alpha(0.20 * content_a)
                 } else {
-                    let base = t.selection();
-                    base.alpha((base.a as f32 / 255.0) * frame.selection_alpha)
+                    let base = t.selection().mix(t.accent, 0.045);
+                    base.alpha((base.a as f32 / 255.0) * sel_a)
                 };
                 fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 10., bg);
+                stroke_rounded_rect(
+                    pixmap,
+                    scale,
+                    pill_x + 0.5,
+                    sy + 0.5,
+                    pill_w - 1.0,
+                    row_h - 1.0,
+                    9.5,
+                    1.0,
+                    if armed {
+                        t.bar_alert.alpha(0.32 * content_a)
+                    } else {
+                        t.accent.alpha(0.18 * sel_a)
+                    },
+                );
+                // Unified leading accent bar matching Action Panel for immediate keyboard focus clarity.
+                let bar_max_h = (row_h - 14.0).max(16.0);
+                let bar_h = bar_max_h * (0.40 + 0.60 * frame.selection_alpha.clamp(0.0, 1.0));
+                let bar_y = sy + (row_h - bar_h) * 0.5;
+                fill_rounded_rect(
+                    pixmap,
+                    scale,
+                    pill_x + 2.0,
+                    bar_y,
+                    2.5,
+                    bar_h,
+                    1.25,
+                    if armed {
+                        t.bar_alert.alpha(content_a)
+                    } else {
+                        t.accent.alpha(content_a)
+                    },
+                );
             }
 
             for entry in &layout.entries {
@@ -146,10 +158,10 @@ impl Renderer {
                             title,
                             &sans,
                             12.0,
-                            Weight::MEDIUM,
+                            Weight::SEMIBOLD,
                             Style::Normal,
                             None,
-                            t.dim,
+                            t.dim.mix(t.fg, 0.28).alpha(content_a),
                             ox + 18.,
                             label_y,
                             list_w - 36.,
@@ -186,7 +198,7 @@ impl Renderer {
                         }
 
                         let lx = self.draw_row_leading_icon(
-                            pixmap, state, item, ox, ry, row_h, is_selected, is_danger, scale,
+                            pixmap, state, item, ox, ry, row_h, is_selected, is_danger, content_a, scale,
                         );
                         let rx = self.draw_row_right_meta(
                             pixmap,
@@ -217,6 +229,7 @@ impl Renderer {
                             rx,
                             is_selected,
                             is_danger,
+                            content_a,
                             scale,
                         );
 
@@ -376,6 +389,7 @@ impl Renderer {
         row_h: f32,
         is_selected: bool,
         is_danger: bool,
+        content_a: f32,
         scale: f32,
     ) -> f32 {
         let t = &state.theme;
@@ -439,7 +453,7 @@ impl Renderer {
                     12.5,
                     icon_x + tw * 0.5,
                     icon_y + icon_sz * 0.5,
-                    t.dim,
+                    t.dim.alpha(content_a),
                 );
             }
             lx = icon_x + tw + 10.0;
@@ -453,7 +467,7 @@ impl Renderer {
                 Weight::NORMAL,
                 Style::Normal,
                 None,
-                t.fg,
+                t.fg.alpha(content_a),
                 icon_x + 1.0,
                 ry + (row_h - 19.5) * 0.5,
                 22.0,
@@ -484,7 +498,7 @@ impl Renderer {
                 20.0,
                 icon_x + icon_sz * 0.5,
                 icon_y + icon_sz * 0.5,
-                icon_col,
+                icon_col.alpha((icon_col.a as f32 / 255.0) * content_a),
             );
         }
         lx
@@ -554,7 +568,7 @@ impl Renderer {
             };
             let is_trigger = state.controls_root() && metadata.starts_with('@');
             let (m_fam, m_sz) = if is_trigger {
-                (&mono, 11.5)
+                (&mono, 12.0)
             } else {
                 (&sans, 12.5)
             };
@@ -569,6 +583,14 @@ impl Renderer {
             if !right_label.is_empty() {
                 let rl_x = rx - rw;
                 let m_lh = (m_sz * 1.25).round();
+                let content_a = frame.content_alpha.clamp(0.0, 1.0);
+                let col = if is_selected {
+                    t.dim.mix(t.fg, 0.28)
+                } else if is_trigger {
+                    t.dim.mix(t.fg, 0.14)
+                } else {
+                    t.dim
+                };
                 self.draw_text(
                     pixmap,
                     scale,
@@ -578,13 +600,7 @@ impl Renderer {
                     Weight::NORMAL,
                     Style::Normal,
                     None,
-                    if is_selected {
-                        t.dim.mix(t.fg, 0.25)
-                    } else if is_trigger {
-                        t.dim.alpha(0.76)
-                    } else {
-                        t.dim
-                    },
+                    col.alpha((col.a as f32 / 255.0) * content_a),
                     rl_x,
                     ry + (row_h - m_lh) * 0.5,
                     rw + 2.0,
@@ -645,6 +661,7 @@ impl Renderer {
         rx: f32,
         is_selected: bool,
         is_danger: bool,
+        content_a: f32,
         scale: f32,
     ) {
         let t = &state.theme;
@@ -668,7 +685,7 @@ impl Renderer {
                 Weight::MEDIUM,
                 Style::Normal,
                 None,
-                if is_selected { t.text_strong } else { t.fg },
+                (if is_selected { t.text_strong } else { t.fg }).alpha(content_a),
                 lx,
                 ry + 8.0,
                 text_max_w,
@@ -695,7 +712,7 @@ impl Renderer {
                         Weight::NORMAL,
                         Style::Normal,
                         None,
-                        t.dim,
+                        t.dim.alpha(content_a),
                         lx,
                         ry + 28.0,
                         text_max_w,
@@ -716,7 +733,7 @@ impl Renderer {
                         Weight::NORMAL,
                         Style::Normal,
                         None,
-                        t.dim,
+                        t.dim.alpha(content_a),
                         lx + t1_w + 8.0,
                         ry + 9.5,
                         sub_max,
@@ -734,7 +751,7 @@ impl Renderer {
                     Weight::NORMAL,
                     Style::Normal,
                     None,
-                    t.dim,
+                    t.dim.alpha(content_a),
                     lx,
                     ry + 27.0,
                     text_max_w,
@@ -783,7 +800,7 @@ impl Renderer {
                 t_w,
                 Style::Normal,
                 None,
-                t_col,
+                t_col.alpha((t_col.a as f32 / 255.0) * content_a),
                 lx,
                 ry + (row_h - t_lh) * 0.5,
                 text_max_w,
@@ -832,7 +849,7 @@ impl Renderer {
                     } else {
                         Rgba::from_hex("#55d995")
                     };
-                    fill_circle(pixmap, scale, sub_x - 10.0, ry + row_h * 0.5, 2.8, dot);
+                    fill_circle(pixmap, scale, sub_x - 10.0, ry + row_h * 0.5, 2.8, dot.alpha(content_a));
                 }
                 let sub_avail = rx - sub_x;
                 if sub_avail >= 24.0 {
@@ -864,6 +881,11 @@ impl Renderer {
                     };
                     badge_x = sub_x + sub_w + 13.;
                     let s_lh = (s_sz * 1.25).round();
+                    let sub_col = if is_danger {
+                        t.bar_alert.alpha(0.86 * content_a)
+                    } else {
+                        t.dim.alpha(content_a)
+                    };
                     self.draw_text(
                         pixmap,
                         scale,
@@ -873,11 +895,7 @@ impl Renderer {
                         Weight::NORMAL,
                         Style::Normal,
                         None,
-                        if is_danger {
-                            t.bar_alert.alpha(0.86)
-                        } else {
-                            t.dim
-                        },
+                        sub_col,
                         sub_x,
                         ry + (row_h - s_lh) * 0.5,
                         sub_avail,

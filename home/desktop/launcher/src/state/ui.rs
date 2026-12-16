@@ -290,7 +290,7 @@ impl LauncherState {
         match &item.action {
             ItemAction::None if self.locked_section == "wifi" && self.locked_action == "connect" => {
                 if item.detail == "Connected" {
-                    "↓  Switch network".into()
+                    "↑↓  Select network".into()
                 } else {
                     String::new()
                 }
@@ -313,9 +313,11 @@ impl LauncherState {
                 "Alt+↑↓  Scroll preview".into()
             }
             _ if !self.dashboard() && self.input.is_empty() && self.mode() == Mode::Search => {
-                "Tab  Commands".into()
+                "Tab  Commands · Alt+3  Dashboard".into()
             }
-            _ if self.controls_root() && self.input.is_empty() => "Tab  Search".into(),
+            _ if self.controls_root() && self.input.is_empty() => {
+                "Tab  Search · Alt+3  Dashboard".into()
+            }
             _ => String::new(),
         }
     }

@@ -175,15 +175,31 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
     if state.pending_network.is_some() {
         return 60;
     }
-    // Keep Home, results and Dashboard stationary. Bounded control submenus
-    // (Wi-Fi networks, Power, Bluetooth, Display, Audio) fit their items cleanly
-    // so short lists do not leave a large dead zone before the footer.
-    let max_body = if state.controls_root() {
+    // Keep Home, results and Dashboard stationary. Give the Help overlay comfortable
+    // vertical breathing room for legible typography, and content-fit bounded sparse views
+    // (control submenus, short Notifications inbox, short Clipboard history) so they never
+    // leave a large empty void above the footer.
+    let max_body = if state.show_help {
+        444
+    } else if state.controls_root() {
         LIST_TOP_PAD + FIRST_HEADER_H + 3 * SUB_HEADER_H + 9 * 36 + LIST_BOTTOM_PAD
+    } else if state.inbox()
+        && state.panel.is_none()
+        && !state.items.is_empty()
+        && state.items.len() <= 4
+    {
+        let rows = (state.items.len() as i32).max(2);
+        (LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 116).clamp(228, 340)
+    } else if state.mode() == Mode::Clip
+        && state.panel.is_none()
+        && !state.items.is_empty()
+        && state.items.len() <= 5
+    {
+        let rows = (state.items.len() as i32).max(4);
+        (LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 48).clamp(228, 340)
     } else if state.mode() == Mode::Controls
         && !state.inbox()
         && !state.preview_visible()
-        && !state.show_help
         && state.panel.is_none()
         && !matches!(state.locked_section.as_str(), "tms" | "ssh")
         && !state.items.is_empty()

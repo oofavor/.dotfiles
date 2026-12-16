@@ -202,7 +202,9 @@ impl Renderer {
             let show_chip = !state.controls_root() && sw >= 420.;
             if show_chip {
                 let chip_icon = state.mode_icon();
-                let chip_text: String = if !state.locked_section.is_empty() && !state.locked_action.is_empty() {
+                let chip_text: String = if let Some(ref ssid) = state.pending_network {
+                    ssid.clone()
+                } else if !state.locked_section.is_empty() && !state.locked_action.is_empty() {
                     let act = match state.locked_action.as_str() {
                         "connect" => "Networks",
                         "pair" => "Pair",
@@ -217,7 +219,7 @@ impl Renderer {
                 let label_w = self.measure_text(scale, &chip_text, &sans, 12.5, Weight::MEDIUM, None);
                 let has_icon = !chip_icon.is_empty();
                 let icon_space = if has_icon { 20. } else { 0. };
-                let chip_w = (label_w + icon_space + 16.).min((sw * 0.40).max(96.));
+                let chip_w = (label_w + icon_space + 16.).min((sw * 0.44).max(96.));
                 let chip_bg = t.fg.alpha(0.065);
                 let chip_border = t.fg.alpha(0.11);
                 fill_rounded_rect(pixmap, scale, cx, cy - 12.5, chip_w, 25., 7., chip_bg);
@@ -241,7 +243,7 @@ impl Renderer {
                         14.5,
                         tx + 7.,
                         cy,
-                        t.dim,
+                        if state.pending_network.is_some() { t.accent } else { t.dim },
                     );
                     tx += 20.;
                 }
@@ -257,7 +259,7 @@ impl Renderer {
                     Weight::MEDIUM,
                     Style::Normal,
                     None,
-                    t.fg,
+                    if state.pending_network.is_some() { t.text_strong } else { t.fg },
                     tx,
                     cy - 7.5,
                     avail_lbl + 2.,
@@ -386,6 +388,7 @@ impl Renderer {
                     ("Dashboard", "dashboard", state.dashboard()),
                 ];
                 let mut tab_widths = [0.0_f32; 3];
+                let mut tab_xs = [0.0_f32; 3];
                 let mut total_w = 6.0_f32;
                 for (i, (label, _, _)) in tabs.iter().enumerate() {
                     let tw = self.measure_text(scale, label, &sans, 12.0, Weight::MEDIUM, None);
@@ -417,26 +420,43 @@ impl Renderer {
                     t.fg.alpha(0.08),
                 );
                 let mut tx = track_x + 3.0;
-                for (i, (label, mode_pref, active)) in tabs.iter().enumerate() {
-                    let tw = tab_widths[i];
+                for i in 0..3 {
+                    tab_xs[i] = tx;
+                    tx += tab_widths[i];
+                }
+                // Slide active indicator pill smoothly between segments during mode transitions.
+                let active_pos = if frame.mode_tab >= 0.0 {
+                    frame.mode_tab.clamp(0.0, 2.0)
+                } else if state.dashboard() {
+                    2.0
+                } else if state.controls_root() {
+                    1.0
+                } else {
+                    0.0
+                };
+                let lo = (active_pos.floor() as usize).min(2);
+                let hi = (lo + 1).min(2);
+                let frac = (active_pos - lo as f32).clamp(0.0, 1.0);
+                let pill_x = tab_xs[lo] + (tab_xs[hi] - tab_xs[lo]) * frac;
+                let pill_w = tab_widths[lo] + (tab_widths[hi] - tab_widths[lo]) * frac;
+                fill_rounded_rect(
+                    pixmap,
+                    scale,
+                    pill_x,
+                    track_y + 3.0,
+                    pill_w,
+                    track_h - 6.0,
+                    5.5,
+                    t.fg.alpha(0.115),
+                );
+                for (i, (label, mode_pref, _active)) in tabs.iter().enumerate() {
                     let seg = LogicalRect {
-                        x: tx,
+                        x: tab_xs[i],
                         y: track_y + 3.0,
-                        w: tw,
+                        w: tab_widths[i],
                         h: track_h - 6.0,
                     };
-                    if *active {
-                        fill_rounded_rect(
-                            pixmap,
-                            scale,
-                            seg.x,
-                            seg.y,
-                            seg.w,
-                            seg.h,
-                            5.5,
-                            t.fg.alpha(if t.is_light { 0.11 } else { 0.11 }),
-                        );
-                    }
+                    let proximity = (1.0 - (active_pos - i as f32).abs()).clamp(0.0, 1.0);
                     let lw = self.measure_text(scale, label, &sans, 12.0, Weight::MEDIUM, None);
                     self.draw_text(
                         pixmap,
@@ -447,7 +467,7 @@ impl Renderer {
                         Weight::MEDIUM,
                         Style::Normal,
                         None,
-                        if *active { t.text_strong } else { t.dim },
+                        t.dim.mix(t.text_strong, proximity),
                         seg.x + (seg.w - lw) * 0.5,
                         cy - 7.5,
                         lw + 2.0,
@@ -459,9 +479,56 @@ impl Renderer {
                         HitTarget::SwitchMode(mode_pref)
                     };
                     hits.targets.push((seg, target));
-                    tx += tw;
                 }
                 input_right = track_x - 14.0;
+            } else if !armed
+                && state.panel.is_none()
+                && state.input.is_empty()
+                && state.dashboard()
+                && sw < 540.
+            {
+                // Preserve clear Dashboard mode identity on narrow viewports.
+                let chip_label = "Dashboard";
+                let lw = self.measure_text(scale, chip_label, &sans, 11.5, Weight::MEDIUM, None);
+                let chip_w = lw + 16.;
+                let chip_x = input_right - chip_w;
+                fill_rounded_rect(
+                    pixmap,
+                    scale,
+                    chip_x,
+                    cy - 11.5,
+                    chip_w,
+                    23.,
+                    6.5,
+                    t.fg.alpha(0.07),
+                );
+                stroke_rounded_rect(
+                    pixmap,
+                    scale,
+                    chip_x + 0.5,
+                    cy - 11.,
+                    chip_w - 1.,
+                    22.,
+                    6.,
+                    1.,
+                    t.fg.alpha(0.11),
+                );
+                self.draw_text(
+                    pixmap,
+                    scale,
+                    chip_label,
+                    &sans,
+                    11.5,
+                    Weight::MEDIUM,
+                    Style::Normal,
+                    None,
+                    t.fg,
+                    chip_x + 8.,
+                    cy - 7.,
+                    lw + 2.,
+                    false,
+                );
+                input_right = chip_x - 10.;
             }
         }
 

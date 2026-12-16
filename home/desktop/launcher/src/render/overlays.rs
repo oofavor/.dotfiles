@@ -21,7 +21,6 @@ impl Renderer {
     ) {
         let t = &state.theme;
         let sans = self.sans_family.clone();
-        let mono = self.mono_code_family.clone();
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
         let sw = layout.sheet_w as f32;
@@ -84,10 +83,10 @@ impl Renderer {
             }
         }
 
-        let row_step = 19.0_f32;
-        let hdr_h = 15.5_f32;
-        let sec_gap = 6.5_f32;
-        let key_h = 16.5_f32;
+        let row_step = 22.5_f32;
+        let hdr_h = 20.5_f32;
+        let sec_gap = 10.0_f32;
+        let key_h = 19.0_f32;
         let group_h = |count: usize, is_first: bool| -> f32 {
             (if is_first { 0.0 } else { sec_gap }) + hdr_h + count as f32 * row_step
         };
@@ -96,41 +95,39 @@ impl Renderer {
         let mut col_groups: Vec<Vec<usize>> = vec![Vec::new(); columns];
         let mut fits_grouped = columns == 2 && state.help_offset == 0;
         if fits_grouped {
-            let mut left_h = 0.0_f32;
-            let mut right_h = 0.0_f32;
-            let mut on_right = false;
-            for (gi, (_, items)) in groups.iter().enumerate() {
-                let gh_left = group_h(items.len(), col_groups[0].is_empty());
-                let gh_right = group_h(items.len(), col_groups[1].is_empty());
-                if !on_right && left_h + gh_left <= h + 2.0 {
-                    let next_total_left = left_h + gh_left;
-                    let remaining_h: f32 = groups[gi..]
-                        .iter()
-                        .enumerate()
-                        .map(|(k, (_, it))| group_h(it.len(), k == 0))
-                        .sum();
-                    if !col_groups[0].is_empty() && next_total_left > remaining_h + 40.0 {
-                        on_right = true;
-                    }
+            // Find the split point between groups that minimizes max(left_h, right_h)
+            // while keeping every category intact and fitting cleanly inside `h`.
+            let mut best_split: Option<usize> = None;
+            let mut best_max = f32::MAX;
+            for split in 1..=groups.len() {
+                let lh: f32 = groups[..split]
+                    .iter()
+                    .enumerate()
+                    .map(|(k, (_, it))| group_h(it.len(), k == 0))
+                    .sum();
+                let rh: f32 = groups[split..]
+                    .iter()
+                    .enumerate()
+                    .map(|(k, (_, it))| group_h(it.len(), k == 0))
+                    .sum();
+                let mx = lh.max(rh);
+                if mx <= h + 4.0 && mx < best_max {
+                    best_max = mx;
+                    best_split = Some(split);
                 }
-                if !on_right && left_h + gh_left <= h + 2.0 {
-                    col_groups[0].push(gi);
-                    left_h += gh_left;
-                } else if right_h + gh_right <= h + 2.0 {
-                    on_right = true;
-                    col_groups[1].push(gi);
-                    right_h += gh_right;
-                } else {
-                    fits_grouped = false;
-                    break;
-                }
+            }
+            if let Some(split) = best_split {
+                col_groups[0].extend(0..split);
+                col_groups[1].extend(split..groups.len());
+            } else {
+                fits_grouped = false;
             }
         }
 
         let content_w = if has_scroll && !fits_grouped { w - 12.0 } else { w };
-        let col_gap = if columns > 1 { 22.0 } else { 0.0 };
+        let col_gap = if columns > 1 { 24.0 } else { 0.0 };
         let column_w = (content_w - col_gap * (columns - 1) as f32) / columns as f32;
-        let key_col_w = if column_w >= 310.0 { 126.0 } else { 102.0 };
+        let key_col_w = if column_w >= 310.0 { 144.0 } else { 112.0 };
 
         if fits_grouped {
             let div_x = x + column_w + col_gap * 0.5;
@@ -149,11 +146,11 @@ impl Renderer {
                         scale,
                         group_name,
                         &sans,
-                        10.5,
+                        12.0,
                         Weight::SEMIBOLD,
                         Style::Normal,
                         None,
-                        t.dim.mix(t.fg, 0.20).alpha(0.88 * alpha),
+                        t.fg.alpha(0.92 * alpha),
                         cx,
                         cy,
                         column_w - 8.0,
@@ -161,37 +158,33 @@ impl Renderer {
                     );
                     cy += hdr_h;
                     for &(key, label) in items {
-                        let kw = (self.measure_text(scale, key, &mono, 9.8, Weight::MEDIUM, None) + 10.0)
-                            .clamp(20.0, key_col_w);
-                        self.draw_keycap_mono(
+                        self.draw_keycap_combo(
                             pm,
                             scale,
                             cx,
                             cy,
-                            kw,
+                            key_col_w,
                             key_h,
-                            4.0,
-                            t.fg.alpha((if t.is_light { 0.06 } else { 0.075 }) * alpha),
-                            t.fg.alpha((if t.is_light { 0.14 } else { 0.13 }) * alpha),
                             key,
-                            9.8,
-                            t.fg.alpha(0.92 * alpha),
+                            10.5,
+                            alpha,
+                            t,
                         );
                         let lx = cx + key_col_w + 8.0;
                         let avail = (cx + column_w - 6.0 - lx).max(40.0);
-                        let (elided, _) = self.elide_text(scale, label, &sans, 11.8, Weight::NORMAL, avail);
+                        let (elided, _) = self.elide_text(scale, label, &sans, 12.5, Weight::NORMAL, avail);
                         self.draw_text(
                             pm,
                             scale,
                             &elided,
                             &sans,
-                            11.8,
+                            12.5,
                             Weight::NORMAL,
                             Style::Normal,
                             None,
-                            t.fg.alpha(0.90 * alpha),
+                            t.fg.alpha(0.84 * alpha),
                             lx,
-                            cy + 0.5,
+                            cy + 1.5,
                             avail,
                             true,
                         );
@@ -217,37 +210,22 @@ impl Renderer {
             let cx = x + 4.0 + col as f32 * (column_w + col_gap);
             let cy = list_top + row as f32 * fallback_step;
 
-            let kw = (self.measure_text(scale, key, &mono, 10.0, Weight::MEDIUM, None) + 11.0)
-                .clamp(22.0, key_col_w);
-            self.draw_keycap_mono(
-                pm,
-                scale,
-                cx,
-                cy,
-                kw,
-                18.0,
-                4.5,
-                t.fg.alpha((if t.is_light { 0.06 } else { 0.075 }) * alpha),
-                t.fg.alpha((if t.is_light { 0.14 } else { 0.13 }) * alpha),
-                key,
-                10.0,
-                t.fg.alpha(0.92 * alpha),
-            );
+            self.draw_keycap_combo(pm, scale, cx, cy, key_col_w, 19.0, key, 10.5, alpha, t);
             let lx = cx + key_col_w + 8.0;
             let avail = (cx + column_w - 6.0 - lx).max(40.0);
-            let (elided, _) = self.elide_text(scale, label, &sans, 12.0, Weight::NORMAL, avail);
+            let (elided, _) = self.elide_text(scale, label, &sans, 12.5, Weight::NORMAL, avail);
             self.draw_text(
                 pm,
                 scale,
                 &elided,
                 &sans,
-                12.0,
+                12.5,
                 Weight::NORMAL,
                 Style::Normal,
                 None,
-                t.fg.alpha(0.90 * alpha),
+                t.fg.alpha(0.86 * alpha),
                 lx,
-                cy + 1.0,
+                cy + 1.5,
                 avail,
                 true,
             );
@@ -276,6 +254,76 @@ impl Renderer {
         }
     }
 
+    /// Renders compound shortcut strings like `"Ctrl+D / U"` or `"↑↓ · Ctrl+J/K"` as separate
+    /// individual keycaps separated by subtle muted delimiters so alternatives read at a glance.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_keycap_combo(
+        &mut self,
+        pm: &mut Pixmap,
+        scale: f32,
+        x: f32,
+        y: f32,
+        max_w: f32,
+        key_h: f32,
+        key: &str,
+        font_size: f32,
+        alpha: f32,
+        t: &crate::config::Theme,
+    ) {
+        let mono = self.mono_code_family.clone();
+        // Tokenize on " · " and " / " while keeping the delimiter between keycaps.
+        let mut tokens: Vec<(&str, Option<&str>)> = Vec::new();
+        for (dot_i, dot_part) in key.split(" · ").enumerate() {
+            for (sl_i, part) in dot_part.split(" / ").enumerate() {
+                let sep = if sl_i > 0 {
+                    Some("/")
+                } else if dot_i > 0 {
+                    Some("·")
+                } else {
+                    None
+                };
+                tokens.push((part.trim(), sep));
+            }
+        }
+        let fill = t.fg.alpha((if t.is_light { 0.06 } else { 0.075 }) * alpha);
+        let border = t.fg.alpha((if t.is_light { 0.14 } else { 0.135 }) * alpha);
+        let fg = t.fg.alpha(0.94 * alpha);
+        let mut cur_x = x;
+        let limit_x = x + max_w;
+        for (part, sep) in tokens {
+            if let Some(s) = sep {
+                let sw = self.measure_text(scale, s, &mono, 10.0, Weight::NORMAL, None);
+                if cur_x + sw + 6.0 > limit_x {
+                    break;
+                }
+                self.draw_text(
+                    pm,
+                    scale,
+                    s,
+                    &mono,
+                    10.0,
+                    Weight::NORMAL,
+                    Style::Normal,
+                    None,
+                    t.dim.alpha(0.75 * alpha),
+                    cur_x + 3.0,
+                    y + (key_h - 13.0) * 0.5,
+                    sw + 2.0,
+                    false,
+                );
+                cur_x += sw + 6.0;
+            }
+            let kw = (self.measure_text(scale, part, &mono, font_size, Weight::MEDIUM, None) + 10.0)
+                .max(20.0);
+            let draw_w = kw.min((limit_x - cur_x).max(16.0));
+            if cur_x + 16.0 > limit_x {
+                break;
+            }
+            self.draw_keycap_mono(pm, scale, cur_x, y, draw_w, key_h, 4.5, fill, border, part, font_size, fg);
+            cur_x += draw_w;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_action_panel(
         &mut self,
@@ -290,14 +338,14 @@ impl Renderer {
         let font = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         let raw_alpha = frame.panel_alpha.clamp(0.0, 1.0);
-        let alpha = 0.68 + 0.32 * raw_alpha;
+        let alpha = 0.35 + 0.65 * raw_alpha;
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
 
         // Subtle backdrop scrim over the sheet body to separate the floating popover cleanly.
         let body_y = oy + (INPUT_H + 1) as f32;
         let body_h = (layout.footer_y - INPUT_H - 1) as f32;
-        let scrim = Rgba::new(0, 0, 0, 255).alpha((if t.is_light { 0.09 } else { 0.30 }) * raw_alpha);
+        let scrim = Rgba::new(0, 0, 0, 255).alpha((if t.is_light { 0.10 } else { 0.34 }) * raw_alpha);
         fill_rect(pm, scale, ox + 1.0, body_y, layout.sheet_w as f32 - 2.0, body_h, scrim);
 
         let row_h = 31.0;
@@ -336,6 +384,7 @@ impl Renderer {
             .panel_bg
             .mix(t.fg, if t.is_light { 0.015 } else { 0.065 });
         surface.a = 255;
+        let shadow_a = 0.18 + 0.82 * raw_alpha;
         for (spread, s_alpha) in [(10.0, 0.05), (5.0, 0.095), (2.0, 0.16)] {
             fill_rounded_rect(
                 pm,
@@ -345,7 +394,7 @@ impl Renderer {
                 width + spread * 2.0,
                 height + spread * 2.0,
                 10.0 + spread,
-                Rgba::new(0, 0, 0, 255).alpha(s_alpha * alpha),
+                Rgba::new(0, 0, 0, 255).alpha(s_alpha * shadow_a),
             );
         }
         fill_rounded_rect(pm, scale, x, y, width, height, 10.0, surface);

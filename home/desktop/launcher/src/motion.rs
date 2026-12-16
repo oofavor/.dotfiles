@@ -3,7 +3,11 @@ use crate::state::LauncherState;
 use std::time::Instant;
 
 fn ease(elapsed: f32, duration: f32) -> f32 {
-    1. - (1. - (elapsed / duration).clamp(0., 1.)).powi(4)
+    1. - (1. - (elapsed / duration).clamp(0., 1.)).powi(3)
+}
+
+fn ease_quad(elapsed: f32, duration: f32) -> f32 {
+    1. - (1. - (elapsed / duration).clamp(0., 1.)).powi(2)
 }
 
 #[derive(Default)]
@@ -18,6 +22,10 @@ impl Slide {
         self.from + (self.to - self.from) * ease(ms - self.start, duration)
     }
 
+    fn sample_quad(&self, ms: f32, duration: f32) -> f32 {
+        self.from + (self.to - self.from) * ease_quad(ms - self.start, duration)
+    }
+
     fn update(&mut self, ms: f32, target: f32, duration: f32, snap: bool) -> f32 {
         if snap || (self.to - target).abs() > 0.001 {
             self.from = if snap {
@@ -30,11 +38,26 @@ impl Slide {
         }
         self.sample(ms, duration)
     }
+
+    fn update_quad(&mut self, ms: f32, target: f32, duration: f32, snap: bool) -> f32 {
+        if snap || (self.to - target).abs() > 0.001 {
+            self.from = if snap {
+                target
+            } else {
+                self.sample_quad(ms, duration)
+            };
+            self.to = target;
+            self.start = ms;
+        }
+        self.sample_quad(ms, duration)
+    }
 }
 
 pub struct Frame {
     pub selection: f32,
     pub selection_alpha: f32,
+    pub content_alpha: f32,
+    pub mode_tab: f32,
     pub hover: f32,
     pub clear: f32,
     pub caret: f32,
@@ -56,6 +79,8 @@ impl Default for Frame {
         Self {
             selection: 0.,
             selection_alpha: 1.,
+            content_alpha: 1.,
+            mode_tab: -1.,
             hover: 1.,
             clear: 1.,
             caret: 1.,
@@ -79,6 +104,8 @@ pub struct Motion {
     start: Option<Instant>,
     selection: Slide,
     selection_fade: Slide,
+    content_fade: Slide,
+    mode_tab: Slide,
     hover: Slide,
     clear: Slide,
     vol: Slide,
@@ -123,15 +150,22 @@ impl Motion {
             } else {
                 6.
             };
+            if nav && !first && !reduced && state.pending_network.is_none() {
+                self.content_fade = Slide {
+                    from: 0.22,
+                    to: 1.0,
+                    start: ms,
+                };
+            }
             self.view = view;
             self.query.clone_from(&state.input);
         }
         let cursor = if let Some(panel) = &state.panel {
             let opened = *self.panel_start.get_or_insert(ms);
             if !reduced {
-                let p = ease(ms - opened, 100.);
-                f.panel_offset = (7. * (1. - p)).round();
-                f.panel_alpha = 0.25 + 0.75 * p;
+                let p = ease_quad(ms - opened, 125.);
+                f.panel_offset = (14. * (1. - p)).round();
+                f.panel_alpha = p;
             }
             panel.query.len()
         } else if state.pending_network.is_some() {
@@ -139,9 +173,9 @@ impl Motion {
         } else if state.show_help {
             let opened = *self.help_start.get_or_insert(ms);
             if !reduced {
-                let p = ease(ms - opened, 110.);
-                f.help_offset = (5. * (1. - p)).round();
-                f.help_alpha = 0.25 + 0.75 * p;
+                let p = ease_quad(ms - opened, 115.);
+                f.help_offset = (6. * (1. - p)).round();
+                f.help_alpha = 0.20 + 0.80 * p;
             }
             state.help_query.len()
         } else {
@@ -163,7 +197,22 @@ impl Motion {
             self.caret_start = ms;
         }
         // Only translate new content. Never resample glyphs or blend two result lists.
-        f.offset = (self.distance * (1. - ease(ms - self.changed, 105.))).round();
+        f.offset = (self.distance * (1. - ease_quad(ms - self.changed, 115.))).round();
+        f.content_alpha = if first || reduced {
+            self.content_fade.update(ms, 1.0, 115., true)
+        } else {
+            self.content_fade.update_quad(ms, 1.0, 115., false)
+        };
+        let mode_target = if state.dashboard() {
+            2.0
+        } else if state.controls_root() {
+            1.0
+        } else {
+            0.0
+        };
+        f.mode_tab = self
+            .mode_tab
+            .update_quad(ms, mode_target, 125., first || reduced);
         let open = if reduced { 1. } else { ease(ms, 115.) };
         f.opacity = 1. - 0.55 * (1. - open);
         if !reduced {
@@ -190,18 +239,18 @@ impl Motion {
             || reduced
             || !state.armed.is_empty()
             || delta > 54.;
-        f.selection = self.selection.update(ms, position, 85., snap) - position;
+        f.selection = self.selection.update(ms, position, 95., snap) - position;
         if crossed_section {
             self.selection_fade = Slide {
-                from: 0.42,
+                from: 0.14,
                 to: 1.0,
                 start: ms,
             };
         }
         f.selection_alpha = if first || reduced {
-            self.selection_fade.update(ms, 1.0, 70., true)
+            self.selection_fade.update(ms, 1.0, 115., true)
         } else {
-            self.selection_fade.update(ms, 1.0, 70., false)
+            self.selection_fade.update_quad(ms, 1.0, 115., false)
         };
         if self.hovered != state.hovered_row {
             self.hovered = state.hovered_row;
@@ -218,10 +267,12 @@ impl Motion {
         );
         let vol_target = state.levels.volume as f32;
         let bri_target = state.levels.brightness as f32;
-        f.vol_level = self.vol.update(ms, vol_target, 90., first || reduced);
-        f.bri_level = self.bri.update(ms, bri_target, 90., first || reduced);
+        f.vol_level = self.vol.update_quad(ms, vol_target, 135., first || reduced);
+        f.bri_level = self.bri.update_quad(ms, bri_target, 135., first || reduced);
         f.moving = open < 1.
             || f.offset != 0.
+            || f.content_alpha < 0.999
+            || (f.mode_tab - mode_target).abs() > 0.005
             || f.panel_offset != 0.
             || f.panel_alpha < 0.999
             || f.help_offset != 0.

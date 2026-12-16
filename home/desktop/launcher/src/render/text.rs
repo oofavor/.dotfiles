@@ -201,6 +201,67 @@ impl Renderer {
         y + end_y_offset
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn measure_wrapped_height(
+        &mut self,
+        scale: f32,
+        text: &str,
+        family: &str,
+        size: f32,
+        max_w: f32,
+        max_lines: usize,
+    ) -> f32 {
+        if text.is_empty() || max_w <= 4.0 || max_lines == 0 {
+            return 0.0;
+        }
+        let max_chars = max_lines.saturating_mul(200).max(512);
+        let clipped_text = if text.len() > max_chars {
+            match text.char_indices().nth(max_chars) {
+                Some((idx, _)) => &text[..idx],
+                None => text,
+            }
+        } else {
+            text
+        };
+        let px_size = size * scale;
+        let lh = (size * 1.48).round();
+        let px_lh = lh * scale;
+        let key = WrapKey {
+            text: clipped_text.to_string(),
+            family: family.to_string(),
+            px_size_10: (px_size * 10.0).round() as u32,
+            px_lh_10: (px_lh * 10.0).round() as u32,
+            max_w_10: (max_w * 10.0).round() as u32,
+            max_lines,
+        };
+        if let Some(entry) = self.wrap_cache.get(&key) {
+            return entry.end_y_offset;
+        }
+        let mut buf = Buffer::new(&mut self.font_system, Metrics::new(px_size, px_lh));
+        buf.set_wrap(&mut self.font_system, Wrap::WordOrGlyph);
+        buf.set_size(&mut self.font_system, Some(max_w * scale), None);
+        let attrs = Attrs::new()
+            .family(Family::Name(family))
+            .weight(Weight::NORMAL)
+            .style(Style::Normal);
+        buf.set_text(&mut self.font_system, clipped_text, attrs, Shaping::Advanced);
+        buf.shape_until_scroll(&mut self.font_system, false);
+        let mut cur_y = 0.0_f32;
+        let mut count = 0usize;
+        for run in buf.layout_runs() {
+            if count >= max_lines {
+                break;
+            }
+            if run.text.trim().is_empty() && run.glyphs.is_empty() {
+                cur_y += lh * 0.6;
+            } else {
+                cur_y += lh;
+            }
+            count += 1;
+        }
+        cur_y
+    }
+
     pub(super) fn shape_cached(
         &mut self,
         text: &str,

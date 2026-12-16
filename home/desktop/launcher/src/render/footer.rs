@@ -43,6 +43,7 @@ impl Renderer {
             t.fg.alpha(if t.is_light { 0.08 } else { 0.07 }),
         );
 
+        let narrow = layout.sheet_w < 480;
         if normal {
             let show_preview_btn = !state.dashboard()
                 && layout.sheet_w >= MIN_PREVIEW_WIDTH
@@ -51,67 +52,110 @@ impl Renderer {
                     || state.auto_preview_mode()
                     || state.mode() == Mode::Calc);
 
-            // Explicit Ctrl+/ keycap avoids confusing "?" with the Files prefix.
-            let help_key = "Ctrl+/";
-            let help_cap_w =
-                (self.measure_text(scale, help_key, &mono, 10.5, Weight::MEDIUM, None) + 10.)
-                    .max(42.);
-            self.draw_keycap_mono(
-                pixmap,
-                scale,
-                left,
-                cy - 10.,
-                help_cap_w,
-                20.,
-                5.5,
-                t.fg.alpha(0.055),
-                t.fg.alpha(0.10),
-                help_key,
-                10.5,
-                t.dim,
-            );
-            hits.targets.push((
-                LogicalRect {
-                    x: left,
-                    y,
-                    w: help_cap_w,
-                    h,
-                },
-                HitTarget::ToggleHelp,
-            ));
-            left += help_cap_w + 10.;
+            // Consistent `Label [Key]` grammar across both left and right footer controls.
+            // On very narrow sheets (<440px) omit Help so primary action + Toggle + Actions stay intact.
+            if layout.sheet_w >= 440 {
+                let help_lbl = "Help";
+                let help_key = "Ctrl+/";
+                let lw = self.measure_text(scale, help_lbl, &font, 12.0, Weight::NORMAL, None);
+                let cap_w =
+                    (self.measure_text(scale, help_key, &mono, 10.5, Weight::MEDIUM, None) + 10.)
+                        .max(40.);
+                let item_w = lw + 6. + cap_w;
+                self.draw_text(
+                    pixmap,
+                    scale,
+                    help_lbl,
+                    &font,
+                    12.0,
+                    Weight::NORMAL,
+                    Style::Normal,
+                    None,
+                    t.dim,
+                    left,
+                    cy - 7.5,
+                    lw + 2.,
+                    false,
+                );
+                self.draw_keycap_mono(
+                    pixmap,
+                    scale,
+                    left + lw + 6.,
+                    cy - 10.,
+                    cap_w,
+                    20.,
+                    5.5,
+                    t.fg.alpha(0.06),
+                    t.fg.alpha(0.11),
+                    help_key,
+                    10.5,
+                    t.dim,
+                );
+                hits.targets.push((
+                    LogicalRect {
+                        x: left - 4.,
+                        y,
+                        w: item_w + 8.,
+                        h,
+                    },
+                    HitTarget::ToggleHelp,
+                ));
+                left += item_w + 14.;
+            }
 
             if show_preview_btn {
                 let active = layout.preview_w > 0;
-                self.draw_icon_centered(
+                let prev_lbl = "Preview";
+                let prev_key = "Alt+P";
+                let lw = self.measure_text(scale, prev_lbl, &font, 12.0, Weight::NORMAL, None);
+                let cap_w =
+                    (self.measure_text(scale, prev_key, &mono, 10.5, Weight::MEDIUM, None) + 10.)
+                        .max(38.);
+                let item_w = lw + 6. + cap_w;
+                self.draw_text(
                     pixmap,
                     scale,
-                    "vertical_split",
-                    17.,
-                    left + 12.,
-                    cy,
+                    prev_lbl,
+                    &font,
+                    12.0,
+                    if active { Weight::MEDIUM } else { Weight::NORMAL },
+                    Style::Normal,
+                    None,
+                    if active { t.fg.mix(t.accent, 0.35) } else { t.dim },
+                    left,
+                    cy - 7.5,
+                    lw + 2.,
+                    false,
+                );
+                self.draw_keycap_mono(
+                    pixmap,
+                    scale,
+                    left + lw + 6.,
+                    cy - 10.,
+                    cap_w,
+                    20.,
+                    5.5,
+                    if active { t.accent.alpha(0.12) } else { t.fg.alpha(0.06) },
+                    if active { t.accent.alpha(0.32) } else { t.fg.alpha(0.11) },
+                    prev_key,
+                    10.5,
                     if active { t.accent } else { t.dim },
                 );
                 hits.targets.push((
                     LogicalRect {
-                        x: left,
+                        x: left - 4.,
                         y,
-                        w: 26.,
+                        w: item_w + 8.,
                         h,
                     },
                     HitTarget::TogglePreview,
                 ));
-                left += 32.;
+                left += item_w + 14.;
             }
-            left += 2.;
         }
 
         let primary = state.primary_action_label();
-        let primary_display: &str = if state.dashboard() && layout.sheet_w < 480 && primary.starts_with("Open ") {
-            "Open"
-        } else {
-            primary.as_str()
-        };
+        let primary_display: &str = primary.as_str();
         let mut buttons = Vec::with_capacity(2);
         if state.show_help {
             buttons.push(("Close", "Esc", HitTarget::ToggleHelp));
@@ -153,10 +197,9 @@ impl Renderer {
 
         // Keep both actions clickable on narrow sheets. Drop shortcut caps
         // before shortening a long primary label; never drop Cancel or Actions.
-        let narrow = layout.sheet_w < 480;
-        let btn_pad = if narrow { 16. } else { 24. };
-        let cap_pad = if narrow { 10. } else { 15. };
-        let text_pad = if narrow { 4. } else { 8. };
+        let btn_pad = if narrow { 12. } else { 22. };
+        let cap_pad = if narrow { 8. } else { 14. };
+        let text_pad = if narrow { 3. } else { 8. };
         let available = right - left - 6.;
         let mut fitted = Vec::with_capacity(2);
         let mut total = 0.;
@@ -170,7 +213,7 @@ impl Renderer {
         if !fitted.is_empty() {
             let compact = total > available;
             if compact {
-                total = fitted.iter().map(|(_, _, _, w, _)| w + 18.).sum();
+                total = fitted.iter().map(|(_, _, _, w, _)| w + 16.).sum();
             }
             right -= total.min(available);
             let mut x = right;
@@ -185,7 +228,7 @@ impl Renderer {
                 } else {
                     label
                 };
-                let button_w = width + if compact { 18. } else { cap + btn_pad };
+                let button_w = width + if compact { 16. } else { cap + btn_pad };
                 let color = match target {
                     HitTarget::ActivateSelected if armed => t.bar_alert,
                     HitTarget::ActivateSelected => t.fg,
@@ -236,8 +279,8 @@ impl Renderer {
             right -= if narrow { 4. } else { 8. };
         }
 
-        // Render left contextual hints using the EXACT same neutral keycap system,
-        // and cleanly drop hints that do not fit (never truncate to "Spac...").
+        // Render left contextual hints using the EXACT same `Label [Key]` grammar as right actions,
+        // dropping segments cleanly if width is tight (never truncating labels mid-word).
         let mut hint = if state.show_help {
             let (rows, columns) = layout.help_grid();
             if state.help_bindings().len() > rows * columns {
@@ -262,33 +305,19 @@ impl Renderer {
                 if seg.is_empty() {
                     continue;
                 }
-                let gap = if seg_idx > 0 { 12. } else { 0. };
+                let gap = if seg_idx > 0 { 14. } else { 0. };
                 if let Some((key, label)) = seg.split_once("  ") {
                     let key = key.trim();
                     let label = label.trim();
+                    let lw = self.measure_text(scale, label, &font, 12., Weight::NORMAL, None);
                     let cap = (self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None)
                         + 10.)
                         .max(20.);
-                    let lw = self.measure_text(scale, label, &font, 12., Weight::NORMAL, None);
-                    let need = gap + cap + 7. + lw;
+                    let need = gap + lw + 6. + cap;
                     if hx + need > right {
                         break;
                     }
                     hx += gap;
-                    self.draw_keycap_mono(
-                        pixmap,
-                        scale,
-                        hx,
-                        cy - 10.,
-                        cap,
-                        20.,
-                        5.5,
-                        t.fg.alpha(0.065),
-                        t.fg.alpha(0.11),
-                        key,
-                        10.5,
-                        t.dim,
-                    );
                     self.draw_text(
                         pixmap,
                         scale,
@@ -299,12 +328,26 @@ impl Renderer {
                         Style::Normal,
                         None,
                         if armed { t.bar_alert } else { t.dim },
-                        hx + cap + 7.,
+                        hx,
                         cy - 7.5,
                         lw + 2.,
                         false,
                     );
-                    hx += cap + 7. + lw;
+                    self.draw_keycap_mono(
+                        pixmap,
+                        scale,
+                        hx + lw + 6.,
+                        cy - 10.,
+                        cap,
+                        20.,
+                        5.5,
+                        t.fg.alpha(0.065),
+                        t.fg.alpha(0.11),
+                        key,
+                        10.5,
+                        t.dim,
+                    );
+                    hx += lw + 6. + cap;
                 } else {
                     let lw = self.measure_text(scale, seg, &font, 12., Weight::NORMAL, None);
                     if hx + gap + lw > right {

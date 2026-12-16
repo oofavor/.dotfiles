@@ -54,16 +54,17 @@ impl Renderer {
             }};
         }
         // Strictly separate keyboard focus (accent outline + subtle tint) from enabled state
-        // (neutral elevated surface + accented switch/checkmark) so only ONE control looks focused.
-        let card = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect, enabled: bool| {
+        // (neutral elevated tonal surface + accented switch/checkmark) and drop unfocused borders
+        // on secondary quick toggles to keep the Bento grid calm and scannable.
+        let card = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect, enabled: bool, bordered: bool| {
             let selected = state.selected == i;
             let hovered = state.hovered_row == Some(i);
             let fill = if selected {
-                t.selection()
+                t.selection().mix(t.accent, 0.03)
             } else if hovered {
                 t.fg.alpha(0.06)
             } else if enabled {
-                t.fg.alpha(if t.is_light { 0.05 } else { 0.052 })
+                t.fg.alpha(if t.is_light { 0.055 } else { 0.058 })
             } else {
                 card_bg
             };
@@ -78,15 +79,10 @@ impl Renderer {
                     r.h - 1.5,
                     8.25,
                     1.4,
-                    t.accent.alpha(0.58),
+                    t.accent.alpha(0.62),
                 );
-            } else {
-                let border = if enabled {
-                    t.fg.alpha(if t.is_light { 0.11 } else { 0.095 })
-                } else {
-                    card_border
-                };
-                stroke_rounded_rect(pm, s, r.x + 0.5, r.y + 0.5, r.w - 1., r.h - 1., 8.5, 1., border);
+            } else if bordered {
+                stroke_rounded_rect(pm, s, r.x + 0.5, r.y + 0.5, r.w - 1., r.h - 1., 8.5, 1., card_border);
             }
             hits.targets.push((r, HitTarget::Row(i)));
         };
@@ -150,8 +146,8 @@ impl Renderer {
                 y + offset * k,
                 w - 8.,
                 12.,
-                Weight::MEDIUM,
-                t.dim
+                Weight::SEMIBOLD,
+                t.dim.mix(t.fg, 0.25)
             );
         }
         for i in 0..3 {
@@ -162,7 +158,7 @@ impl Renderer {
                 w: col,
                 h: 58. * k,
             };
-            card(pm, hits, i, r, false);
+            card(pm, hits, i, r, false, true);
             let cy = r.y + r.h / 2.;
             let mut left = r.x + 11.;
             if !narrow {
@@ -205,17 +201,19 @@ impl Renderer {
                     1 => state.sys.bluetooth.devices.iter().any(|d| d.connected),
                     _ => false,
                 };
-                if online && !narrow {
+                if online {
+                    let dot_r = if narrow { 2.3 } else { 2.6 };
+                    let dot_step = if narrow { 9. } else { 11. };
                     fill_circle(
                         pm,
                         s,
-                        left + 3.,
+                        left + dot_r,
                         cy + 10.,
-                        2.6,
+                        dot_r,
                         t.secondary,
                     );
-                    left += 11.;
-                    width -= 11.;
+                    left += dot_step;
+                    width -= dot_step;
                 }
                 if i == 0 && !narrow && !item.badge.is_empty() {
                     let tw = self.measure_text(s, &item.badge, &font, 12.5, Weight::NORMAL, None);
@@ -226,7 +224,7 @@ impl Renderer {
                         detail.push_str(&item.badge);
                     }
                 }
-                text!(&detail, left, cy + 10., width, 12.5, Weight::NORMAL, t.dim);
+                text!(&detail, left, cy + 10., width, if narrow { 12. } else { 12.5 }, Weight::NORMAL, t.dim);
             } else {
                 text!(
                     if narrow { &item.name } else { &detail },
@@ -291,7 +289,7 @@ impl Renderer {
                     r.h - 2.,
                     7.5,
                     1.4,
-                    t.accent.alpha(0.58),
+                    t.accent.alpha(0.62),
                 );
             } else if hovered {
                 fill_rounded_rect(pm, s, r.x + 1., r.y + 1., r.w - 2., r.h - 2., 8., t.fg.alpha(0.05));
@@ -380,7 +378,7 @@ impl Renderer {
                 w: col,
                 h: 36. * k,
             };
-            card(pm, hits, i, r, on);
+            card(pm, hits, i, r, on, false);
             let cy = r.y + r.h / 2.;
             let left = if narrow {
                 r.x + 10.
@@ -457,8 +455,8 @@ impl Renderer {
                     y + 332. * k,
                     w - 8.,
                     12.,
-                    Weight::MEDIUM,
-                    t.dim
+                    Weight::SEMIBOLD,
+                    t.dim.mix(t.fg, 0.25)
                 );
             }
             let mr = LogicalRect {
@@ -468,17 +466,6 @@ impl Renderer {
                 h: 36. * k,
             };
             fill_rounded_rect(pm, s, mr.x, mr.y, mr.w, mr.h, 9., card_bg);
-            stroke_rounded_rect(
-                pm,
-                s,
-                mr.x + 0.5,
-                mr.y + 0.5,
-                mr.w - 1.,
-                mr.h - 1.,
-                8.5,
-                1.,
-                card_border,
-            );
             self.draw_icon_centered(pm, s, "music_note", 18., x + 21., cy, t.dim);
             let avail = (start - x - 50.).max(40.);
             let (track, track_w) =
