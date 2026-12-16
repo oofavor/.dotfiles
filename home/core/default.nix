@@ -8,7 +8,6 @@
     ./nix.nix
     ./secrets.nix
     ./ssh.nix
-    ./sysstats.nix
     ./vpn-backup.nix
   ];
 
