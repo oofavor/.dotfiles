@@ -274,12 +274,12 @@ impl LauncherState {
         if let Some(status) = self.effects.status() { return status; }
         if self.dashboard() {
             return match self.selected {
-                0 if self.sys.wifi.available => "Space  Toggle Wi-Fi",
-                1 if self.sys.bluetooth.available => "Space  Toggle Bluetooth",
-                3 if self.levels.volume_available => "←→  Adjust · Space  Mute",
-                4 if self.levels.brightness_available => "←→  Adjust",
+                0 if self.sys.wifi.available => "Space  Toggle Wi-Fi · ↑↓←→  Move",
+                1 if self.sys.bluetooth.available => "Space  Toggle Bluetooth · ↑↓←→  Move",
+                3 if self.levels.volume_available => "←→  Volume · Space  Mute",
+                4 if self.levels.brightness_available => "←→  Brightness",
                 5..=7 if !self.shell_online => "Shell unavailable",
-                _ => "↑↓←→  Navigate",
+                _ => "↑↓←→  Move",
             }.into();
         }
         if self.undo_hidden.is_some() && !self.qs.privacy { return "Ctrl+Z  Undo hide".into(); }
@@ -290,7 +290,7 @@ impl LauncherState {
         match &item.action {
             ItemAction::None if self.locked_section == "wifi" && self.locked_action == "connect" => {
                 if item.detail == "Connected" {
-                    "↑↓  Select network".into()
+                    "Already connected · ↑↓  Select network".into()
                 } else {
                     String::new()
                 }
@@ -299,7 +299,9 @@ impl LauncherState {
             ItemAction::AdjustLevel { .. } => "Alt+←→  Adjust".into(),
             ItemAction::SetLevel { .. } => "Shift+↵  Keep open".into(),
             ItemAction::ClipEntry { .. } if item.clip_format.is_empty() => "Ctrl+Space  Mark".into(),
-            ItemAction::NoticeOp { .. } if self.action_notice.is_none() => "Del  Dismiss".into(),
+            ItemAction::NoticeOp { .. } if self.action_notice.is_none() => {
+                "Tab  Notice actions · Del  Dismiss".into()
+            }
             ItemAction::OpenFile { path, .. }
                 if self.preview_visible()
                     && matches!(
@@ -446,12 +448,12 @@ impl LauncherState {
             return [
                 ("Dashboard", "↑ / ↓", "Move between sections"),
                 ("Dashboard", "← / →", "Move tile or adjust slider"),
-                ("Dashboard", "Shift+← / →", "Fine-adjust slider (1%)"),
-                ("Dashboard", "Tab / Ctrl+J K", "Next or previous control"),
+                ("Dashboard", "Shift+← / Shift+→", "Fine-adjust slider (1%)"),
+                ("Dashboard", "Ctrl+J / Ctrl+K", "Next or previous control"),
                 ("Dashboard", "Space", "Toggle Wi-Fi, Bluetooth or mute"),
                 ("Dashboard", "↵ / Ctrl+L", "Open or activate"),
                 ("Dashboard", super::shortcuts::ACTIONS, "Contextual actions"),
-                ("Modes", "Alt+1 / 2 / 3", "Search / Commands / Dashboard"),
+                ("Modes", "Alt+1 / Alt+2 / Alt+3", "Search, Commands, Dashboard"),
                 ("Modes", "Type", "Jump to search"),
                 ("Navigation", "Esc / Ctrl+C", "Close dashboard"),
             ].into_iter().filter(|(group, key, label)| {
@@ -460,28 +462,29 @@ impl LauncherState {
             }).collect();
         }
         let mut bindings = [
-            ("Navigation", "↑↓ · Ctrl+J/K", "Move selection"),
-            ("Navigation", "Ctrl+D / U", "Half page down / up"),
+            ("Navigation", "↑ / ↓", "Move selection"),
+            ("Navigation", "Ctrl+J / Ctrl+K", "Move selection (Vim)"),
+            ("Navigation", "Ctrl+D / Ctrl+U", "Half page down or up"),
             ("Navigation", "Ctrl+H / Shift+Tab", "Step back one level"),
             ("Navigation", super::shortcuts::HISTORY, "Jump back in history"),
             ("Navigation", "Esc", "Cancel overlay or close"),
             ("Modes", "Tab", "Switch Search & Commands"),
-            ("Modes", "Alt+1 / 2 / 3", "Search, Commands, Dashboard"),
+            ("Modes", "Alt+1 / Alt+2 / Alt+3", "Search, Commands, Dashboard"),
             ("Modes", "?", "Find files"),
             ("Modes", ";", "Clipboard history"),
             ("Modes", ":", "Symbols & emoji"),
             ("Modes", "=", "Calculator"),
             ("Modes", ">", "Run shell command"),
             ("Modes", "+", "Quick note"),
-            ("Files & Levels", "Alt+↑ / ↓", "Scroll file preview"),
-            ("Files & Levels", "Alt+← / →", "Adjust volume or brightness"),
+            ("Files & Levels", "Alt+↑ / Alt+↓", "Scroll file preview"),
+            ("Files & Levels", "Alt+← / Alt+→", "Adjust volume or brightness"),
             ("Actions", "↵ / Ctrl+L", "Open selection"),
             ("Actions", super::shortcuts::ACTIONS, "Contextual actions"),
             ("Actions", "Ctrl+Y", "Copy selection"),
             ("Actions", "Alt+P", "Toggle preview"),
             ("Actions", "Ctrl+/", "Toggle shortcut help"),
             ("Editing", "Ctrl+W", "Delete previous word"),
-            ("Editing", "Ctrl+A / E", "Start / end of input"),
+            ("Editing", "Ctrl+A / Ctrl+E", "Start or end of input"),
             ("Editing", "Ctrl+R", "Recent searches"),
             ("Editing", "Ctrl+Z / Alt+H", "Undo or restore hidden"),
             ("Clipboard", "Ctrl+Space", "Mark clipboard text"),

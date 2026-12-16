@@ -152,7 +152,7 @@ impl Motion {
             };
             if nav && !first && !reduced && state.pending_network.is_none() {
                 self.content_fade = Slide {
-                    from: 0.22,
+                    from: 0.78,
                     to: 1.0,
                     start: ms,
                 };
@@ -163,8 +163,8 @@ impl Motion {
         let cursor = if let Some(panel) = &state.panel {
             let opened = *self.panel_start.get_or_insert(ms);
             if !reduced {
-                let p = ease_quad(ms - opened, 125.);
-                f.panel_offset = (14. * (1. - p)).round();
+                let p = ease_quad(ms - opened, 110.);
+                f.panel_offset = (10. * (1. - p)).round();
                 f.panel_alpha = p;
             }
             panel.query.len()
@@ -199,9 +199,9 @@ impl Motion {
         // Only translate new content. Never resample glyphs or blend two result lists.
         f.offset = (self.distance * (1. - ease_quad(ms - self.changed, 115.))).round();
         f.content_alpha = if first || reduced {
-            self.content_fade.update(ms, 1.0, 115., true)
+            self.content_fade.update(ms, 1.0, 90., true)
         } else {
-            self.content_fade.update_quad(ms, 1.0, 115., false)
+            self.content_fade.update_quad(ms, 1.0, 90., false)
         };
         let mode_target = if state.dashboard() {
             2.0
@@ -212,7 +212,7 @@ impl Motion {
         };
         f.mode_tab = self
             .mode_tab
-            .update_quad(ms, mode_target, 125., first || reduced);
+            .update_quad(ms, mode_target, 115., first || reduced);
         let open = if reduced { 1. } else { ease(ms, 115.) };
         f.opacity = 1. - 0.55 * (1. - open);
         if !reduced {
@@ -242,15 +242,15 @@ impl Motion {
         f.selection = self.selection.update(ms, position, 95., snap) - position;
         if crossed_section {
             self.selection_fade = Slide {
-                from: 0.14,
+                from: 0.58,
                 to: 1.0,
                 start: ms,
             };
         }
         f.selection_alpha = if first || reduced {
-            self.selection_fade.update(ms, 1.0, 115., true)
+            self.selection_fade.update(ms, 1.0, 90., true)
         } else {
-            self.selection_fade.update_quad(ms, 1.0, 115., false)
+            self.selection_fade.update_quad(ms, 1.0, 90., false)
         };
         if self.hovered != state.hovered_row {
             self.hovered = state.hovered_row;

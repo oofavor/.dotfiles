@@ -173,14 +173,14 @@ pub fn sheet_top(state: &LauncherState, height: i32) -> i32 {
 
 fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
     if state.pending_network.is_some() {
-        return 60;
+        return if state.wifi_error { 48 } else { 0 };
     }
     // Keep Home, results and Dashboard stationary. Give the Help overlay comfortable
-    // vertical breathing room for legible typography, and content-fit bounded sparse views
+    // vertical breathing room for full shortcut chords, and content-fit bounded sparse views
     // (control submenus, short Notifications inbox, short Clipboard history) so they never
     // leave a large empty void above the footer.
     let max_body = if state.show_help {
-        444
+        468
     } else if state.controls_root() {
         LIST_TOP_PAD + FIRST_HEADER_H + 3 * SUB_HEADER_H + 9 * 36 + LIST_BOTTOM_PAD
     } else if state.inbox()
@@ -189,7 +189,7 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
         && state.items.len() <= 4
     {
         let rows = (state.items.len() as i32).max(2);
-        (LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 116).clamp(228, 340)
+        (LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 38).clamp(164, 320)
     } else if state.mode() == Mode::Clip
         && state.panel.is_none()
         && !state.items.is_empty()
@@ -205,8 +205,8 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
         && !state.items.is_empty()
         && state.items.len() <= 6
     {
-        let rows = (state.items.len() as i32).max(4);
-        LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD
+        let rows = (state.items.len() as i32).max(2);
+        LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 4
     } else {
         LIST_TOP_PAD + FIRST_HEADER_H + 8 * 42 + LIST_BOTTOM_PAD
     };
@@ -253,7 +253,11 @@ pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> Sh
     let entries = build_display_entries(state, visible_rows);
     // Keep the surface and cached chrome stable as the result count changes.
     let body_h = body_height(state, screen_h);
-    let footer_y = INPUT_H + 1 + body_h + 1;
+    let footer_y = if body_h == 0 {
+        INPUT_H
+    } else {
+        INPUT_H + 1 + body_h + 1
+    };
     let sheet_h = footer_y + FOOTER_H;
 
     SheetLayout {

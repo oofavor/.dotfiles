@@ -35,27 +35,24 @@ impl Renderer {
         if state.show_help {
             self.draw_help_overlay(pixmap, hits, state, layout, scale, frame);
         } else if state.pending_network.is_some() {
-            let info_h = 60.0;
-            let msg = if state.wifi_error {
-                "Password required — enter the Wi-Fi passphrase above."
-            } else {
-                "Enter the Wi-Fi passphrase above and press Enter to connect."
-            };
-            self.draw_text(
-                pixmap,
-                scale,
-                msg,
-                &sans,
-                13.0,
-                Weight::NORMAL,
-                Style::Normal,
-                None,
-                if state.wifi_error { t.bar_alert } else { t.dim },
-                ox + 52.0,
-                y + (info_h - 16.0) * 0.5,
-                sw - 70.0,
-                true,
-            );
+            if state.wifi_error {
+                let info_h = 48.0;
+                self.draw_text(
+                    pixmap,
+                    scale,
+                    "Password required — enter the Wi-Fi passphrase above.",
+                    &sans,
+                    13.0,
+                    Weight::NORMAL,
+                    Style::Normal,
+                    None,
+                    t.bar_alert,
+                    ox + 52.0,
+                    y + (info_h - 16.0) * 0.5,
+                    sw - 70.0,
+                    true,
+                );
+            }
         } else if layout.visible_rows > 0 {
             y += LIST_TOP_PAD as f32;
             let body_start_y = y;
@@ -64,6 +61,8 @@ impl Renderer {
             let uniform_kind = state.items.iter().all(|row| row.kind == state.items[0].kind);
             let has_scroll = state.items.len() > layout.max_rows;
             let content_a = frame.content_alpha.clamp(0.0, 1.0);
+            let sel_content_a = (content_a * 0.5 + 0.5).clamp(0.0, 1.0);
+            let panel_open = state.panel.is_some();
             let pill_x = ox + 8.0;
             let pill_w = if has_scroll {
                 list_w - 24.0
@@ -72,7 +71,8 @@ impl Renderer {
             };
 
             // Paint below all labels so the moving highlight never covers adjacent text.
-            if let Some(i) = state.hovered_row
+            if !panel_open
+                && let Some(i) = state.hovered_row
                 && i != state.selected
                 && let Some(hy) = layout.row_y(i, row_h)
             {
@@ -94,47 +94,52 @@ impl Renderer {
                 && let Some(sy) = layout.row_y(state.selected, row_h)
             {
                 let sy = sy + frame.selection;
-                let sel_a = frame.selection_alpha.clamp(0.0, 1.0) * content_a;
-                let bg = if armed {
-                    t.bar_alert.alpha(0.20 * content_a)
+                if panel_open {
+                    // When the Action Panel owns keyboard focus, keep only a quiet neutral anchor
+                    // on the underlying row so the foreground popover has undisputed priority.
+                    fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 10., t.fg.alpha(0.045));
                 } else {
-                    let base = t.selection().mix(t.accent, 0.045);
-                    base.alpha((base.a as f32 / 255.0) * sel_a)
-                };
-                fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 10., bg);
-                stroke_rounded_rect(
-                    pixmap,
-                    scale,
-                    pill_x + 0.5,
-                    sy + 0.5,
-                    pill_w - 1.0,
-                    row_h - 1.0,
-                    9.5,
-                    1.0,
-                    if armed {
-                        t.bar_alert.alpha(0.32 * content_a)
+                    let sel_a = frame.selection_alpha.clamp(0.0, 1.0) * sel_content_a;
+                    let bg = if armed {
+                        t.bar_alert.alpha(0.20 * sel_content_a)
                     } else {
-                        t.accent.alpha(0.18 * sel_a)
-                    },
-                );
-                // Unified leading accent bar matching Action Panel for immediate keyboard focus clarity.
-                let bar_max_h = (row_h - 14.0).max(16.0);
-                let bar_h = bar_max_h * (0.40 + 0.60 * frame.selection_alpha.clamp(0.0, 1.0));
-                let bar_y = sy + (row_h - bar_h) * 0.5;
-                fill_rounded_rect(
-                    pixmap,
-                    scale,
-                    pill_x + 2.0,
-                    bar_y,
-                    2.5,
-                    bar_h,
-                    1.25,
+                        let base = t.selection().mix(t.accent, 0.04);
+                        base.alpha((base.a as f32 / 255.0) * sel_a)
+                    };
+                    fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 10., bg);
+                    // Reserve enclosing outline strokes strictly for armed destructive confirmations.
                     if armed {
-                        t.bar_alert.alpha(content_a)
-                    } else {
-                        t.accent.alpha(content_a)
-                    },
-                );
+                        stroke_rounded_rect(
+                            pixmap,
+                            scale,
+                            pill_x + 0.5,
+                            sy + 0.5,
+                            pill_w - 1.0,
+                            row_h - 1.0,
+                            9.5,
+                            1.0,
+                            t.bar_alert.alpha(0.36 * sel_content_a),
+                        );
+                    }
+                    // Clean inset leading accent stripe matching Action Panel without double-edge clutter.
+                    let bar_max_h = (row_h - 14.0).max(16.0);
+                    let bar_h = bar_max_h * (0.65 + 0.35 * frame.selection_alpha.clamp(0.0, 1.0));
+                    let bar_y = sy + (row_h - bar_h) * 0.5;
+                    fill_rounded_rect(
+                        pixmap,
+                        scale,
+                        pill_x + 3.5,
+                        bar_y,
+                        2.5,
+                        bar_h,
+                        1.25,
+                        if armed {
+                            t.bar_alert.alpha(sel_content_a)
+                        } else {
+                            t.accent.alpha(sel_content_a)
+                        },
+                    );
+                }
             }
 
             for entry in &layout.entries {
@@ -161,7 +166,7 @@ impl Renderer {
                             Weight::SEMIBOLD,
                             Style::Normal,
                             None,
-                            t.dim.mix(t.fg, 0.28).alpha(content_a),
+                            t.dim.mix(t.fg, 0.36).alpha(content_a),
                             ox + 18.,
                             label_y,
                             list_w - 36.,
@@ -175,8 +180,10 @@ impl Renderer {
                             continue;
                         };
                         let ry = y;
-                        let is_selected = item_idx == state.selected && item.kind != ItemKind::Hint;
+                        let is_selected =
+                            !panel_open && item_idx == state.selected && item.kind != ItemKind::Hint;
                         let is_danger = is_selected && armed;
+                        let row_alpha = if is_selected { sel_content_a } else { content_a };
                         if item.kind != ItemKind::Hint {
                             hits.targets.push((
                                 LogicalRect {
@@ -198,7 +205,7 @@ impl Renderer {
                         }
 
                         let lx = self.draw_row_leading_icon(
-                            pixmap, state, item, ox, ry, row_h, is_selected, is_danger, content_a, scale,
+                            pixmap, state, item, ox, ry, row_h, is_selected, is_danger, row_alpha, scale,
                         );
                         let rx = self.draw_row_right_meta(
                             pixmap,
@@ -229,7 +236,7 @@ impl Renderer {
                             rx,
                             is_selected,
                             is_danger,
-                            content_a,
+                            row_alpha,
                             scale,
                         );
 
@@ -585,11 +592,11 @@ impl Renderer {
                 let m_lh = (m_sz * 1.25).round();
                 let content_a = frame.content_alpha.clamp(0.0, 1.0);
                 let col = if is_selected {
-                    t.dim.mix(t.fg, 0.28)
+                    t.dim.mix(t.fg, 0.36)
                 } else if is_trigger {
-                    t.dim.mix(t.fg, 0.14)
+                    t.dim.mix(t.fg, 0.22)
                 } else {
-                    t.dim
+                    t.dim.mix(t.fg, 0.16)
                 };
                 self.draw_text(
                     pixmap,
@@ -884,7 +891,7 @@ impl Renderer {
                     let sub_col = if is_danger {
                         t.bar_alert.alpha(0.86 * content_a)
                     } else {
-                        t.dim.alpha(content_a)
+                        t.dim.mix(t.fg, 0.16).alpha(content_a)
                     };
                     self.draw_text(
                         pixmap,

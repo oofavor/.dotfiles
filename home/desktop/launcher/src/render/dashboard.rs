@@ -53,18 +53,17 @@ impl Renderer {
                 );
             }};
         }
-        // Strictly separate keyboard focus (accent outline + subtle tint) from enabled state
-        // (neutral elevated tonal surface + accented switch/checkmark) and drop unfocused borders
-        // on secondary quick toggles to keep the Bento grid calm and scannable.
-        let card = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect, enabled: bool, bordered: bool| {
+        // Strictly separate keyboard focus (high-contrast bright focus ring + leading focus rail)
+        // from enabled state (calm filled switch track only, neutral card surface) so focus never
+        // competes visually with enabled toggles.
+        let focus_ring = t.text_strong.mix(t.accent, 0.42).alpha(0.92);
+        let card = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect, bordered: bool| {
             let selected = state.selected == i;
             let hovered = state.hovered_row == Some(i);
             let fill = if selected {
-                t.selection().mix(t.accent, 0.03)
+                t.selection().mix(t.accent, 0.04)
             } else if hovered {
                 t.fg.alpha(0.06)
-            } else if enabled {
-                t.fg.alpha(if t.is_light { 0.055 } else { 0.058 })
             } else {
                 card_bg
             };
@@ -78,8 +77,19 @@ impl Renderer {
                     r.w - 1.5,
                     r.h - 1.5,
                     8.25,
-                    1.4,
-                    t.accent.alpha(0.62),
+                    1.5,
+                    focus_ring,
+                );
+                let rail_h = (r.h - 18.).max(14.);
+                fill_rounded_rect(
+                    pm,
+                    s,
+                    r.x + 3.5,
+                    r.y + (r.h - rail_h) * 0.5,
+                    2.5,
+                    rail_h,
+                    1.25,
+                    t.accent,
                 );
             } else if bordered {
                 stroke_rounded_rect(pm, s, r.x + 0.5, r.y + 0.5, r.w - 1., r.h - 1., 8.5, 1., card_border);
@@ -95,7 +105,7 @@ impl Renderer {
             };
             renderer.draw_icon_centered(pm, s, item.fallback_icon(), 18., left + 10., cy, color);
         };
-        let header = y + 32. * k;
+        let header = y + 30. * k;
         let stats = &state.stats;
         let clock = if stats.time.is_empty() {
             "Folio"
@@ -114,7 +124,7 @@ impl Renderer {
                     continue;
                 }
                 edge -= space;
-                self.draw_icon_centered(pm, s, symbol, 15.5, edge + 9., header, t.dim);
+                self.draw_icon_centered(pm, s, symbol, 15.5, edge + 9., header, t.dim.mix(t.fg, 0.16));
                 text!(
                     if value.is_empty() { "-" } else { value },
                     edge + 24.,
@@ -122,7 +132,7 @@ impl Renderer {
                     space - 24.,
                     12.5,
                     Weight::NORMAL,
-                    t.dim
+                    t.dim.mix(t.fg, 0.16)
                 );
             }
         }
@@ -133,34 +143,36 @@ impl Renderer {
             (edge - x - 94.).max(40.),
             13.,
             Weight::NORMAL,
-            t.dim
+            t.dim.mix(t.fg, 0.16)
         );
-        for (title, offset) in [
-            ("Overview", 72.),
-            ("Sound & display", 164.),
-            ("Quick settings", 266.),
+        // Drop the generic "Overview" heading — top status tiles are self-evident.
+        let sound_lbl_y = y + 144. * k;
+        let quick_lbl_y = y + 250. * k;
+        for (title, ly) in [
+            ("Sound & display", sound_lbl_y),
+            ("Quick settings", quick_lbl_y),
         ] {
             text!(
                 title,
                 x + 4.,
-                y + offset * k,
+                ly,
                 w - 8.,
                 12.,
                 Weight::SEMIBOLD,
-                t.dim.mix(t.fg, 0.25)
+                t.dim.mix(t.fg, 0.36)
             );
         }
         for i in 0..3 {
             let item = &state.items[i];
             let r = LogicalRect {
                 x: x + i as f32 * (col + gap),
-                y: y + 86. * k,
+                y: y + 60. * k,
                 w: col,
-                h: 58. * k,
+                h: 60. * k,
             };
-            card(pm, hits, i, r, false, true);
+            card(pm, hits, i, r, true);
             let cy = r.y + r.h / 2.;
-            let mut left = r.x + 11.;
+            let mut left = r.x + if state.selected == i { 13. } else { 11. };
             if !narrow {
                 icon(self, pm, i, left, cy);
                 left += 32.;
@@ -224,7 +236,15 @@ impl Renderer {
                         detail.push_str(&item.badge);
                     }
                 }
-                text!(&detail, left, cy + 10., width, if narrow { 12. } else { 12.5 }, Weight::NORMAL, t.dim);
+                text!(
+                    &detail,
+                    left,
+                    cy + 10.,
+                    width,
+                    if narrow { 12. } else { 12.5 },
+                    Weight::NORMAL,
+                    t.dim.mix(t.fg, 0.14)
+                );
             } else {
                 text!(
                     if narrow { &item.name } else { &detail },
@@ -239,8 +259,8 @@ impl Renderer {
         }
         // Group Volume and Brightness inside one calm shared surface with an inner hairline
         // to cut box-border density while preserving full keyboard focus clarity per row.
-        let slider_y0 = y + 178. * k;
-        let slider_row_h = 34. * k;
+        let slider_y0 = y + 158. * k;
+        let slider_row_h = 36. * k;
         let slider_box = LogicalRect {
             x,
             y: slider_y0,
@@ -266,7 +286,7 @@ impl Renderer {
             slider_y0 + slider_row_h,
             slider_box.w - 24.,
             1.,
-            t.fg.alpha(0.055),
+            t.fg.alpha(0.06),
         );
         for i in VOLUME..=LIGHT {
             let item = &state.items[i];
@@ -288,8 +308,19 @@ impl Renderer {
                     r.w - 2.,
                     r.h - 2.,
                     7.5,
-                    1.4,
-                    t.accent.alpha(0.62),
+                    1.5,
+                    focus_ring,
+                );
+                let rail_h = (r.h - 14.).max(14.);
+                fill_rounded_rect(
+                    pm,
+                    s,
+                    r.x + 3.5,
+                    r.y + (r.h - rail_h) * 0.5,
+                    2.5,
+                    rail_h,
+                    1.25,
+                    t.accent,
                 );
             } else if hovered {
                 fill_rounded_rect(pm, s, r.x + 1., r.y + 1., r.w - 2., r.h - 2., 8., t.fg.alpha(0.05));
@@ -297,9 +328,20 @@ impl Renderer {
             hits.targets.push((r, HitTarget::Row(i)));
             let cy = r.y + r.h / 2.;
             icon(self, pm, i, x + 11., cy);
-            let bx = x + if narrow { 44. } else { w * 0.48 };
-            let end = right - 54.;
-            if !narrow {
+            let bx = x + if narrow { 112. } else { w * 0.48 };
+            let end = right - 48.;
+            if narrow {
+                // Keep slider identity explicit on narrow layouts.
+                text!(
+                    &item.name,
+                    x + 39.,
+                    cy,
+                    68.,
+                    12.5,
+                    Weight::MEDIUM,
+                    if selected { t.text_strong } else { t.fg }
+                );
+            } else {
                 text!(
                     &item.name,
                     x + 43.,
@@ -316,7 +358,7 @@ impl Renderer {
                     (bx - x - 166.).max(20.),
                     12.5,
                     Weight::NORMAL,
-                    t.dim
+                    t.dim.mix(t.fg, 0.14)
                 );
             }
             let mut badge_label = item.badge.clone();
@@ -366,108 +408,116 @@ impl Renderer {
                 tw + 1.,
                 12.5,
                 Weight::NORMAL,
-                if selected { t.fg } else { t.dim }
+                if selected { t.text_strong } else { t.dim.mix(t.fg, 0.16) }
             );
         }
+        let quick_h = if narrow { 52. * k } else { 40. * k };
+        let quick_y = y + 264. * k;
         for i in 5..MEDIA {
             let item = &state.items[i];
             let on = item.badge == "On" && state.shell_online;
             let r = LogicalRect {
                 x: x + (i - 5) as f32 * (col + gap),
-                y: y + 280. * k,
+                y: quick_y,
                 w: col,
-                h: 36. * k,
+                h: quick_h,
             };
-            card(pm, hits, i, r, on, false);
-            let cy = r.y + r.h / 2.;
-            let left = if narrow {
-                r.x + 10.
-            } else {
-                icon(self, pm, i, r.x + 11., cy);
-                r.x + 43.
-            };
-            let name = if narrow {
-                ["DND", "Night", "Awake"][i - 5]
-            } else {
-                &item.name
-            };
-            let sx = r.x + r.w - if narrow { 22. } else { 37. };
-            text!(
-                name,
-                left,
-                cy,
-                (sx - left - 6.).max(20.),
-                if narrow { 12.5 } else { 14. },
-                Weight::MEDIUM,
-                if state.selected == i {
-                    t.text_strong
-                } else {
+            card(pm, hits, i, r, false);
+            if narrow {
+                // Two-row narrow Quick Settings tile: recognizable pill switch on top right,
+                // clear icon on top left, and unabbreviated label along the bottom.
+                let top_cy = r.y + r.h * 0.34;
+                let bot_cy = r.y + r.h * 0.74;
+                let icon_col = if state.selected == i {
+                    t.accent
+                } else if on {
                     t.fg
-                }
-            );
-            if !state.shell_online {
-                self.draw_icon_centered(pm, s, "remove", 15., sx + 5., cy, t.dim);
-            } else if narrow {
-                if on {
-                    self.draw_icon_centered(pm, s, "check", 14.5, sx + 8., cy, t.accent);
                 } else {
-                    stroke_rounded_rect(
+                    t.dim.mix(t.fg, 0.20)
+                };
+                self.draw_icon_centered(pm, s, item.fallback_icon(), 16.5, r.x + 18., top_cy, icon_col);
+                let sw_w = 24.;
+                let sw_h = 14.;
+                let sx = r.x + r.w - sw_w - 10.;
+                if !state.shell_online {
+                    self.draw_icon_centered(pm, s, "remove", 14., sx + 10., top_cy, t.dim);
+                } else {
+                    fill_rounded_rect(
                         pm,
                         s,
-                        sx + 4.5,
-                        cy - 4.5,
-                        9.,
-                        9.,
-                        4.5,
-                        1.1,
-                        t.dim.alpha(0.55),
+                        sx,
+                        top_cy - sw_h * 0.5,
+                        sw_w,
+                        sw_h,
+                        sw_h * 0.5,
+                        if on { t.accent } else { t.fg.alpha(0.18) },
+                    );
+                    fill_circle(
+                        pm,
+                        s,
+                        sx + if on { sw_w - 7. } else { 7. },
+                        top_cy,
+                        4.8,
+                        if on { t.bg } else { t.fg },
                     );
                 }
+                let label = ["Do not disturb", "Night light", "Keep awake"][i - 5];
+                text!(
+                    label,
+                    r.x + 10.,
+                    bot_cy,
+                    r.w - 20.,
+                    11.5,
+                    Weight::MEDIUM,
+                    if state.selected == i { t.text_strong } else { t.fg }
+                );
             } else {
-                fill_rounded_rect(
-                    pm,
-                    s,
-                    sx,
-                    cy - 7.,
-                    26.,
-                    14.,
-                    7.,
-                    if on { t.accent } else { t.fg.alpha(0.18) },
-                );
-                fill_circle(
-                    pm,
-                    s,
-                    sx + if on { 19. } else { 7. },
+                let cy = r.y + r.h / 2.;
+                icon(self, pm, i, r.x + 11., cy);
+                let left = r.x + 43.;
+                let sx = r.x + r.w - 37.;
+                text!(
+                    &item.name,
+                    left,
                     cy,
-                    5.,
-                    if on { t.bg } else { t.fg },
+                    (sx - left - 6.).max(20.),
+                    14.,
+                    Weight::MEDIUM,
+                    if state.selected == i { t.text_strong } else { t.fg }
                 );
+                if !state.shell_online {
+                    self.draw_icon_centered(pm, s, "remove", 15., sx + 5., cy, t.dim);
+                } else {
+                    fill_rounded_rect(
+                        pm,
+                        s,
+                        sx,
+                        cy - 7.,
+                        26.,
+                        14.,
+                        7.,
+                        if on { t.accent } else { t.fg.alpha(0.18) },
+                    );
+                    fill_circle(
+                        pm,
+                        s,
+                        sx + if on { 19. } else { 7. },
+                        cy,
+                        5.,
+                        if on { t.bg } else { t.fg },
+                    );
+                }
             }
         }
         if media {
-            let cy = y + 362. * k;
+            // Render Now Playing without an extra filled container, separated by a single calm hairline.
+            let rule_y = quick_y + quick_h + (if narrow { 14. } else { 18. }) * k;
+            super::primitives::fill_rect(pm, s, x + 2., rule_y, w - 4., 1., t.fg.alpha(0.08));
+            let cy = rule_y + (if narrow { 24. } else { 28. }) * k;
             let start = right - 108.;
             let play = &state.items[MEDIA + 1];
-            if !compact {
-                text!(
-                    "Now playing",
-                    x + 4.,
-                    y + 332. * k,
-                    w - 8.,
-                    12.,
-                    Weight::SEMIBOLD,
-                    t.dim.mix(t.fg, 0.25)
-                );
-            }
-            let mr = LogicalRect {
-                x,
-                y: cy - 18. * k,
-                w,
-                h: 36. * k,
-            };
-            fill_rounded_rect(pm, s, mr.x, mr.y, mr.w, mr.h, 9., card_bg);
-            self.draw_icon_centered(pm, s, "music_note", 18., x + 21., cy, t.dim);
-            let avail = (start - x - 50.).max(40.);
+            self.draw_icon_centered(pm, s, "music_note", 18., x + 16., cy, t.dim.mix(t.fg, 0.18));
+            let avail = (start - x - 44.).max(40.);
             let (track, track_w) =
                 self.elide_text(s, &play.detail, &font, 13.5, Weight::MEDIUM, avail);
             self.draw_text(
@@ -480,7 +530,7 @@ impl Renderer {
                 Style::Normal,
                 None,
                 t.fg,
-                x + 43.,
+                x + 36.,
                 cy - 13.5 * 0.625,
                 avail + 1.,
                 true,
@@ -490,12 +540,12 @@ impl Renderer {
                 let artist_avail = avail - track_w;
                 text!(
                     &artist_text,
-                    x + 43. + track_w,
+                    x + 36. + track_w,
                     cy,
                     artist_avail,
                     12.5,
                     Weight::NORMAL,
-                    t.dim
+                    t.dim.mix(t.fg, 0.14)
                 );
             }
             for i in MEDIA..MEDIA + 3 {
@@ -518,6 +568,19 @@ impl Renderer {
                         btn.h,
                         7.,
                         if selected { t.selection() } else { t.fg.alpha(0.06) },
+                    );
+                }
+                if selected {
+                    stroke_rounded_rect(
+                        pm,
+                        s,
+                        btn.x + 0.75,
+                        btn.y + 0.75,
+                        btn.w - 1.5,
+                        btn.h - 1.5,
+                        6.25,
+                        1.4,
+                        focus_ring,
                     );
                 }
                 hits.targets.push((btn, HitTarget::Row(i)));

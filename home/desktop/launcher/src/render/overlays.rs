@@ -125,13 +125,13 @@ impl Renderer {
         }
 
         let content_w = if has_scroll && !fits_grouped { w - 12.0 } else { w };
-        let col_gap = if columns > 1 { 24.0 } else { 0.0 };
+        let col_gap = if columns > 1 { 22.0 } else { 0.0 };
         let column_w = (content_w - col_gap * (columns - 1) as f32) / columns as f32;
-        let key_col_w = if column_w >= 310.0 { 144.0 } else { 112.0 };
+        let key_col_w = if column_w >= 310.0 { 156.0 } else { 118.0 };
 
         if fits_grouped {
             let div_x = x + column_w + col_gap * 0.5;
-            fill_rect(pm, scale, div_x, list_top + 2.0, 1.0, (h - 6.0).max(40.0), t.fg.alpha(0.06 * alpha));
+            fill_rect(pm, scale, div_x, list_top + 2.0, 1.0, (h - 6.0).max(40.0), t.fg.alpha(0.07 * alpha));
 
             for (col_idx, grp_indices) in col_groups.iter().enumerate() {
                 let cx = x + 4.0 + col_idx as f32 * (column_w + col_gap);
@@ -146,11 +146,11 @@ impl Renderer {
                         scale,
                         group_name,
                         &sans,
-                        12.0,
+                        12.5,
                         Weight::SEMIBOLD,
                         Style::Normal,
                         None,
-                        t.fg.alpha(0.92 * alpha),
+                        t.accent.mix(t.fg, 0.58).alpha(alpha),
                         cx,
                         cy,
                         column_w - 8.0,
@@ -182,7 +182,7 @@ impl Renderer {
                             Weight::NORMAL,
                             Style::Normal,
                             None,
-                            t.fg.alpha(0.84 * alpha),
+                            t.fg.alpha(0.88 * alpha),
                             lx,
                             cy + 1.5,
                             avail,
@@ -201,7 +201,7 @@ impl Renderer {
         if columns == 2 {
             let div_x = x + column_w + col_gap * 0.5;
             let div_h = (per_column as f32 * fallback_step - 6.0).min(h - 10.0);
-            fill_rect(pm, scale, div_x, list_top, 1.0, div_h, t.fg.alpha(0.06 * alpha));
+            fill_rect(pm, scale, div_x, list_top, 1.0, div_h, t.fg.alpha(0.07 * alpha));
         }
 
         for (i, &(_group, key, label)) in bindings[first..last].iter().enumerate() {
@@ -223,7 +223,7 @@ impl Renderer {
                 Weight::NORMAL,
                 Style::Normal,
                 None,
-                t.fg.alpha(0.86 * alpha),
+                t.fg.alpha(0.88 * alpha),
                 lx,
                 cy + 1.5,
                 avail,
@@ -254,8 +254,8 @@ impl Renderer {
         }
     }
 
-    /// Renders compound shortcut strings like `"Ctrl+D / U"` or `"↑↓ · Ctrl+J/K"` as separate
-    /// individual keycaps separated by subtle muted delimiters so alternatives read at a glance.
+    /// Renders compound shortcut strings like `"Ctrl+D / Ctrl+U"` or `"Alt+1 / Alt+2 / Alt+3"` as separate
+    /// individual keycaps separated by subtle muted delimiters so every chord is unambiguous.
     #[allow(clippy::too_many_arguments)]
     fn draw_keycap_combo(
         &mut self,
@@ -285,15 +285,15 @@ impl Renderer {
                 tokens.push((part.trim(), sep));
             }
         }
-        let fill = t.fg.alpha((if t.is_light { 0.06 } else { 0.075 }) * alpha);
-        let border = t.fg.alpha((if t.is_light { 0.14 } else { 0.135 }) * alpha);
-        let fg = t.fg.alpha(0.94 * alpha);
+        let fill = t.fg.alpha((if t.is_light { 0.075 } else { 0.088 }) * alpha);
+        let border = t.fg.alpha((if t.is_light { 0.16 } else { 0.165 }) * alpha);
+        let fg = t.text_strong.alpha(0.96 * alpha);
         let mut cur_x = x;
         let limit_x = x + max_w;
         for (part, sep) in tokens {
             if let Some(s) = sep {
                 let sw = self.measure_text(scale, s, &mono, 10.0, Weight::NORMAL, None);
-                if cur_x + sw + 6.0 > limit_x {
+                if cur_x + sw + 4.0 > limit_x {
                     break;
                 }
                 self.draw_text(
@@ -305,16 +305,16 @@ impl Renderer {
                     Weight::NORMAL,
                     Style::Normal,
                     None,
-                    t.dim.alpha(0.75 * alpha),
-                    cur_x + 3.0,
+                    t.dim.mix(t.fg, 0.20).alpha(0.85 * alpha),
+                    cur_x + 2.0,
                     y + (key_h - 13.0) * 0.5,
                     sw + 2.0,
                     false,
                 );
-                cur_x += sw + 6.0;
+                cur_x += sw + 4.0;
             }
-            let kw = (self.measure_text(scale, part, &mono, font_size, Weight::MEDIUM, None) + 10.0)
-                .max(20.0);
+            let kw = (self.measure_text(scale, part, &mono, font_size, Weight::MEDIUM, None) + 8.0)
+                .max(19.0);
             let draw_w = kw.min((limit_x - cur_x).max(16.0));
             if cur_x + 16.0 > limit_x {
                 break;
@@ -338,15 +338,52 @@ impl Renderer {
         let font = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         let raw_alpha = frame.panel_alpha.clamp(0.0, 1.0);
-        let alpha = 0.35 + 0.65 * raw_alpha;
+        // Keep foreground popover text, caret and selection at full crisp contrast from frame 0
+        // so the newly focused action menu immediately dominates over the dimmed backdrop.
+        let alpha = 1.0_f32;
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
 
-        // Subtle backdrop scrim over the sheet body to separate the floating popover cleanly.
-        let body_y = oy + (INPUT_H + 1) as f32;
-        let body_h = (layout.footer_y - INPUT_H - 1) as f32;
-        let scrim = Rgba::new(0, 0, 0, 255).alpha((if t.is_light { 0.10 } else { 0.34 }) * raw_alpha);
-        fill_rect(pm, scale, ox + 1.0, body_y, layout.sheet_w as f32 - 2.0, body_h, scrim);
+        // Dim BOTH the inactive search header and underlying result list immediately from frame 0,
+        // leaving the popover's own footer crisp below `layout.footer_y`.
+        let scrim_a = if t.is_light {
+            0.10 + 0.06 * raw_alpha
+        } else {
+            0.40 + 0.12 * raw_alpha
+        };
+        let scrim = Rgba::new(0, 0, 0, 255).alpha(scrim_a);
+        let scrim_h = (layout.footer_y as f32 - 1.0).max(0.0);
+        if scrim_h > 0.0 {
+            let sx0 = (ox + 1.0) * scale;
+            let sy0 = (oy + 1.0) * scale;
+            let sx1 = (ox + layout.sheet_w as f32 - 1.0) * scale;
+            let sy1 = (oy + layout.footer_y as f32) * scale;
+            let cr = ((super::layout::CORNER_RADIUS - 1.0) * scale)
+                .min((sx1 - sx0) * 0.5)
+                .min(sy1 - sy0)
+                .max(0.0);
+            let k = 0.552_284_8 * cr;
+            let mut pb = tiny_skia::PathBuilder::new();
+            pb.move_to(sx0, sy1);
+            pb.line_to(sx0, sy0 + cr);
+            pb.cubic_to(sx0, sy0 + cr - k, sx0 + cr - k, sy0, sx0 + cr, sy0);
+            pb.line_to(sx1 - cr, sy0);
+            pb.cubic_to(sx1 - cr + k, sy0, sx1, sy0 + cr - k, sx1, sy0 + cr);
+            pb.line_to(sx1, sy1);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                let mut paint = tiny_skia::Paint::default();
+                paint.set_color(scrim.to_skia());
+                paint.anti_alias = true;
+                pm.fill_path(
+                    &path,
+                    &paint,
+                    tiny_skia::FillRule::Winding,
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+            }
+        }
 
         let row_h = 31.0;
         let width = (layout.sheet_w as f32 - 24.0).min(340.0);
@@ -379,13 +416,13 @@ impl Renderer {
         let height = 74.0 + count as f32 * row_h + sep_extra;
         let y = bottom - height;
 
-        // Keep the floating surface 100% opaque immediately so background text never bleeds through.
+        // Keep the floating surface opaque from frame 0; subtly deepen elevation during the 10px rise.
         let mut surface = t
             .panel_bg
-            .mix(t.fg, if t.is_light { 0.015 } else { 0.065 });
+            .mix(t.fg, if t.is_light { 0.015 } else { 0.07 });
         surface.a = 255;
-        let shadow_a = 0.18 + 0.82 * raw_alpha;
-        for (spread, s_alpha) in [(10.0, 0.05), (5.0, 0.095), (2.0, 0.16)] {
+        let shadow_a = 0.45 + 0.55 * raw_alpha;
+        for (spread, s_alpha) in [(10.0, 0.055), (5.0, 0.105), (2.0, 0.18)] {
             fill_rounded_rect(
                 pm,
                 scale,
@@ -407,7 +444,7 @@ impl Renderer {
             height - 1.0,
             9.5,
             1.0,
-            t.fg.alpha(0.14 * alpha),
+            t.fg.alpha(0.16),
         );
         hits.targets.push((
             LogicalRect {

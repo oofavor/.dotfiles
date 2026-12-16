@@ -165,6 +165,7 @@ impl Renderer {
                     let hang_indent = " ".repeat((lead_spaces + 2).min(14));
                     let mut offset = 0usize;
                     let mut seg_idx = 0usize;
+                    let mut open_quote: Option<char> = None;
                     while drawn_rows < max_rows && (seg_idx == 0 || (offset < chars.len() && seg_idx < 2)) {
                         if seg_idx == 0 {
                             let lno = format!("{:>2}", idx + 1);
@@ -177,7 +178,7 @@ impl Renderer {
                                 Weight::NORMAL,
                                 Style::Normal,
                                 None,
-                                t.dim.alpha(0.68),
+                                t.dim.alpha(0.74),
                                 inner_x + 7.0,
                                 ly + 1.0,
                                 gutter_w - 4.0,
@@ -222,7 +223,13 @@ impl Renderer {
                                 t.accent, draw_x, ly, lhs_w + 2.0, false,
                             );
                             let rest = &chunk_str[lhs.len()..];
-                            let rhs_col = if rhs.trim_start().starts_with('"') || rhs.trim_start().starts_with('\'') {
+                            let rhs_trim = rhs.trim_start();
+                            let quote_ch = rhs_trim.chars().next().filter(|&c| c == '"' || c == '\'');
+                            let rhs_col = if let Some(q) = quote_ch {
+                                // Track whether the quote remains open across the wrap boundary.
+                                if rhs_trim.matches(q).count() % 2 == 1 {
+                                    open_quote = Some(q);
+                                }
                                 t.secondary
                             } else {
                                 t.fg
@@ -231,6 +238,30 @@ impl Renderer {
                                 pm, scale, rest, &mono, code_sz, Weight::NORMAL, Style::Normal, None,
                                 rhs_col, draw_x + lhs_w, ly, (draw_w - lhs_w).max(0.0), false,
                             );
+                        } else if seg_idx > 0 && let Some(q) = open_quote {
+                            // Keep string color continuous across the wrap up to and including the closing quote.
+                            if let Some(q_pos) = chunk_str.find(q) {
+                                let split_at = q_pos + q.len_utf8();
+                                let str_part = &chunk_str[..split_at];
+                                let tail_part = &chunk_str[split_at..];
+                                let sw = self.measure_text(scale, str_part, &mono, code_sz, Weight::NORMAL, None);
+                                self.draw_text(
+                                    pm, scale, str_part, &mono, code_sz, Weight::NORMAL, Style::Normal, None,
+                                    t.secondary, draw_x, ly, sw + 2.0, false,
+                                );
+                                if !tail_part.is_empty() {
+                                    self.draw_text(
+                                        pm, scale, tail_part, &mono, code_sz, Weight::NORMAL, Style::Normal, None,
+                                        t.fg, draw_x + sw, ly, (draw_w - sw).max(0.0), false,
+                                    );
+                                }
+                                open_quote = None;
+                            } else {
+                                self.draw_text(
+                                    pm, scale, &chunk_str, &mono, code_sz, Weight::NORMAL, Style::Normal, None,
+                                    t.secondary, draw_x, ly, draw_w, false,
+                                );
+                            }
                         } else {
                             self.draw_text(
                                 pm,

@@ -1134,7 +1134,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(state.pending_network.is_none() && state.password.is_empty());
     assert_eq!(state.password_cursor, 0);
     assert!(!state.items.is_empty());
-    for (query, key) in [(";", "Ctrl+Space"), ("?", "Alt+↑ / ↓"), ("@n ", "Tab")] {
+    for (query, key) in [(";", "Ctrl+Space"), ("?", "Alt+↑ / Alt+↓"), ("@n ", "Tab")] {
         state.start(query);
         assert_eq!(state.help_bindings()[0].1, key, "{query}");
     }

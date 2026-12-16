@@ -378,26 +378,34 @@ impl Renderer {
             } else if !armed
                 && state.panel.is_none()
                 && state.input.is_empty()
-                && sw >= 540.
+                && sw >= 320.
                 && (state.mode() == Mode::Search || state.controls_root() || state.dashboard())
             {
                 // Unified top-level segmented mode switcher: Search | Commands | Dashboard
+                // Compact labels on narrow viewports keep all three destinations visible and reachable.
+                let compact_tabs = sw < 540.;
                 let tabs = [
                     ("Search", "", state.mode() == Mode::Search && !state.dashboard()),
-                    ("Commands", "@", state.controls_root()),
+                    (
+                        if compact_tabs { "Cmds" } else { "Commands" },
+                        "@",
+                        state.controls_root(),
+                    ),
                     ("Dashboard", "dashboard", state.dashboard()),
                 ];
+                let tab_sz = if compact_tabs { 11.5 } else { 12.0 };
+                let tab_pad = if compact_tabs { 12.0 } else { 18.0 };
                 let mut tab_widths = [0.0_f32; 3];
                 let mut tab_xs = [0.0_f32; 3];
                 let mut total_w = 6.0_f32;
                 for (i, (label, _, _)) in tabs.iter().enumerate() {
-                    let tw = self.measure_text(scale, label, &sans, 12.0, Weight::MEDIUM, None);
-                    tab_widths[i] = tw + 18.0;
+                    let tw = self.measure_text(scale, label, &sans, tab_sz, Weight::MEDIUM, None);
+                    tab_widths[i] = tw + tab_pad;
                     total_w += tab_widths[i];
                 }
                 let track_x = input_right - total_w;
-                let track_y = cy - 14.0;
-                let track_h = 28.0;
+                let track_h = if compact_tabs { 26.0 } else { 28.0 };
+                let track_y = cy - track_h * 0.5;
                 fill_rounded_rect(
                     pixmap,
                     scale,
@@ -406,7 +414,7 @@ impl Renderer {
                     total_w,
                     track_h,
                     8.0,
-                    t.fg.alpha(if t.is_light { 0.045 } else { 0.04 }),
+                    t.fg.alpha(if t.is_light { 0.045 } else { 0.045 }),
                 );
                 stroke_rounded_rect(
                     pixmap,
@@ -417,14 +425,14 @@ impl Renderer {
                     track_h - 1.0,
                     7.5,
                     1.0,
-                    t.fg.alpha(0.08),
+                    t.fg.alpha(0.09),
                 );
                 let mut tx = track_x + 3.0;
                 for i in 0..3 {
                     tab_xs[i] = tx;
                     tx += tab_widths[i];
                 }
-                // Slide active indicator pill smoothly between segments during mode transitions.
+                // Slide active indicator pill smoothly underneath while active text turns crisp immediately.
                 let active_pos = if frame.mode_tab >= 0.0 {
                     frame.mode_tab.clamp(0.0, 2.0)
                 } else if state.dashboard() {
@@ -447,29 +455,32 @@ impl Renderer {
                     pill_w,
                     track_h - 6.0,
                     5.5,
-                    t.fg.alpha(0.115),
+                    t.fg.alpha(0.13),
                 );
-                for (i, (label, mode_pref, _active)) in tabs.iter().enumerate() {
+                for (i, (label, mode_pref, active)) in tabs.iter().enumerate() {
                     let seg = LogicalRect {
                         x: tab_xs[i],
                         y: track_y + 3.0,
                         w: tab_widths[i],
                         h: track_h - 6.0,
                     };
-                    let proximity = (1.0 - (active_pos - i as f32).abs()).clamp(0.0, 1.0);
-                    let lw = self.measure_text(scale, label, &sans, 12.0, Weight::MEDIUM, None);
+                    let lw = self.measure_text(scale, label, &sans, tab_sz, Weight::MEDIUM, None);
                     self.draw_text(
                         pixmap,
                         scale,
                         label,
                         &sans,
-                        12.0,
+                        tab_sz,
                         Weight::MEDIUM,
                         Style::Normal,
                         None,
-                        t.dim.mix(t.text_strong, proximity),
+                        if *active {
+                            t.text_strong
+                        } else {
+                            t.dim.mix(t.fg, 0.14)
+                        },
                         seg.x + (seg.w - lw) * 0.5,
-                        cy - 7.5,
+                        cy - tab_sz * 0.625,
                         lw + 2.0,
                         false,
                     );
@@ -480,62 +491,14 @@ impl Renderer {
                     };
                     hits.targets.push((seg, target));
                 }
-                input_right = track_x - 14.0;
-            } else if !armed
-                && state.panel.is_none()
-                && state.input.is_empty()
-                && state.dashboard()
-                && sw < 540.
-            {
-                // Preserve clear Dashboard mode identity on narrow viewports.
-                let chip_label = "Dashboard";
-                let lw = self.measure_text(scale, chip_label, &sans, 11.5, Weight::MEDIUM, None);
-                let chip_w = lw + 16.;
-                let chip_x = input_right - chip_w;
-                fill_rounded_rect(
-                    pixmap,
-                    scale,
-                    chip_x,
-                    cy - 11.5,
-                    chip_w,
-                    23.,
-                    6.5,
-                    t.fg.alpha(0.07),
-                );
-                stroke_rounded_rect(
-                    pixmap,
-                    scale,
-                    chip_x + 0.5,
-                    cy - 11.,
-                    chip_w - 1.,
-                    22.,
-                    6.,
-                    1.,
-                    t.fg.alpha(0.11),
-                );
-                self.draw_text(
-                    pixmap,
-                    scale,
-                    chip_label,
-                    &sans,
-                    11.5,
-                    Weight::MEDIUM,
-                    Style::Normal,
-                    None,
-                    t.fg,
-                    chip_x + 8.,
-                    cy - 7.,
-                    lw + 2.,
-                    false,
-                );
-                input_right = chip_x - 10.;
+                input_right = track_x - if compact_tabs { 10.0 } else { 14.0 };
             }
         }
 
         // Keep placeholder, query and ghost completion on the same baseline.
         let input_w = (input_right - cx).max(40.0);
         let in_family: &str = &sans;
-        let in_size: f32 = 20.0;
+        let in_size: f32 = if sw < 440. { 18.0 } else { 20.0 };
         let in_line_h = (in_size * 1.25).round();
         let in_y = oy + (input_h - in_line_h) * 0.5;
 
@@ -550,7 +513,7 @@ impl Renderer {
                 self.draw_text(
                     pixmap,
                     scale,
-                    "Enter Wi-Fi password…",
+                    "Wi-Fi password",
                     in_family,
                     in_size,
                     Weight::NORMAL,
