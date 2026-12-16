@@ -1,10 +1,10 @@
 use super::Renderer;
 use super::layout::{
-    FOOTER_H, HitMap, HitTarget, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout,
+    FOOTER_H, HitMap, HitTarget, LogicalRect, MIN_PREVIEW_WIDTH, SHADOW_PAD_TOP, SHADOW_PAD_X,
+    SheetLayout,
 };
-use super::primitives::{draw_return_glyph, fill_rect, fill_rounded_rect, stroke_rounded_rect};
-use crate::config::Rgba;
-use crate::state::{LauncherItem, LauncherState, Mode};
+use super::primitives::{fill_rounded_rect, stroke_rounded_rect};
+use crate::state::{LauncherState, Mode};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
@@ -18,346 +18,209 @@ impl Renderer {
         scale: f32,
         frame: &crate::motion::Frame,
     ) {
-        let ox = SHADOW_PAD_X as f32;
-        let oy = SHADOW_PAD_TOP as f32;
-        let sw = layout.sheet_w as f32;
         let t = &state.theme;
+        let font = self.sans_family.clone();
+        let y = (SHADOW_PAD_TOP + layout.footer_y) as f32;
+        let h = FOOTER_H as f32;
+        let cy = y + h * 0.5;
+        let mut left = SHADOW_PAD_X as f32 + 10.;
+        let edge = (SHADOW_PAD_X + layout.sheet_w) as f32 - 10.;
+        let mut right = edge;
         let armed = !state.armed.is_empty();
-        let sans = self.sans_family.clone();
-        let mono = self.mono_code_family.clone();
+        let prompt = state.pending_network.is_some();
+        let panel = state.panel.as_ref();
+        let normal = !armed && !prompt && !state.show_help && panel.is_none();
 
-        // ── 3. Bottom Statusline Footer (34pt, Neovim / lualine style) ───
-        let foot_y = oy + layout.footer_y as f32;
-        let foot_h = FOOTER_H as f32;
-        let foot_cy = foot_y + foot_h * 0.5;
-
-        let lx_foot = ox + 12.0;
-        let status_txt = if armed {
-            state.footer_hint()
-        } else if state.pending_network.is_some() {
-            "Alt+H  Show / hide password".into()
-        } else if state.show_help {
-            "↑↓ Scroll  ·  Ctrl+/ Close".into()
-        } else if state.panel.as_ref().is_some_and(|p| p.editing_alias()) {
-            "Enter  Save alias".into()
-        } else if state.panel.is_some() {
-            "↑↓  Select   ·   Enter  Choose".into()
-        } else if state.undo_hidden.is_some() && !state.qs.privacy {
-            "Hidden  ·  Ctrl+Z Undo".into()
-        } else if let Some(item) = state.items.get(state.selected) && item.level_bar().is_some() {
-            if matches!(item.action, crate::state::ItemAction::SetLevel { .. }) {
-                "Shift+Enter  Apply and stay".into()
-            } else if state.input.is_empty() {
-                "←→ Adjust  ·  ⇧ 1%".into()
-            } else {
-                "Alt+←→ Adjust  ·  ⇧ 1%".into()
-            }
-        } else if state.mode() == Mode::Clip && !state.qs.privacy && !state.marked_clips.is_empty() {
-            format!("Ctrl+Y  Copy {} marked", state.marked_clips.len())
-        } else if state.mode() == Mode::Clip && state.items.get(state.selected).is_some_and(|i| i.clip_format.is_empty()) {
-            "Ctrl+Space  Mark text".into()
-        } else if state.mode() == Mode::Files && !state.items.is_empty() {
-            "Ctrl+Y  Copy path".into()
-        } else if state.inbox() && state.action_notice.is_none() {
-            "Tab  Actions   ·   Del  Dismiss".into()
-        } else if state.controls_root() {
-            "Tab  Complete   ·   @n  Inbox".into()
-        } else if matches!(state.mode(), Mode::Search | Mode::Actions)
-            && !state.arg().is_empty()
-            && let Some(section) = state
-                .items
-                .get(state.selected)
-                .and_then(LauncherItem::connector)
-        {
-            format!("@{section}  More options")
-        } else if state.mode() == Mode::Search && !state.qs.privacy {
-            "?  Files   ·   @  Connectors   ·   Ctrl+R  History".into()
-        } else if state.can_step_back() {
-            if layout.sheet_w >= super::layout::MIN_PREVIEW_WIDTH && state.can_preview() {
-                "Ctrl+H  Back   ·   Alt+P  Preview".into()
-            } else {
-                "Ctrl+H  Back".into()
-            }
-        } else {
-            "?  Files   ·   @  Connectors".into()
-        };
-        let status_col = if armed { t.bar_alert } else { t.dim };
-        let available = (sw * 0.42).min((ox + sw - lx_foot - 218.).max(0.));
-        let available = if armed || state.show_help {
-            sw * 0.55
-        } else {
-            available
-        };
-        let (status_txt, _) = self.elide_text(&status_txt, &mono, 11., Weight::MEDIUM, available);
-        let sw_l = self.draw_text(
-            pixmap,
-            scale,
-            &status_txt,
-            &mono,
-            11.0,
-            Weight::MEDIUM,
-            Style::Normal,
-            None,
-            status_col,
-            lx_foot,
-            foot_y + (foot_h - 14.0) * 0.5,
-            available,
-            true,
-        );
-        let fx_left_limit = lx_foot + sw_l + 14.0;
-
-        // Right-aligned shortcuts
-        let mut fx = ox + sw - 12.0;
-        let (sec_key_fill, sec_key_border, sec_key_fg, sec_lbl_fg, sep_col) = if t.is_light {
-            (
-                Rgba::from_hex("#dcdad4"),
-                Rgba::from_hex("#c7c5bf"),
-                Rgba::from_hex("#4c4a45"),
-                Rgba::from_hex("#64625d"),
-                Rgba::from_hex("#cfcdc7"),
-            )
-        } else {
-            (
-                t.fg.alpha(0.08),
-                t.fg.alpha(0.11),
-                Rgba::from_hex("#b8b8be"),
-                Rgba::from_hex("#9c9ca6"),
-                t.fg.alpha(0.11),
-            )
-        };
-
-        if !armed && state.pending_network.is_none() {
-            let kh = 20.0;
-            let kw = 52.0;
-            let ky = foot_y + (foot_h - kh) * 0.5;
-            let kx = fx - kw;
-            let (hf, hb, hfg) = if state.show_help {
-                (t.accent.alpha(0.22), t.accent, t.accent)
-            } else {
-                (sec_key_fill, sec_key_border, sec_key_fg)
-            };
-            self.draw_keycap_mono(
-                pixmap, scale, kx, ky, kw, kh, 4.5, hf, hb, "Ctrl+/", 11.0, hfg,
-            );
-            hits.targets.push((
-                LogicalRect {
-                    x: kx - 2.0,
-                    y: foot_y + 3.0,
-                    w: kw + 4.0,
-                    h: foot_h - 6.0,
-                },
-                HitTarget::ToggleHelp,
-            ));
-            fx = kx - 8.0;
-        }
-
-        if !armed && !state.show_help {
-            let (sec_lbl, sec_key, sec_target) = if state.panel.is_some() || state.has_actions() {
-                (
-                    if state.panel.is_some() {
-                        "Close menu"
-                    } else {
-                        "Actions"
-                    },
-                    "Alt+Enter",
-                    HitTarget::TogglePanel,
-                )
-            } else if matches!(state.mode(), Mode::Search | Mode::Actions)
-                && state.pending_network.is_none()
-            {
-                (
-                    if state.mode() == Mode::Actions {
-                        "Search"
-                    } else {
-                        "Commands"
-                    },
-                    "Tab",
-                    HitTarget::ToggleActions,
-                )
-            } else {
-                (
-                    if state.pending_network.is_some() {
-                        "Cancel"
-                    } else {
-                        "Back"
-                    },
-                    "Ctrl+H",
-                    HitTarget::Back,
-                )
-            };
-
-            let kh = 20.0;
-            let ky = foot_y + (foot_h - kh) * 0.5;
-            let kw =
-                (self.measure_text(sec_key, &mono, 10.5, Weight::MEDIUM, None) + 10.0).max(24.0);
-            let kx = fx - kw;
-            self.draw_keycap_mono(
-                pixmap,
+        let pill = |pm: &mut Pixmap, x: f32, width: f32| {
+            fill_rounded_rect(pm, scale, x, cy - 19., width, 38., 19., t.fg.alpha(0.045));
+            stroke_rounded_rect(
+                pm,
                 scale,
-                kx,
-                ky,
-                kw,
-                kh,
-                4.5,
-                sec_key_fill,
-                sec_key_border,
-                sec_key,
-                10.5,
-                sec_key_fg,
+                x + 0.5,
+                cy - 18.5,
+                width - 1.,
+                37.,
+                18.5,
+                1.,
+                t.fg.alpha(0.20),
             );
-            let lw = self.measure_text(sec_lbl, &sans, 11.5, Weight::MEDIUM, None);
-            let lx = kx - 6.0 - lw;
-            if lx >= fx_left_limit {
+        };
+        if normal {
+            for (icon, target) in [
+                ("help", HitTarget::ToggleHelp),
+                ("vertical_split", HitTarget::TogglePreview),
+            ] {
+                let preview = matches!(target, HitTarget::TogglePreview);
+                if preview && (layout.sheet_w < MIN_PREVIEW_WIDTH || !state.can_preview()) {
+                    continue;
+                }
+                pill(pixmap, left, 38.);
+                self.draw_icon_centered(
+                    pixmap,
+                    scale,
+                    icon,
+                    18.,
+                    left + 19.,
+                    cy,
+                    if preview && layout.preview_w > 0 {
+                        t.accent
+                    } else {
+                        t.dim
+                    },
+                );
+                hits.targets.push((
+                    LogicalRect {
+                        x: left,
+                        y,
+                        w: 38.,
+                        h,
+                    },
+                    target,
+                ));
+                left += 44.;
+            }
+        }
+        let primary = state.primary_action_label();
+        let mut buttons = Vec::with_capacity(2);
+        if state.show_help {
+            buttons.push(("Close", "Ctrl+/", HitTarget::ToggleHelp));
+        } else if let Some(menu) = panel {
+            if menu.confirming {
+                buttons.push(("Cancel", "Ctrl+H", HitTarget::PanelBack));
+            } else if menu.has_parent() {
+                buttons.push(("Back", "Ctrl+H", HitTarget::PanelBack));
+            }
+            buttons.push(("Close menu", "Alt+↵", HitTarget::TogglePanel));
+        } else {
+            if state.armed == "Delete" {
+                buttons.push(("Confirm delete", "Shift+↵", HitTarget::ConfirmDelete));
+            } else if !primary.is_empty() {
+                buttons.push((primary.as_str(), "↵", HitTarget::ActivateSelected));
+            }
+            if armed || prompt {
+                buttons.push(("Cancel", "Ctrl+H", HitTarget::Back));
+            } else if state.has_actions() {
+                buttons.push(("Actions", "Alt+↵", HitTarget::TogglePanel));
+            } else if (layout.sheet_w < 520 || !state.input.is_empty())
+                && (state.mode() == Mode::Search || state.controls_root())
+            {
+                let label = if state.controls_root() {
+                    "Search"
+                } else {
+                    "Commands"
+                };
+                buttons.push((label, "Tab", HitTarget::ToggleActions));
+            }
+        }
+        // Keep both actions clickable on narrow sheets. Drop shortcut caps
+        // before shortening a long primary label; never drop Cancel or Actions.
+        let mono = self.mono_code_family.clone();
+        let available = right - left - 6.;
+        let mut fitted = Vec::with_capacity(2);
+        let mut total = 0.;
+        for (label, key, target) in buttons {
+            let width = self.measure_text(scale, label, &font, 13., Weight::MEDIUM, None);
+            let cap =
+                (self.measure_text(scale, key, &mono, 11., Weight::MEDIUM, None) + 10.).max(20.);
+            total += width + cap + 32.;
+            fitted.push((label, key, target, width, cap));
+        }
+        if !fitted.is_empty() {
+            let compact = total > available;
+            if compact {
+                total = fitted.iter().map(|(_, _, _, w, _)| w + 24.).sum();
+            }
+            right -= total.min(available);
+            pill(pixmap, right, edge - right);
+            let mut x = right;
+            for (index, (label, key, target, mut width, cap)) in fitted.into_iter().enumerate() {
+                let shortened;
+                let label = if index == 0 && total > available {
+                    width -= total - available;
+                    shortened = self.elide_text(scale, label, &font, 13., Weight::MEDIUM, width).0;
+                    shortened.as_str()
+                } else {
+                    label
+                };
+                let button_w = width + if compact { 24. } else { cap + 32. };
+                let color = match target {
+                    HitTarget::ActivateSelected if armed => t.bar_alert,
+                    HitTarget::ActivateSelected => t.fg,
+                    _ => t.dim,
+                };
                 self.draw_text(
                     pixmap,
                     scale,
-                    sec_lbl,
-                    &sans,
-                    11.5,
+                    label,
+                    &font,
+                    13.,
                     Weight::MEDIUM,
                     Style::Normal,
                     None,
-                    sec_lbl_fg,
-                    lx,
-                    foot_y + (foot_h - 14.5) * 0.5,
-                    lw + 2.0,
-                    false,
+                    color,
+                    x + 12.,
+                    cy - 8.,
+                    width + 2.,
+                    true,
                 );
-                hits.targets.push((
-                    LogicalRect {
-                        x: lx - 4.0,
-                        y: foot_y + 3.0,
-                        w: (fx - lx) + 6.0,
-                        h: foot_h - 6.0,
-                    },
-                    sec_target,
-                ));
-                fx = lx - 10.0;
-
-                if !state.primary_action_label().is_empty() && fx > fx_left_limit + 76.0 {
-                    fill_rect(pixmap, scale, fx, foot_cy - 6.0, 1.0, 12.0, sep_col);
-                    fx -= 10.0;
+                if !compact {
+                    self.draw_keycap_mono(
+                        pixmap,
+                        scale,
+                        x + width + 20.,
+                        cy - 10.,
+                        cap,
+                        20.,
+                        6.,
+                        t.fg.alpha(0.02),
+                        t.fg.alpha(0.24),
+                        key,
+                        11.,
+                        t.dim,
+                    );
                 }
-            }
-        }
-
-        let primary_lbl = if state.panel.is_some() || state.show_help || state.armed == "Delete" {
-            String::new()
-        } else {
-            state.primary_action_label()
-        };
-        if !primary_lbl.is_empty() && fx > fx_left_limit + 40.0 {
-            let kh = 20.0;
-            let kw = 52.0;
-            let ky = foot_y + (foot_h - kh) * 0.5;
-            let kx = fx - kw;
-            let (pk_fill, pk_border, pk_fg, pl_fg) = if armed {
-                (
-                    t.bar_alert.alpha(0.24),
-                    t.bar_alert,
-                    t.bar_alert,
-                    t.bar_alert,
-                )
-            } else if t.is_light {
-                (
-                    Rgba::from_hex("#d4d2cc"),
-                    Rgba::from_hex("#bfbdb7"),
-                    Rgba::from_hex("#1a1a1a"),
-                    Rgba::from_hex("#1a1a1a"),
-                )
-            } else {
-                (
-                    t.fg.alpha(0.13),
-                    t.fg.alpha(0.15),
-                    t.text_strong,
-                    t.text_strong,
-                )
-            };
-
-            fill_rounded_rect(pixmap, scale, kx, ky, kw, kh, 4.5, pk_fill);
-            stroke_rounded_rect(
-                pixmap,
-                scale,
-                kx + 0.5,
-                ky + 0.5,
-                kw - 1.0,
-                kh - 1.0,
-                4.0,
-                1.0,
-                pk_border,
-            );
-            draw_return_glyph(pixmap, scale, kx + kw * 0.5, ky + kh * 0.5, pk_fg);
-
-            let lw = self.measure_text(&primary_lbl, &sans, 11.5, Weight::SEMIBOLD, None);
-            let lx = kx - 6.0 - lw;
-            if lx >= fx_left_limit {
-                self.draw_text(
-                    pixmap,
-                    scale,
-                    &primary_lbl,
-                    &sans,
-                    11.5,
-                    Weight::SEMIBOLD,
-                    Style::Normal,
-                    None,
-                    pl_fg,
-                    lx,
-                    foot_y + (foot_h - 14.5) * 0.5,
-                    lw + 2.0,
-                    false,
-                );
                 hits.targets.push((
                     LogicalRect {
-                        x: lx - 4.0,
-                        y: foot_y + 3.0,
-                        w: (fx - lx) + 6.0,
-                        h: foot_h - 6.0,
+                        x,
+                        y,
+                        w: button_w,
+                        h,
                     },
-                    HitTarget::ActivateSelected,
+                    target,
                 ));
+                x += button_w;
             }
+            right -= 10.;
         }
-
-        if let Some(panel) = &state.panel {
-            let esc_x = fx - 54.0;
-            self.draw_keycap_mono(
-                pixmap,
-                scale,
-                esc_x,
-                foot_cy - 10.0,
-                52.0,
-                20.0,
-                4.5,
-                sec_key_fill,
-                sec_key_border,
-                "Ctrl+H",
-                10.5,
-                sec_key_fg,
-            );
+        let hint = if state.show_help {
+            let (rows, columns) = layout.help_grid();
+            if state.help_bindings().len() > rows * columns {
+                "↑↓  Scroll".into()
+            } else {
+                String::new()
+            }
+        } else {
+            state.footer_hint()
+        };
+        if !hint.is_empty() && right > left {
+            let (text, _) = self.elide_text(scale, &hint, &font, 12., Weight::NORMAL, right - left);
             self.draw_text(
                 pixmap,
                 scale,
-                "Back",
-                &sans,
-                11.5,
-                Weight::MEDIUM,
+                &text,
+                &font,
+                12.,
+                Weight::NORMAL,
                 Style::Normal,
                 None,
-                t.fg,
-                esc_x - 36.0,
-                foot_cy - 7.5,
-                34.0,
+                if armed { t.bar_alert } else { t.dim },
+                left,
+                cy - 7.5,
+                right - left,
                 true,
             );
-            hits.targets.push((
-                LogicalRect {
-                    x: esc_x - 40.0,
-                    y: foot_y,
-                    w: 96.0,
-                    h: foot_h,
-                },
-                HitTarget::PanelBack,
-            ));
+        }
+        if let Some(panel) = panel {
             self.draw_action_panel(pixmap, hits, panel, t, layout, scale, frame);
         }
     }

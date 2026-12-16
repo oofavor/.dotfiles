@@ -130,8 +130,8 @@ impl Motion {
         }
         // Only translate new content. Never resample glyphs or blend two result lists.
         f.offset = (self.distance * (1. - ease(ms - self.changed, 100.))).round();
-        let open = ease(ms, 100.);
-        f.opacity = 0.42 + 0.58 * open;
+        let open = if reduced { 1. } else { ease(ms, 100.) };
+        f.opacity = 1. - 0.58 * (1. - open);
         if !reduced {
             f.lift = (4. * (1. - open)).round() as i32;
             // Stop waking a static Wayland surface after five idle cycles.
@@ -158,12 +158,12 @@ impl Motion {
         }
         f.hover = self
             .hover
-            .update(ms, 1., 60., first || self.hovered.is_none());
+            .update(ms, 1., 60., first || reduced || self.hovered.is_none());
         f.clear = self.clear.update(
             ms,
             if state.input.is_empty() { 0. } else { 1. },
             100.,
-            first,
+            first || reduced,
         );
         f.moving = open < 1.
             || f.offset != 0.

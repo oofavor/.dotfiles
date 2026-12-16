@@ -5,7 +5,25 @@ use crate::levels::{self, LevelKind};
 use crate::system::SystemAction;
 
 impl LauncherState {
-    pub(super) fn build_all_actions(&self) -> Vec<(LauncherItem, String)> {
+    // Keep the search title (also used for saved IDs), submenu shortcut and
+    // confirmation policy together. The power menu uses the shorter verb.
+    pub(super) fn session_commands(&self) -> [(&'static str, &'static str, LauncherItem, &'static str); 5] {
+        [
+            ("lock", "l", cmd_item("Lock", "screen", "Power", "Session lock", "lock", false,
+                ItemAction::ExecDetached(vec![self.cfg.lock_command.clone()])), "lock screen desk"),
+            ("sleep", "s", cmd_item("Suspend", "machine", "Power", "Sleep", "bedtime", false,
+                ItemAction::ExecDetached(vec!["systemctl".into(), "suspend".into()])), "suspend sleep hibernate"),
+            ("restart", "r", cmd_item("Restart", "machine", "Power", "Reboot", "restart_alt", true,
+                ItemAction::ExecDetached(vec!["systemctl".into(), "reboot".into()])), "restart reboot"),
+            ("shutdown", "off", cmd_item("Shut down", "machine", "Power", "Power off", "power_settings_new", true,
+                ItemAction::ExecDetached(vec!["systemctl".into(), "poweroff".into()])), "shutdown shut down poweroff power off"),
+            ("logout", "out", cmd_item("Log out", "of niri", "Power", "End session", "logout", true,
+                ItemAction::ExecDetached(vec!["niri".into(), "msg".into(), "action".into(), "quit".into(),
+                    "--skip-confirmation".into()])), "logout log out quit exit niri"),
+        ]
+    }
+
+    fn build_all_actions(&self) -> Vec<(LauncherItem, String)> {
         let mut list: Vec<(LauncherItem, String)> = Vec::with_capacity(48);
 
         let panel_open = |name: &'static str, detail: &str, icon: &str, panel: &'static str, badge: &str| {
@@ -43,19 +61,8 @@ impl LauncherState {
             "vpn tunnel throne".into(),
         ));
         list.push((
-            cmd_item(
-                "Copy",
-                "IP address",
-                "Network",
-                &self.sys.wifi.label,
-                "content_copy",
-                false,
-                ItemAction::System {
-                    action: SystemAction::CopyIp,
-                    keep_open: false,
-                },
-            ),
-            "ip network local address".into(),
+            super::controls::copy_ip(),
+            "copy ip address network local".into(),
         ));
 
         for sw in theme_swatches() {
@@ -280,21 +287,11 @@ impl LauncherState {
                     continue;
                 }
                 let op = if device.connected { "Disconnect" } else { "Connect" };
-                let id = if device.address.is_empty() { &device.name } else { &device.address };
-                let action = if device.connected {
-                    SystemAction::BtDisconnect { address: id.to_string() }
-                } else {
-                    SystemAction::BtConnect { address: id.to_string() }
-                };
-                let mut row = simple_setting(
-                    &format!("{op} {}", device.display_name()), "",
+                let mut row = super::controls::bluetooth_device_row(
+                    device, if device.connected { "disconnect" } else { "connect" }, "",
                     if device.connected { "Connected" } else { "Paired" },
-                    &device.icon, device.connected,
-                    ItemAction::System {
-                        action,
-                        keep_open: false,
-                    },
                 );
+                row.name = format!("{op} {}", device.display_name());
                 row.verb = row.name.clone();
                 list.push((row, format!("bluetooth {} {}", device.icon, device.name)));
             }
@@ -360,74 +357,6 @@ impl LauncherState {
                 words.into(),
             ));
         }
-
-        // Power commands
-        list.push((
-            cmd_item(
-                "Lock",
-                "screen",
-                "Power",
-                "Session lock",
-                "lock",
-                false,
-                ItemAction::ExecDetached(vec![self.cfg.lock_command.clone()]),
-            ),
-            "lock screen desk".into(),
-        ));
-        list.push((
-            cmd_item(
-                "Suspend",
-                "machine",
-                "Power",
-                "Sleep",
-                "bedtime",
-                false,
-                ItemAction::ExecDetached(vec!["systemctl".into(), "suspend".into()]),
-            ),
-            "suspend sleep hibernate".into(),
-        ));
-        list.push((
-            cmd_item(
-                "Log out",
-                "of niri",
-                "Power",
-                "End session",
-                "logout",
-                true,
-                ItemAction::ExecDetached(vec![
-                    "niri".into(),
-                    "msg".into(),
-                    "action".into(),
-                    "quit".into(),
-                    "--skip-confirmation".into(),
-                ]),
-            ),
-            "logout log out quit exit niri".into(),
-        ));
-        list.push((
-            cmd_item(
-                "Restart",
-                "machine",
-                "Power",
-                "Reboot",
-                "restart_alt",
-                true,
-                ItemAction::ExecDetached(vec!["systemctl".into(), "reboot".into()]),
-            ),
-            "restart reboot".into(),
-        ));
-        list.push((
-            cmd_item(
-                "Shut down",
-                "machine",
-                "Power",
-                "Power off",
-                "power_settings_new",
-                true,
-                ItemAction::ExecDetached(vec!["systemctl".into(), "poweroff".into()]),
-            ),
-            "shutdown shut down poweroff power off".into(),
-        ));
 
         if self.sys.power.available {
             for m in &self.sys.power.modes {
@@ -531,7 +460,7 @@ impl LauncherState {
 
         for (name, badge, icon, detail, prefix, words) in [
             ("Find files", "?", "description", "Search files & folders in ~ and ~/.dotfiles", "?", "file files find search path open folder nvim"),
-            ("Connectors", "@", "tune", "Browse system controls", "@", "controls settings connectors"),
+            ("Controls & commands", "@", "tune", "Browse system controls", "@", "controls settings connectors commands"),
             ("Clipboard history", ";", "content_paste", "Search & paste recent copies", ";", "clip clipboard history paste copy"),
             ("Symbols & emoji", ":", "mood", "Search Unicode symbols", ":", "emoji symbol unicode"),
             ("Calculator", "=", "calculate", "Math & unit conversions", "=", "calc calculator math convert currency"),
@@ -564,30 +493,6 @@ impl LauncherState {
             ));
         }
 
-        if self.mode() != Mode::Controls {
-            for mut row in self.connector_rows("") {
-                let (id, words) = match row.key.as_str() {
-                    "wifi" => ("cmd:Wi-Fi", "wifi network internet connect"),
-                    "bluetooth" => ("cmd:Bluetooth", "bluetooth bt headphones devices"),
-                    "audio" => ("cmd:Audio", "audio sound output speakers headphones volume"),
-                    "display" => ("mode:@display", "display monitor screen brightness"),
-                    "power" => ("cmd:Power & display", "power battery profiles performance session"),
-                    "theme" => ("mode:@theme", "theme palette colors appearance"),
-                    "notifications" => ("cmd:Notifications", "inbox notices notifications history"),
-                    "tms" => ("mode:@tms", "tms tmux sessions projects"),
-                    "ssh" => ("mode:@ssh", "ssh tailscale hosts tailnet"),
-                    _ => continue,
-                };
-                if self.qs.privacy && matches!(row.key.as_str(), "bluetooth" | "audio" | "wifi") {
-                    row.detail.clear();
-                }
-                if row.key == "power" && !self.sys.battery.is_empty() {
-                    row.detail = format!("{} · {}", row.detail, self.sys.battery);
-                }
-                row.key = id.into();
-                list.push((row, words.into()));
-            }
-        }
         for (row, _) in &mut list {
             row.key = match &row.action {
                 // Keep saved favorites and aliases stable when shortcuts change.
@@ -612,10 +517,6 @@ impl LauncherState {
                     "cmd:audio.mixer".into()
                 }
                 ItemAction::System {
-                    action: SystemAction::CopyIp,
-                    ..
-                } => "cmd:wifi.copyIp".into(),
-                ItemAction::System {
                     action: SystemAction::PowerSet(key),
                     ..
                 } => format!("cmd:power.set:{key}"),
@@ -636,15 +537,8 @@ impl LauncherState {
             };
         }
         if self.sys.wifi.available {
-            let (action, name, words) = if self.sys.wifi.enabled {
-                (SystemAction::WifiToggle, "Turn Wi-Fi off", "wifi off disable wifi")
-            } else {
-                (SystemAction::WifiEnable, "Turn Wi-Fi on", "wifi on enable wifi")
-            };
-            let mut item = simple_setting(name, "", "Network", "wifi", self.sys.wifi.enabled,
-                ItemAction::System { action, keep_open: true });
-            item.verb = name.into();
-            list.push((item, words.into()));
+            let words = if self.sys.wifi.enabled { "wifi off disable wifi" } else { "wifi on enable wifi" };
+            list.push((self.wifi_switch(), words.into()));
         }
         for (name, args) in &self.prefs.commands {
             if args.first().is_none_or(String::is_empty) { continue; }
@@ -708,13 +602,77 @@ impl LauncherState {
         ))
     }
 
-    pub(super) fn build_actions_filtered(&self, q: &str) -> Vec<LauncherItem> {
-        let mut scored: Vec<(f64, usize, LauncherItem)> = Vec::new();
-        for (idx, (item, words)) in self.build_all_actions().into_iter().enumerate() {
-            if self.mode() == Mode::Controls && item.connector() != Some(self.locked_section.as_str()) {
+    // Both Search and Tab project the same catalog onto destinations. A match
+    // inside a connector improves its score; it never creates another child row.
+    pub(super) fn root_commands(&self, q: &str) -> Vec<(LauncherItem, f64)> {
+        let pq = crate::fuzzy::PreparedQuery::new(q);
+        let tab = self.controls_root();
+        let named = super::match_section(q);
+        let alias = self.prefs.alias(q).filter(|_| !tab && !q.is_empty());
+        let mut child_scores = std::collections::HashMap::<&'static str, f64>::new();
+        let mut commands = Vec::new();
+        let catalog = self.build_all_actions().into_iter().map(|(row, words)| {
+            let owner = row.connector();
+            (row, words, owner)
+        });
+        let session = self.session_commands().into_iter().map(|(_, _, mut row, words)| {
+            row.key = format!("cmd:{}", row.display_title());
+            (row, words.to_owned(), Some("power"))
+        });
+        for (row, words, owner) in catalog.chain(session) {
+            if tab && matches!(&row.action, ItemAction::EnterPrefix(p) if p == "@") {
                 continue;
             }
-            if let Some(s) = item.command_score(q, &words) {
+            // Explicit preferences bypass discovery, never confirmation or privacy.
+            if alias == Some(&row.key) || (!tab && q.is_empty() && self.prefs.favorites.contains(&row.key)) {
+                commands.push((row, 0.));
+                continue;
+            }
+            if q.is_empty() {
+                if owner.is_none() { commands.push((row, 0.)); }
+                continue;
+            }
+            let Some(score) = row.command_score(&pq, &words) else { continue };
+            if let Some(key) = owner && !row.direct_shortcut(q) {
+                let best = child_scores.entry(key).or_insert(f64::INFINITY);
+                *best = best.min(score + 1.);
+            } else {
+                commands.push((row, score));
+            }
+        }
+        // Iterate the registry, not the hash table, for deterministic ties and
+        // fixed group order. Adding devices does not add top-level rows.
+        let mut roots = Vec::with_capacity(super::SECTIONS.len() + commands.len());
+        for (dest, row) in self.connector_rows() {
+            let score = if q.is_empty() {
+                0.
+            } else if named == Some(dest.key) && (tab || q.len() >= 2) {
+                -60.
+            } else {
+                row.command_score(&pq, dest.keywords).unwrap_or(f64::INFINITY)
+            };
+            let best = child_scores.get(dest.key).copied().unwrap_or(f64::INFINITY).min(score);
+            if best.is_finite() {
+                roots.push((row, best));
+            }
+        }
+        roots.extend(commands);
+        roots
+    }
+
+    pub(super) fn build_actions_filtered(&self, q: &str) -> Vec<LauncherItem> {
+        let pq = crate::fuzzy::PreparedQuery::new(q);
+        let mut scored: Vec<(f64, usize, LauncherItem)> = Vec::new();
+        for (idx, (item, words)) in self.build_all_actions().into_iter().enumerate() {
+            if item.connector() != Some(self.locked_section.as_str()) {
+                continue;
+            } else if q.is_empty() && self.levels.volume_available
+                && matches!(item.action, ItemAction::AudioToggleMute)
+            {
+                // Enter on the volume slider already toggles speaker mute.
+                continue;
+            }
+            if let Some(s) = item.command_score(&pq, &words) {
                 scored.push((s + 5.0, idx, item));
             }
         }

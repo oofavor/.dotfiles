@@ -18,6 +18,7 @@ impl DaemonApp {
             && !matches!(&target, Some(HitTarget::HelpBody | HitTarget::ToggleHelp))
         {
             self.state.show_help = false;
+            self.mark_content_dirty();
             self.redraw();
             return;
         }
@@ -33,6 +34,7 @@ impl DaemonApp {
             )
         {
             self.state.panel = None;
+            self.mark_content_dirty();
             self.redraw();
             return;
         }
@@ -76,34 +78,6 @@ impl DaemonApp {
                 }
             }
             HitTarget::Back => self.state.step_back(),
-            HitTarget::Breadcrumb(idx) => {
-                if self.state.pending_network.is_some() {
-                    if idx == 0 {
-                        self.state.start("@");
-                    } else {
-                        self.state.step_back();
-                    }
-                } else if self.state.action_notice.is_some() {
-                    if idx == 0 {
-                        self.state.start("@");
-                    } else if idx == 1 {
-                        self.state.step_back();
-                    }
-                } else if self.state.mode() == Mode::Controls {
-                    if idx == 0 {
-                        if self.state.locked_section.is_empty() {
-                            self.state.start("");
-                        } else {
-                            self.state.start("@");
-                        }
-                    } else if idx == 1 && !self.state.locked_action.is_empty() {
-                        let sec = self.state.locked_section.clone();
-                        self.state.start(&format!("@{sec} "));
-                    }
-                } else {
-                    self.state.start("");
-                }
-            }
             HitTarget::ClearInput => self.state.clear_input(),
             HitTarget::TogglePasswordVis => {
                 self.state.show_password = !self.state.show_password;
@@ -122,6 +96,11 @@ impl DaemonApp {
                 self.state.set_level(kind, pct, true);
                 self.dragging_level = Some((kind, bar_x, bar_w));
             }
+            HitTarget::ConfirmDelete => {
+                if self.state.armed == "Delete" {
+                    self.state.activate(self.state.selected, true);
+                }
+            }
             HitTarget::ActivateSelected => {
                 if self.state.pending_network.is_some() {
                     self.state.submit_password();
@@ -136,7 +115,7 @@ impl DaemonApp {
         if !self.state.open {
             self.close_window();
         } else {
-            self.dirty = true;
+            self.mark_content_dirty();
             self.redraw();
         }
     }
@@ -151,6 +130,7 @@ impl DaemonApp {
                 && panel.selected != index
             {
                 panel.select(index);
+                self.mark_content_dirty();
                 self.redraw();
             }
             return;
@@ -180,7 +160,7 @@ impl DaemonApp {
             || self.state.hovered_clear != prev_clear
             || self.state.hovered_eye != prev_eye
         {
-            self.dirty = true;
+            self.mark_content_dirty();
             self.redraw();
         }
     }
@@ -224,6 +204,7 @@ impl PointerHandler for DaemonApp {
                             self.state.hovered_clear = false;
                             self.state.hovered_eye = false;
                             if self.state.open {
+                                self.mark_content_dirty();
                                 self.redraw();
                             }
                         }
@@ -238,7 +219,7 @@ impl PointerHandler for DaemonApp {
                             let pct = (frac * 100.0).round() as i32;
                             if self.state.set_level(kind, pct, true) {
                                 self.flush_async_requests();
-                                self.dirty = true;
+                                self.mark_content_dirty();
                                 self.redraw();
                             }
                         }
@@ -254,8 +235,10 @@ impl PointerHandler for DaemonApp {
                         self.handle_sheet_click(ev.position.0 as f32, ev.position.1 as f32);
                     } else if self.state.show_help {
                         self.state.show_help = false;
+                        self.mark_content_dirty();
                         self.redraw();
                     } else if self.state.panel.take().is_some() {
+                        self.mark_content_dirty();
                         self.redraw();
                     } else {
                         self.close_window();
@@ -281,14 +264,18 @@ impl PointerHandler for DaemonApp {
                         if self.state.show_help {
                             self.state.scroll_help(steps);
                         } else if let Some(panel) = &mut self.state.panel {
-                            panel.step(steps);
+                            // Unlike arrow keys, a wheel stops at the list edges.
+                            let next = panel.selected.saturating_add_signed(steps);
+                            panel.select(next.min(panel.len().saturating_sub(1)));
                         } else if self.state.mode() == Mode::Files && self.window.as_ref()
                             .and_then(|w| w.last_layout.as_ref()).is_some_and(|l| l.preview_w > 0
                                 && ev.position.0 >= (crate::render::SHADOW_PAD_X + l.list_w()) as f64) {
-                            self.state.scroll_preview(steps);
+                            self.scroll_preview(steps);
                         } else {
                             self.state.scroll_wheel(steps, max_rows);
                         }
+                        self.flush_async_requests();
+                        self.mark_content_dirty();
                         self.redraw();
                     }
                 }

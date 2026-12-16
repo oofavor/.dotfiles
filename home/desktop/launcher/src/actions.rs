@@ -62,6 +62,7 @@ pub struct ActionPanel {
     pub title: String,
     pub query: String,
     pub selected: usize,
+    pub first_visible: usize,
     pub confirming: bool,
     pub standalone: bool,
     choices: Vec<Choice>,
@@ -78,6 +79,7 @@ impl ActionPanel {
             matches,
             query: String::new(),
             selected: 0,
+            first_visible: 0,
             confirming: false,
             standalone: false,
             parent: None,
@@ -96,6 +98,10 @@ impl ActionPanel {
         } else {
             "Unavailable. Ctrl+H to go back."
         }
+    }
+
+    pub fn has_parent(&self) -> bool {
+        self.parent.is_some()
     }
 
     pub fn len(&self) -> usize {
@@ -145,6 +151,15 @@ impl ActionPanel {
         self.matches = ranked.into_iter().map(|(_, i)| i).collect();
         self.selected = 0;
         self.confirming = false;
+    }
+
+    // Keep rows stationary when the pointer or keyboard moves within the viewport.
+    pub fn viewport_start(&self, capacity: usize) -> usize {
+        let capacity = capacity.max(1);
+        self.first_visible
+            .min(self.len().saturating_sub(capacity))
+            .min(self.selected)
+            .max((self.selected + 1).saturating_sub(capacity))
     }
 
     pub fn select(&mut self, index: usize) {
@@ -679,6 +694,23 @@ impl LauncherState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_keeps_scrolled_rows_in_place() {
+        let choices = (0..10)
+            .map(|i| Choice::new(i.to_string(), "", Operation::Primary))
+            .collect();
+        let mut panel = ActionPanel::new("Test".into(), choices);
+        panel.select(9);
+        panel.first_visible = panel.viewport_start(4);
+        assert_eq!(panel.first_visible, 6);
+        panel.select(7);
+        assert_eq!(panel.viewport_start(4), 6);
+        panel.select(5);
+        assert_eq!(panel.viewport_start(4), 5);
+        panel.edit("2");
+        assert_eq!(panel.viewport_start(4), 0);
+    }
 
     #[test]
     fn filter_wrap_and_cancel_confirmation() {

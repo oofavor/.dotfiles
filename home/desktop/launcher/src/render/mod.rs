@@ -12,23 +12,45 @@ pub use layout::{
     CORNER_RADIUS, MIN_PREVIEW_WIDTH, DisplayEntry, HitMap, HitTarget, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X,
     SheetLayout, compute_layout, max_rows, sheet_top,
 };
-pub use primitives::{copy_pixmap_to_wl_argb8888, render_full_preview};
+pub use primitives::{copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888, render_full_preview};
 
 use crate::config::{AppConfig, Rgba};
 use crate::state::LauncherState;
 use cosmic_text::{CacheKey, FontSystem, SwashCache};
-use layout::{FOOTER_H, INPUT_H};
+use layout::INPUT_H;
 use primitives::{
-    fill_bottom_rounded_rect, fill_rect, fill_rounded_rect, rounded_rect_path, stroke_rounded_rect,
+    draw_chrome_shadow, fill_rect, fill_rect_px, fill_rounded_rect_vgrad_source,
+    rect_pixel_bounds, stroke_rounded_rect,
 };
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::Arc;
 use text::{find_font_matching, system_font_roots};
-use tiny_skia::{Color, FillRule, Paint, Pixmap, Stroke, Transform};
+use tiny_skia::Pixmap;
 
-#[derive(Hash, PartialEq, Eq, Clone)]
+pub(super) trait ShapeKeyLike {
+    fn fields(&self) -> (&str, &str, u32, u32, u16, bool);
+}
+
+impl Hash for dyn ShapeKeyLike + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.fields().hash(state);
+    }
+}
+
+impl PartialEq for dyn ShapeKeyLike + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields() == other.fields()
+    }
+}
+
+impl Eq for dyn ShapeKeyLike + '_ {}
+
+#[derive(Clone)]
 struct ShapeKey {
     text: String,
     family: String,
@@ -38,17 +60,101 @@ struct ShapeKey {
     italic: bool,
 }
 
-#[derive(Clone)]
-struct CachedGlyph {
-    cache_key: CacheKey,
-    x: i32,
-    y: i32,
+impl ShapeKeyLike for ShapeKey {
+    #[inline]
+    fn fields(&self) -> (&str, &str, u32, u32, u16, bool) {
+        (
+            &self.text,
+            &self.family,
+            self.px_size_10,
+            self.px_lh_10,
+            self.weight,
+            self.italic,
+        )
+    }
+}
+
+impl Hash for ShapeKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.fields().hash(state);
+    }
+}
+
+impl PartialEq for ShapeKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields() == other.fields()
+    }
+}
+
+impl Eq for ShapeKey {}
+
+impl<'a> Borrow<dyn ShapeKeyLike + 'a> for ShapeKey {
+    fn borrow(&self) -> &(dyn ShapeKeyLike + 'a) {
+        self
+    }
+}
+
+pub(super) struct ShapeKeyRef<'a> {
+    pub text: &'a str,
+    pub family: &'a str,
+    pub px_size_10: u32,
+    pub px_lh_10: u32,
+    pub weight: u16,
+    pub italic: bool,
+}
+
+impl ShapeKeyLike for ShapeKeyRef<'_> {
+    #[inline]
+    fn fields(&self) -> (&str, &str, u32, u32, u16, bool) {
+        (
+            self.text,
+            self.family,
+            self.px_size_10,
+            self.px_lh_10,
+            self.weight,
+            self.italic,
+        )
+    }
 }
 
 #[derive(Clone)]
-struct CachedRun {
-    line_w: f32,
-    glyphs: Vec<CachedGlyph>,
+pub(super) struct CachedGlyph {
+    pub(super) cache_key: CacheKey,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) end_byte: u32,
+    pub(super) right_px: f32,
+}
+
+pub(super) struct CachedRun {
+    pub(super) line_w: f32,
+    pub(super) glyphs: Vec<CachedGlyph>,
+}
+
+struct ShapeCacheEntry {
+    last_used: u64,
+    run: Arc<CachedRun>,
+}
+
+#[derive(Hash, PartialEq, Eq, Clone)]
+struct WrapKey {
+    text: String,
+    family: String,
+    px_size_10: u32,
+    px_lh_10: u32,
+    max_w_10: u32,
+    max_lines: usize,
+}
+
+pub(super) struct WrappedLine {
+    pub(super) y_offset: f32,
+    pub(super) run: CachedRun,
+}
+
+struct WrapCacheEntry {
+    last_used: u64,
+    end_y_offset: f32,
+    lines: Arc<Vec<WrappedLine>>,
 }
 
 #[derive(PartialEq, Eq, Clone)]
@@ -58,25 +164,36 @@ struct ChromeKey {
     scale_100: u32,
     sheet_w: i32,
     sheet_h: i32,
-    preview_w: i32,
-    footer_y: i32,
     is_light: bool,
-    armed: bool,
     glass: bool,
-    accent: Rgba,
+    bg: Rgba,
     panel_bg: Rgba,
-    bg_alt: Rgba,
     outline: Rgba,
-    bar_alert: Rgba,
+}
+
+struct CaretBackup {
+    pw: u32,
+    ph: u32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    bg: Vec<u8>,
+    last_color: Rgba,
 }
 
 pub struct Renderer {
     pub glass: bool,
     font_system: FontSystem,
     swash_cache: SwashCache,
-    shape_cache: HashMap<ShapeKey, CachedRun>,
-    chrome_cache: Option<(ChromeKey, Pixmap)>,
+    shape_cache: HashMap<ShapeKey, ShapeCacheEntry>,
+    shape_gen: u64,
+    mono_metrics_cache: HashMap<(u32, u16), (f32, f32)>,
+    wrap_cache: HashMap<WrapKey, WrapCacheEntry>,
+    wrap_gen: u64,
+    chrome_cache: Vec<(ChromeKey, Pixmap)>,
     scratch: Option<Pixmap>,
+    caret_backup: Option<CaretBackup>,
     sans_family: String,
     mono_code_family: String,
     icon_family: String,
@@ -222,13 +339,22 @@ impl Renderer {
             font_system,
             swash_cache: SwashCache::new(),
             shape_cache: HashMap::with_capacity(512),
-            chrome_cache: None,
+            shape_gen: 0,
+            mono_metrics_cache: HashMap::with_capacity(16),
+            wrap_cache: HashMap::with_capacity(64),
+            wrap_gen: 0,
+            chrome_cache: Vec::with_capacity(4),
             scratch: None,
+            caret_backup: None,
             sans_family,
             mono_code_family,
             icon_family,
             emoji_family,
         }
+    }
+
+    pub fn prewarm_chrome(&mut self, state: &LauncherState, layout: &SheetLayout, scale: f32) {
+        let _ = self.ensure_chrome(state, layout, scale);
     }
 
     fn ensure_chrome(
@@ -240,7 +366,6 @@ impl Renderer {
         let pw = ((layout.surface_w as f32) * scale).round().max(1.0) as u32;
         let ph = ((layout.surface_h as f32) * scale).round().max(1.0) as u32;
         let t = &state.theme;
-        let armed = !state.armed.is_empty();
 
         let key = ChromeKey {
             pw,
@@ -248,29 +373,41 @@ impl Renderer {
             scale_100: (scale * 100.0).round() as u32,
             sheet_w: layout.sheet_w,
             sheet_h: layout.sheet_h,
-            preview_w: layout.preview_w,
-            footer_y: layout.footer_y,
             is_light: t.is_light,
-            armed,
             glass: self.glass,
-            accent: t.accent,
+            bg: t.bg,
             panel_bg: t.panel_bg,
-            bg_alt: t.bg_alt,
             outline: t.outline,
-            bar_alert: t.bar_alert,
         };
 
-        let hit = matches!(&self.chrome_cache, Some((k, _)) if *k == key);
-        if !hit {
-            let mut pm = Pixmap::new(pw, ph).expect("chrome pixmap");
-            let ox = SHADOW_PAD_X as f32;
-            let oy = SHADOW_PAD_TOP as f32;
-            let sw = layout.sheet_w as f32;
-            let sh = layout.sheet_h as f32;
+        if let Some(pos) = self.chrome_cache.iter().position(|(k, _)| *k == key) {
+            if pos != 0 {
+                let entry = self.chrome_cache.remove(pos);
+                self.chrome_cache.insert(0, entry);
+            }
+            return &self.chrome_cache[0].1;
+        }
 
-            // 1. Multi-layer smooth rounded macOS window drop shadow
-            let shadow_alpha_scale: f32 = if t.is_light { 0.22 } else { 0.92 };
-            for (spread, dy, alpha) in [
+        let mut pm = Pixmap::new(pw, ph).expect("chrome pixmap");
+        let ox = SHADOW_PAD_X as f32;
+        let oy = SHADOW_PAD_TOP as f32;
+        let sw = layout.sheet_w as f32;
+        let sh = layout.sheet_h as f32;
+
+        // 1. Multi-layer smooth rounded macOS window drop shadow (single-pass analytic SDF + 1D edges).
+        let cut_inset = CORNER_RADIUS + 2.0;
+        let shadow_alpha_scale: f32 = if t.is_light { 0.22 } else { 0.92 };
+        draw_chrome_shadow(
+            &mut pm,
+            scale,
+            ox,
+            oy,
+            sw,
+            sh,
+            CORNER_RADIUS,
+            cut_inset,
+            shadow_alpha_scale,
+            &[
                 (24.0_f32, 16.0_f32, 0.014_f32),
                 (21.0, 14.0, 0.018),
                 (18.0, 12.0, 0.024),
@@ -283,184 +420,134 @@ impl Renderer {
                 (2.6, 1.5, 0.128),
                 (1.4, 0.8, 0.155),
                 (0.5, 0.3, 0.180),
-            ] {
-                let a = ((alpha * shadow_alpha_scale * 255.0).round() as u8).max(1);
-                fill_rounded_rect(
-                    &mut pm,
-                    scale,
-                    ox - spread,
-                    oy - spread * 0.45 + dy,
-                    sw + spread * 2.0,
-                    sh + spread * 1.35,
-                    CORNER_RADIUS + spread * 0.65,
-                    Rgba::new(0, 0, 0, a),
-                );
-            }
+            ],
+        );
 
-            // 2. Subtle dark outer halo around the window rim
-            let outer_halo = if t.is_light {
-                Rgba::new(0, 0, 0, 36)
-            } else {
-                Rgba::new(0, 0, 0, 196)
-            };
-            stroke_rounded_rect(
-                &mut pm,
-                scale,
-                ox - 0.5,
-                oy - 0.5,
-                sw + 1.0,
-                sh + 1.0,
-                CORNER_RADIUS + 0.5,
-                1.0,
-                outer_halo,
-            );
+        // 2. Subtle dark outer halo around the window rim
+        let outer_halo = if t.is_light {
+            Rgba::new(0, 0, 0, 36)
+        } else {
+            Rgba::new(0, 0, 0, 196)
+        };
+        stroke_rounded_rect(
+            &mut pm,
+            scale,
+            ox - 0.5,
+            oy - 0.5,
+            sw + 1.0,
+            sh + 1.0,
+            CORNER_RADIUS + 0.5,
+            1.0,
+            outer_halo,
+        );
 
-            // Replace the shadow inside the panel so it cannot darken the glass.
-            let tint = if t.is_light { 0.022 } else { 0.055 };
-            let opacity = if self.glass {
-                if t.is_light { 0.82 } else { 0.72 }
-            } else {
-                0.97
-            };
-            let top = t.panel_bg.mix(t.accent, tint).alpha(opacity);
-            let bottom = t.panel_bg.mix(t.accent, tint * 0.28).alpha(opacity + 0.025);
-            let mut paint = Paint::default();
-            paint.blend_mode = tiny_skia::BlendMode::Source;
-            paint.shader = tiny_skia::LinearGradient::new(
-                tiny_skia::Point::from_xy(0., oy * scale),
-                tiny_skia::Point::from_xy(0., (oy + sh) * scale),
-                vec![
-                    tiny_skia::GradientStop::new(0., top.to_skia()),
-                    tiny_skia::GradientStop::new(1., bottom.to_skia()),
-                ],
-                tiny_skia::SpreadMode::Pad,
-                Transform::identity(),
-            )
-            .unwrap();
-            let path = rounded_rect_path(
-                ox * scale,
-                oy * scale,
-                sw * scale,
-                sh * scale,
-                CORNER_RADIUS * scale,
-            )
-            .unwrap();
-            pm.fill_path(
-                &path,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
+        // Replace the shadow inside the panel so it cannot darken the glass.
+        let opacity = if self.glass {
+            if t.is_light { 0.90 } else { 0.80 }
+        } else {
+            0.97
+        };
+        let top = t.panel_bg.alpha(opacity);
+        let bottom = t.panel_bg.mix(t.bg, 0.55).alpha(opacity + 0.03);
+        fill_rounded_rect_vgrad_source(
+            &mut pm,
+            scale,
+            ox,
+            oy,
+            sw,
+            sh,
+            CORNER_RADIUS,
+            top,
+            bottom,
+        );
 
-            let fy = oy + layout.footer_y as f32;
+        stroke_rounded_rect(
+            &mut pm,
+            scale,
+            ox + 0.5,
+            oy + 0.5,
+            sw - 1.0,
+            sh - 1.0,
+            CORNER_RADIUS - 0.5,
+            1.0,
+            t.outline,
+        );
 
-            // Optional Telescope split preview pane recess + 1px divider
-            let input_div = if t.is_light {
-                Rgba::new(0, 0, 0, 22)
-            } else {
-                Rgba::new(255, 255, 255, 24)
-            };
-            if layout.preview_w > 0 {
-                let split_x = ox + layout.list_w() as f32;
-                let body_top = oy + (INPUT_H + 1) as f32;
-                let body_h = (fy - 1.0 - body_top).max(0.0);
-                let recess = if t.is_light {
-                    t.bg_alt.alpha(0.45)
-                } else {
-                    t.bg.mix(t.bg_alt, 0.5).alpha(0.36)
-                };
-                fill_rect(
-                    &mut pm,
-                    scale,
-                    split_x + 1.0,
-                    body_top,
-                    (layout.preview_w as f32 - 2.0).max(0.0),
-                    body_h,
-                    recess,
-                );
-                fill_rect(&mut pm, scale, split_x, body_top, 1.0, body_h, input_div);
-            }
-
-            fill_bottom_rounded_rect(
-                &mut pm,
-                scale,
-                ox,
-                fy,
-                sw,
-                FOOTER_H as f32,
-                CORNER_RADIUS,
-                t.bg_alt.mix(t.accent, tint).alpha(0.68),
-            );
-
-            // 5. Horizontal 1px dividers (input bottom + footer top)
-            let footer_div = if t.is_light {
-                Rgba::new(0, 0, 0, 26)
-            } else {
-                Rgba::new(255, 255, 255, 30)
-            };
-            fill_rect(
-                &mut pm,
-                scale,
-                ox + 1.0,
-                oy + INPUT_H as f32,
-                sw - 2.0,
-                1.0,
-                input_div,
-            );
-            fill_rect(
-                &mut pm,
-                scale,
-                ox + 1.0,
-                fy - 1.0,
-                sw - 2.0,
-                1.0,
-                footer_div,
-            );
-
-            // The inner rim also signals a pending confirmation.
-            let rim_col = if armed { t.bar_alert } else { t.outline };
-            stroke_rounded_rect(
-                &mut pm,
-                scale,
-                ox + 0.5,
-                oy + 0.5,
-                sw - 1.0,
-                sh - 1.0,
-                CORNER_RADIUS - 0.5,
-                1.0,
-                rim_col,
-            );
-
-            if !armed {
-                let mut sheen = Paint::default();
-                sheen.shader = tiny_skia::LinearGradient::new(
-                    tiny_skia::Point::from_xy(0., oy * scale),
-                    tiny_skia::Point::from_xy(0., (oy + INPUT_H as f32) * scale),
-                    vec![
-                        tiny_skia::GradientStop::new(0., Color::from_rgba8(255, 255, 255, 59)),
-                        tiny_skia::GradientStop::new(1., Color::TRANSPARENT),
-                    ],
-                    tiny_skia::SpreadMode::Pad,
-                    Transform::identity(),
-                )
-                .unwrap();
-                pm.stroke_path(
-                    &path,
-                    &sheen,
-                    &Stroke {
-                        width: scale,
-                        ..Stroke::default()
-                    },
-                    Transform::identity(),
-                    None,
-                );
-            }
-
-            self.chrome_cache = Some((key, pm));
+        if self.chrome_cache.len() >= 4 {
+            self.chrome_cache.pop();
         }
+        self.chrome_cache.insert(0, (key, pm));
+        &self.chrome_cache[0].1
+    }
 
-        &self.chrome_cache.as_ref().unwrap().1
+    pub(super) fn draw_caret(
+        &mut self,
+        pixmap: &mut Pixmap,
+        scale: f32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: Rgba,
+    ) {
+        let Some((x0, y0, x1, y1)) = rect_pixel_bounds(pixmap, scale, x, y, w, h) else {
+            return;
+        };
+        let pw = pixmap.width() as usize;
+        let span = (x1 - x0) as usize;
+        let rows = (y1 - y0) as usize;
+        let mut bg = Vec::with_capacity(span * rows * 4);
+        let data = pixmap.data();
+        for row in y0..y1 {
+            let start = (row as usize * pw + x0 as usize) * 4;
+            bg.extend_from_slice(&data[start..start + span * 4]);
+        }
+        fill_rect_px(pixmap, x0, y0, x1, y1, color);
+        self.caret_backup = Some(CaretBackup {
+            pw: pixmap.width(),
+            ph: pixmap.height(),
+            x0,
+            y0,
+            x1,
+            y1,
+            bg,
+            last_color: color,
+        });
+    }
+
+    pub fn has_scratch_matching(&self, layout: &SheetLayout, scale: f32) -> bool {
+        let pw = ((layout.surface_w as f32) * scale).round().max(1.0) as u32;
+        let ph = ((layout.surface_h as f32) * scale).round().max(1.0) as u32;
+        self.scratch
+            .as_ref()
+            .is_some_and(|pm| pm.width() == pw && pm.height() == ph)
+    }
+
+    /// Update only the caret pixels in-place in `self.scratch`.
+    /// Returns `Some((x, y, w, h))` in physical pixels if the caret changed.
+    pub fn repaint_caret_in_place(&mut self, color: Rgba) -> Option<(i32, i32, i32, i32)> {
+        let pm = self.scratch.as_mut()?;
+        let backup = self.caret_backup.as_mut()?;
+        if backup.pw != pm.width() || backup.ph != pm.height() || backup.last_color == color {
+            return None;
+        }
+        let pw = pm.width() as usize;
+        let span = (backup.x1 - backup.x0) as usize;
+        let data = pm.data_mut();
+        for (i, row) in (backup.y0..backup.y1).enumerate() {
+            let dst_start = (row as usize * pw + backup.x0 as usize) * 4;
+            let src_start = i * span * 4;
+            data[dst_start..dst_start + span * 4]
+                .copy_from_slice(&backup.bg[src_start..src_start + span * 4]);
+        }
+        fill_rect_px(pm, backup.x0, backup.y0, backup.x1, backup.y1, color);
+        backup.last_color = color;
+        Some((
+            backup.x0,
+            backup.y0,
+            backup.x1 - backup.x0,
+            backup.y1 - backup.y0,
+        ))
     }
 
     pub fn render_sheet(
@@ -485,6 +572,7 @@ impl Renderer {
     ) -> (&Pixmap, HitMap) {
         let pw = ((layout.surface_w as f32) * scale).round().max(1.0) as u32;
         let ph = ((layout.surface_h as f32) * scale).round().max(1.0) as u32;
+        self.caret_backup = None;
 
         // Fast-copy cached rounded shadow + window chrome (~0.15ms)
         let mut pixmap = self
@@ -496,12 +584,55 @@ impl Renderer {
             .data_mut()
             .copy_from_slice(self.ensure_chrome(state, layout, scale).data());
 
+        // Cheap dynamic chrome layers (split preview recess + armed rim) kept outside ChromeKey
+        // so toggling preview or arming confirmation never regenerates the drop shadow.
+        let ox = SHADOW_PAD_X as f32;
+        let oy = SHADOW_PAD_TOP as f32;
+        let sw = layout.sheet_w as f32;
+        let sh = layout.sheet_h as f32;
+        let t = &state.theme;
+        if layout.preview_w > 0 {
+            let fy = oy + layout.footer_y as f32;
+            let split_x = ox + layout.list_w() as f32;
+            let body_top = oy + (INPUT_H + 1) as f32;
+            let body_h = (fy - 1.0 - body_top).max(0.0);
+            let input_div = t.hairline;
+            let recess = if t.is_light {
+                t.bg_alt.alpha(0.45)
+            } else {
+                t.bg.mix(t.bg_alt, 0.5).alpha(0.36)
+            };
+            fill_rect(
+                &mut pixmap,
+                scale,
+                split_x + 1.0,
+                body_top,
+                (layout.preview_w as f32 - 2.0).max(0.0),
+                body_h,
+                recess,
+            );
+            fill_rect(&mut pixmap, scale, split_x, body_top, 1.0, body_h, input_div);
+        }
+        if !state.armed.is_empty() {
+            stroke_rounded_rect(
+                &mut pixmap,
+                scale,
+                ox + 0.5,
+                oy + 0.5,
+                sw - 1.0,
+                sh - 1.0,
+                CORNER_RADIUS - 0.5,
+                1.0,
+                t.bar_alert,
+            );
+        }
+
         let mut hits = HitMap::default();
         hits.sheet_rect = Some(LogicalRect {
-            x: SHADOW_PAD_X as f32,
-            y: SHADOW_PAD_TOP as f32,
-            w: layout.sheet_w as f32,
-            h: layout.sheet_h as f32,
+            x: ox,
+            y: oy,
+            w: sw,
+            h: sh,
         });
 
         self.draw_input_bar(&mut pixmap, &mut hits, state, layout, scale, frame);

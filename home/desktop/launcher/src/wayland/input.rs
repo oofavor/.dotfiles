@@ -22,13 +22,14 @@ impl DaemonApp {
             return;
         }
         let max_rows = self.max_visible_rows();
+        self.dragging_level = None;
         self.state.hovered_row = None;
         self.dispatch_key(keysym, utf8, max_rows);
         self.flush_async_requests();
         if !self.state.open {
             self.close_window();
         } else {
-            self.dirty = true;
+            self.mark_content_dirty();
             self.redraw();
         }
     }
@@ -51,8 +52,14 @@ impl DaemonApp {
                 match keysym {
                     Keysym::Up => self.state.scroll_help(-1),
                     Keysym::Down => self.state.scroll_help(1),
-                    Keysym::Page_Up => self.state.scroll_help(-3),
-                    Keysym::Page_Down => self.state.scroll_help(3),
+                    Keysym::Page_Up | Keysym::Page_Down => {
+                        let page = self.window.as_ref().and_then(|w| w.last_layout.as_ref())
+                            .map_or(1, |layout| {
+                                let (rows, columns) = layout.help_grid();
+                                (rows * columns) as isize
+                            });
+                        self.state.scroll_help(if keysym == Keysym::Page_Up { -page } else { page });
+                    }
                     Keysym::Home => self.state.help_offset = 0,
                     Keysym::End => self.state.scroll_help(isize::MAX),
                     Keysym::BackSpace => {
@@ -60,8 +67,12 @@ impl DaemonApp {
                         self.state.help_offset = 0;
                     }
                     _ if !ctrl && !alt => {
-                        self.state.help_query.extend(utf8.unwrap_or_default().chars().filter(|c| !c.is_control()));
-                        self.state.help_offset = 0;
+                        let query = &mut self.state.help_query;
+                        let before = query.len();
+                        query.extend(utf8.unwrap_or_default().chars().filter(|c| !c.is_control()));
+                        if query.len() != before {
+                            self.state.help_offset = 0;
+                        }
                     }
                     _ => {}
                 }
@@ -77,7 +88,7 @@ impl DaemonApp {
             return;
         }
         if self.state.pending_network.is_none() {
-            if alt && !ctrl && cmd_key == Keysym::p {
+            if alt && !ctrl && cmd_key == Keysym::p && self.state.panel.is_none() {
                 if self.state.can_preview() && self.window.as_ref().and_then(|w| w.last_layout.as_ref())
                     .is_some_and(|l| l.sheet_w >= crate::render::MIN_PREVIEW_WIDTH) {
                     self.state.toggle_preview();
@@ -102,7 +113,13 @@ impl DaemonApp {
                         return;
                     }
                     Keysym::u | Keysym::d => {
-                        let half = (max_rows / 2).max(1) as isize;
+                        let rows = if self.state.panel.is_some() {
+                            self.window.as_ref().and_then(|w| w.last_layout.as_ref())
+                                .map_or(1, |layout| layout.panel_capacity())
+                        } else {
+                            max_rows
+                        };
+                        let half = (rows / 2).max(1) as isize;
                         self.jump(if cmd_key == Keysym::u { -half } else { half }, max_rows);
                         return;
                     }
@@ -132,6 +149,16 @@ impl DaemonApp {
                 }
                 Keysym::Up | Keysym::ISO_Left_Tab => panel.step(-1),
                 Keysym::Down | Keysym::Tab => panel.step(1),
+                Keysym::Page_Up | Keysym::Page_Down => {
+                    let page = self.window.as_ref().and_then(|w| w.last_layout.as_ref())
+                        .map_or(1, |layout| layout.panel_capacity());
+                    let next = if keysym == Keysym::Page_Up {
+                        panel.selected.saturating_sub(page)
+                    } else {
+                        (panel.selected + page).min(panel.len().saturating_sub(1))
+                    };
+                    panel.select(next);
+                }
                 Keysym::Home => panel.select(0),
                 Keysym::End => panel.select(panel.len().saturating_sub(1)),
                 Keysym::BackSpace => {
@@ -185,7 +212,7 @@ impl DaemonApp {
                 self.state.activate(idx, shift);
             }
             Keysym::Up | Keysym::Down if alt && self.state.mode() == Mode::Files && self.state.preview_visible() => {
-                self.state.scroll_preview(if keysym == Keysym::Up { -1 } else { 1 });
+                self.scroll_preview(if keysym == Keysym::Up { -1 } else { 1 });
             }
             Keysym::Up => {
                 self.state.move_selection(-1, max_rows);
@@ -203,12 +230,12 @@ impl DaemonApp {
             Keysym::Tab => {
                 if self.state.inbox() && self.state.action_notice.is_none() {
                     self.state.open_notice_actions();
+                } else if self.state.mode() == Mode::Search || self.state.controls_root() {
+                    self.state.toggle_actions();
                 } else {
                     let comp = self.state.completion();
                     if !comp.is_empty() {
                         self.state.start(&comp);
-                    } else if matches!(self.state.mode(), Mode::Search | Mode::Actions) {
-                        self.state.toggle_actions();
                     }
                 }
             }
@@ -225,7 +252,9 @@ impl DaemonApp {
                 }
             }
             Keysym::Delete => {
-                if self.state.inbox() && self.state.action_notice.is_none() {
+                if self.state.inbox() && self.state.items.get(self.state.selected)
+                    .is_some_and(|row| row.kind == crate::state::ItemKind::Notice)
+                {
                     self.state.quick_notice_op(false);
                 } else {
                     self.state.delete_text(false);
@@ -280,10 +309,10 @@ impl DaemonApp {
             Keysym::w if ctrl => {
                 self.state.delete_text(true);
             }
-            Keysym::y if ctrl => {
+            Keysym::y if ctrl && !alt => {
                 self.state.copy_selected_quick();
             }
-            Keysym::C if ctrl && shift => {
+            Keysym::C if ctrl && shift && !alt && self.state.pending_network.is_none() => {
                 self.state.copy_selected_quick();
             }
             Keysym::h if alt && !ctrl => {
@@ -298,6 +327,7 @@ impl DaemonApp {
                     && self.state.locked_action.is_empty()
                     && !self.state.directory_mode()
                     && !self.state.inbox()
+                    && self.state.cursor == self.state.input.len()
                     && !self.state.input.trim().is_empty()
                 {
                     let comp = self.state.completion();
@@ -448,6 +478,8 @@ pub(super) fn is_repeatable(ks: Keysym, before: Mode, after: Mode) -> bool {
         && !matches!(
             ks,
             Keysym::Escape
+                | Keysym::Tab
+                | Keysym::ISO_Left_Tab
                 | Keysym::Return
                 | Keysym::KP_Enter
                 | Keysym::Shift_L
@@ -478,6 +510,8 @@ mod tests {
     fn mode_prefix_is_consumed_once() {
         assert!(!is_repeatable(Keysym::question, Mode::Search, Mode::Files));
         assert!(!is_repeatable(Keysym::at, Mode::Search, Mode::Controls));
+        assert!(!is_repeatable(Keysym::Tab, Mode::Controls, Mode::Controls));
+        assert!(!is_repeatable(Keysym::ISO_Left_Tab, Mode::Controls, Mode::Controls));
         assert!(is_repeatable(Keysym::at, Mode::Note, Mode::Note));
         assert!(is_repeatable(Keysym::Down, Mode::Controls, Mode::Controls));
         assert!(is_repeatable(Keysym::BackSpace, Mode::Search, Mode::Search));

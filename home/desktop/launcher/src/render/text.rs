@@ -1,16 +1,57 @@
-use super::{CachedGlyph, CachedRun, Renderer, ShapeKey};
+use super::primitives::div255;
+use super::{
+    CachedGlyph, CachedRun, Renderer, ShapeCacheEntry, ShapeKey, ShapeKeyLike, ShapeKeyRef,
+    WrapCacheEntry, WrapKey, WrappedLine,
+};
 use crate::config::Rgba;
 use cosmic_text::{
-    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight,
-    Wrap,
+    Attrs, Buffer, Family, FontSystem, LayoutRun, Metrics, Shaping, Style, SwashCache,
+    SwashContent, Weight, Wrap,
 };
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tiny_skia::Pixmap;
 
+fn run_to_cached(r: &LayoutRun<'_>) -> CachedRun {
+    let glyphs = r
+        .glyphs
+        .iter()
+        .map(|g| {
+            let p = g.physical((0.0, r.line_y), 1.0);
+            CachedGlyph {
+                cache_key: p.cache_key,
+                x: p.x,
+                y: p.y,
+                end_byte: g.end as u32,
+                right_px: g.x + g.w,
+            }
+        })
+        .collect();
+    CachedRun {
+        line_w: r.line_w,
+        glyphs,
+    }
+}
+
 impl Renderer {
-    /// Word-wraps multi-line text inside a bounded width, returning the final y coordinate.
+    fn mono_metrics(&mut self, px_size: f32, px_lh: f32, weight: Weight) -> (f32, f32) {
+        let key = ((px_size * 10.0).round() as u32, weight.0);
+        if let Some(&m) = self.mono_metrics_cache.get(&key) {
+            return m;
+        }
+        let fam = self.mono_code_family.clone();
+        let sample = self.shape_cached("abcdefghij", &fam, px_size, px_lh, weight, Style::Normal);
+        let char_adv = (sample.line_w / 10.0).max(1.0);
+        let ell = self.shape_cached("…", &fam, px_size, px_lh, weight, Style::Normal);
+        let metrics = (char_adv, ell.line_w);
+        self.mono_metrics_cache.insert(key, metrics);
+        metrics
+    }
+
+    /// Word-wraps multi-line text inside a bounded width using cosmic-text single-pass wrapping,
+    /// cached across frames, returning the final logical y coordinate.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_wrapped_text(
         &mut self,
@@ -21,117 +62,142 @@ impl Renderer {
         size: f32,
         color: Rgba,
         x: f32,
-        mut y: f32,
+        y: f32,
         max_w: f32,
         max_lines: usize,
     ) -> f32 {
+        if text.is_empty() || max_w <= 1.0 || max_lines == 0 {
+            return y;
+        }
         let lh = (size * 1.38).round();
-        let mut lines_drawn = 0usize;
-        for raw_line in text.lines() {
-            if lines_drawn >= max_lines {
-                break;
+        let px_size = size * scale;
+        let px_lh = lh * scale;
+
+        // Bound huge clipboard strings before hashing/shaping so pathological inputs stay sub-ms.
+        let max_bytes = max_lines.saturating_mul(512).max(256);
+        let clipped_text = if text.len() > max_bytes {
+            let mut end = max_bytes;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
             }
-            if raw_line.trim().is_empty() {
-                y += lh * 0.6;
-                lines_drawn += 1;
-                continue;
-            }
-            let mut cur = String::new();
-            for word in raw_line.split_whitespace() {
-                let candidate = if cur.is_empty() {
-                    word.to_string()
-                } else {
-                    format!("{cur} {word}")
-                };
-                if self.measure_text(&candidate, family, size, Weight::NORMAL, None) <= max_w {
-                    cur = candidate;
-                } else {
-                    if !cur.is_empty() {
-                        let is_last = lines_drawn + 1 >= max_lines;
-                        let line = if is_last {
-                            self.elide_text(
-                                &format!("{cur} …"),
-                                family,
-                                size,
-                                Weight::NORMAL,
-                                max_w,
-                            )
-                            .0
-                        } else {
-                            cur.clone()
-                        };
-                        self.draw_text(
-                            pm,
-                            scale,
-                            &line,
-                            family,
-                            size,
-                            Weight::NORMAL,
-                            Style::Normal,
-                            None,
-                            color,
-                            x,
-                            y,
-                            max_w,
-                            true,
-                        );
-                        y += lh;
-                        lines_drawn += 1;
-                        if is_last {
-                            return y;
-                        }
-                        cur.clear();
-                    }
-                    // Handle single long token (e.g. URL or path)
-                    if self.measure_text(word, family, size, Weight::NORMAL, None) > max_w {
-                        let (elided, _) =
-                            self.elide_text(word, family, size, Weight::NORMAL, max_w);
-                        self.draw_text(
-                            pm,
-                            scale,
-                            &elided,
-                            family,
-                            size,
-                            Weight::NORMAL,
-                            Style::Normal,
-                            None,
-                            color,
-                            x,
-                            y,
-                            max_w,
-                            true,
-                        );
-                        y += lh;
-                        lines_drawn += 1;
-                        if lines_drawn >= max_lines {
-                            return y;
-                        }
-                    } else {
-                        cur = word.to_string();
-                    }
+            &text[..end]
+        } else {
+            text
+        };
+
+        let key = WrapKey {
+            text: clipped_text.to_string(),
+            family: family.to_string(),
+            px_size_10: (px_size * 10.0).round() as u32,
+            px_lh_10: (px_lh * 10.0).round() as u32,
+            max_w_10: (max_w * scale * 10.0).round() as u32,
+            max_lines,
+        };
+
+        self.wrap_gen = self.wrap_gen.wrapping_add(1);
+        let cur_gen = self.wrap_gen;
+
+        let (lines, end_y_offset) = if let Some(entry) = self.wrap_cache.get_mut(&key) {
+            entry.last_used = cur_gen;
+            (Arc::clone(&entry.lines), entry.end_y_offset)
+        } else {
+            if self.wrap_cache.len() >= 512 {
+                let cutoff = cur_gen.saturating_sub(256);
+                self.wrap_cache.retain(|_, e| e.last_used >= cutoff);
+                if self.wrap_cache.len() >= 512 {
+                    self.wrap_cache.clear();
                 }
             }
-            if !cur.is_empty() && lines_drawn < max_lines {
-                self.draw_text(
+
+            let mut buf = Buffer::new(&mut self.font_system, Metrics::new(px_size, px_lh));
+            buf.set_wrap(&mut self.font_system, Wrap::WordOrGlyph);
+            buf.set_size(&mut self.font_system, Some(max_w * scale), None);
+            let attrs = Attrs::new()
+                .family(Family::Name(family))
+                .weight(Weight::NORMAL)
+                .style(Style::Normal);
+            buf.set_text(&mut self.font_system, clipped_text, attrs, Shaping::Advanced);
+            buf.shape_until_scroll(&mut self.font_system, false);
+
+            let mut out: Vec<WrappedLine> = Vec::with_capacity(max_lines.min(16));
+            let mut cur_y = 0.0_f32;
+            let mut overflowed = false;
+            let mut last_line_text: Option<String> = None;
+
+            for run in buf.layout_runs() {
+                if out.len() >= max_lines {
+                    overflowed = true;
+                    break;
+                }
+                if run.text.trim().is_empty() && run.glyphs.is_empty() {
+                    cur_y += lh * 0.6;
+                    out.push(WrappedLine {
+                        y_offset: cur_y,
+                        run: CachedRun {
+                            line_w: 0.0,
+                            glyphs: Vec::new(),
+                        },
+                    });
+                    continue;
+                }
+                if out.len() + 1 == max_lines {
+                    let start = run.glyphs.first().map(|g| g.start).unwrap_or(0);
+                    let end = run.glyphs.last().map(|g| g.end).unwrap_or(0);
+                    if start <= end && end <= run.text.len() {
+                        last_line_text = Some(run.text[start..end].to_string());
+                    }
+                }
+                out.push(WrappedLine {
+                    y_offset: cur_y,
+                    run: run_to_cached(&run),
+                });
+                cur_y += lh;
+            }
+
+            if (overflowed || clipped_text.len() < text.len())
+                && let Some(last) = out.last_mut()
+                && let Some(raw_last) = last_line_text
+            {
+                let trimmed = raw_last.trim_end();
+                let cand = format!("{trimmed} …");
+                let (elided, _) = self.elide_text(scale, &cand, family, size, Weight::NORMAL, max_w);
+                let run = self.shape_cached(&elided, family, px_size, px_lh, Weight::NORMAL, Style::Normal);
+                last.run = CachedRun {
+                    line_w: run.line_w,
+                    glyphs: run.glyphs.clone(),
+                };
+            }
+
+            let arc = Arc::new(out);
+            self.wrap_cache.insert(
+                key,
+                WrapCacheEntry {
+                    last_used: cur_gen,
+                    end_y_offset: cur_y,
+                    lines: Arc::clone(&arc),
+                },
+            );
+            (arc, cur_y)
+        };
+
+        let draw_x = (x * scale).round() as i32;
+        let clip_x = Some(0..((x + max_w) * scale).round() as i32);
+        for line in lines.iter() {
+            if !line.run.glyphs.is_empty() {
+                draw_cached_run(
+                    &mut self.font_system,
+                    &mut self.swash_cache,
                     pm,
-                    scale,
-                    &cur,
-                    family,
-                    size,
-                    Weight::NORMAL,
-                    Style::Normal,
-                    None,
+                    &line.run,
+                    draw_x,
+                    ((y + line.y_offset) * scale).round() as i32,
                     color,
-                    x,
-                    y,
-                    max_w,
-                    true,
+                    clip_x.clone(),
+                    0.0,
                 );
-                y += lh;
-                lines_drawn += 1;
             }
         }
-        y
+        y + end_y_offset
     }
 
     pub(super) fn shape_cached(
@@ -142,20 +208,32 @@ impl Renderer {
         px_lh: f32,
         weight: Weight,
         style: Style,
-    ) -> CachedRun {
-        let key = ShapeKey {
-            text: text.to_string(),
-            family: family.to_string(),
-            px_size_10: (px_size * 10.0).round() as u32,
-            px_lh_10: (px_lh * 10.0).round() as u32,
+    ) -> Arc<CachedRun> {
+        let px_size_10 = (px_size * 10.0).round() as u32;
+        let px_lh_10 = (px_lh * 10.0).round() as u32;
+        let italic = matches!(style, Style::Italic | Style::Oblique);
+
+        self.shape_gen = self.shape_gen.wrapping_add(1);
+        let cur_gen = self.shape_gen;
+
+        let lookup = ShapeKeyRef {
+            text,
+            family,
+            px_size_10,
+            px_lh_10,
             weight: weight.0,
-            italic: matches!(style, Style::Italic | Style::Oblique),
+            italic,
         };
-        if let Some(hit) = self.shape_cache.get(&key) {
-            return hit.clone();
+        if let Some(hit) = self.shape_cache.get_mut(&lookup as &dyn ShapeKeyLike) {
+            hit.last_used = cur_gen;
+            return Arc::clone(&hit.run);
         }
-        if self.shape_cache.len() >= 4096 {
-            self.shape_cache.clear();
+        if self.shape_cache.len() >= 8192 {
+            let cutoff = cur_gen.saturating_sub(4096);
+            self.shape_cache.retain(|_, e| e.last_used >= cutoff);
+            if self.shape_cache.len() >= 8192 {
+                self.shape_cache.clear();
+            }
         }
 
         let metrics = Metrics::new(px_size, px_lh);
@@ -169,34 +247,35 @@ impl Renderer {
         buf.shape_until_scroll(&mut self.font_system, false);
 
         let run = if let Some(r) = buf.layout_runs().next() {
-            let glyphs = r
-                .glyphs
-                .iter()
-                .map(|g| {
-                    let p = g.physical((0.0, r.line_y), 1.0);
-                    CachedGlyph {
-                        cache_key: p.cache_key,
-                        x: p.x,
-                        y: p.y,
-                    }
-                })
-                .collect();
-            CachedRun {
-                line_w: r.line_w,
-                glyphs,
-            }
+            run_to_cached(&r)
         } else {
             CachedRun {
                 line_w: 0.0,
                 glyphs: Vec::new(),
             }
         };
-        self.shape_cache.insert(key, run.clone());
-        run
+        let arc = Arc::new(run);
+        let key = ShapeKey {
+            text: text.to_string(),
+            family: family.to_string(),
+            px_size_10,
+            px_lh_10,
+            weight: weight.0,
+            italic,
+        };
+        self.shape_cache.insert(
+            key,
+            ShapeCacheEntry {
+                last_used: cur_gen,
+                run: Arc::clone(&arc),
+            },
+        );
+        arc
     }
 
     pub(super) fn measure_text(
         &mut self,
+        scale: f32,
         text: &str,
         family: &str,
         size: f32,
@@ -206,52 +285,94 @@ impl Renderer {
         if text.is_empty() {
             return 0.0;
         }
-        let run = self.shape_cached(
-            text,
-            family,
-            size,
-            (size * 1.25).round(),
-            weight,
-            Style::Normal,
-        );
-        let extra = letter_spacing.unwrap_or(0.0);
-        run.line_w + (run.glyphs.len().saturating_sub(1) as f32) * extra
+        let px_size = size * scale;
+        let px_lh = (size * 1.25).round() * scale;
+        let run = self.shape_cached(text, family, px_size, px_lh, weight, Style::Normal);
+        let extra_px = letter_spacing.unwrap_or(0.0) * scale;
+        (run.line_w + (run.glyphs.len().saturating_sub(1) as f32) * extra_px) / scale
     }
 
     pub(super) fn elide_text(
         &mut self,
+        scale: f32,
         text: &str,
         family: &str,
         size: f32,
         weight: Weight,
         max_w: f32,
     ) -> (String, f32) {
-        let full_w = self.measure_text(text, family, size, weight, None);
-        if full_w <= max_w || text.is_empty() {
-            return (text.to_string(), full_w);
+        if text.is_empty() || max_w <= 0.0 {
+            return (String::new(), 0.0);
         }
-        let chars: Vec<char> = text.chars().collect();
-        let mut lo = 0usize;
-        let mut hi = chars.len();
-        let mut best = String::from("…");
-        let mut best_w = self.measure_text("…", family, size, weight, None);
-        while lo < hi {
-            let mid = (lo + hi + 1) / 2;
-            let mut cand: String = chars[..mid].iter().collect();
-            while cand.ends_with(' ') {
-                cand.pop();
+        let px_size = size * scale;
+        let px_lh = (size * 1.25).round() * scale;
+
+        // O(1) fast path for printable ASCII in our monospace font: 0 HarfBuzz calls.
+        if family == self.mono_code_family && text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            let (char_adv, ell_w) = self.mono_metrics(px_size, px_lh, weight);
+            let max_px = max_w * scale;
+            let full_px = text.len() as f32 * char_adv;
+            if full_px <= max_px + 0.5 {
+                return (text.to_string(), full_px / scale);
             }
-            cand.push('…');
-            let w = self.measure_text(&cand, family, size, weight, None);
-            if w <= max_w {
-                best = cand;
-                best_w = w;
-                lo = mid;
-            } else {
-                hi = mid - 1;
+            let avail_px = (max_px - ell_w).max(0.0);
+            let keep = ((avail_px / char_adv).floor() as usize).min(text.len());
+            let trimmed = text[..keep].trim_end_matches(' ');
+            let mut out = String::with_capacity(trimmed.len() + '…'.len_utf8());
+            out.push_str(trimmed);
+            out.push('…');
+            let w_px = trimmed.len() as f32 * char_adv + ell_w;
+            return (out, w_px / scale);
+        }
+
+        // Pre-cap pathologically long strings before shaping so HarfBuzz never shapes megabytes.
+        let max_chars = ((max_w / (size * 0.18).max(1.0)).ceil() as usize).saturating_add(16);
+        let (candidate, forced_trunc) = if text.len() > max_chars {
+            match text.char_indices().nth(max_chars) {
+                Some((idx, _)) => (&text[..idx], true),
+                None => (text, false),
+            }
+        } else {
+            (text, false)
+        };
+
+        let run = self.shape_cached(candidate, family, px_size, px_lh, weight, Style::Normal);
+        let max_px = max_w * scale;
+        if !forced_trunc && run.line_w <= max_px + 0.25 {
+            return (text.to_string(), run.line_w / scale);
+        }
+
+        let ell_w = self
+            .shape_cached("…", family, px_size, px_lh, weight, Style::Normal)
+            .line_w;
+        let budget_px = (max_px - ell_w).max(0.0);
+
+        let mut cut = 0usize;
+        for g in &run.glyphs {
+            if g.right_px <= budget_px {
+                let eb = g.end_byte as usize;
+                if eb <= candidate.len() && candidate.is_char_boundary(eb) {
+                    cut = cut.max(eb);
+                }
             }
         }
-        (best, best_w)
+
+        loop {
+            let trimmed = candidate[..cut].trim_end_matches(' ');
+            let mut out = String::with_capacity(trimmed.len() + '…'.len_utf8());
+            out.push_str(trimmed);
+            out.push('…');
+            let w = self.measure_text(scale, &out, family, size, weight, None);
+            if w <= max_w + 0.25 || cut == 0 {
+                return (out, w);
+            }
+            // Back off one Unicode scalar value if kerning/ligature pushed it slightly over.
+            cut = candidate[..cut]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -306,7 +427,7 @@ impl Renderer {
         y: f32,
         width: f32,
     ) -> f32 {
-        let font = self.mono_code_family.clone();
+        let font = self.sans_family.clone();
         let px = size * scale;
         let lh = (size * 1.25).round() * scale;
         let run = self.shape_cached(text, &font, px, lh, Weight::NORMAL, Style::Normal);
@@ -434,7 +555,11 @@ fn draw_cached_run(
     let clip = clip_x.unwrap_or(0..pw);
     let min_x = clip.start.max(0);
     let max_x = clip.end.min(pw);
+    if min_x >= max_x {
+        return;
+    }
     let data = pixmap.data_mut();
+    let pw_u = pw as usize;
 
     for (idx, glyph) in run.glyphs.iter().enumerate() {
         let Some(img) = swash_cache.get_image(font_system, glyph.cache_key) else {
@@ -451,10 +576,17 @@ fn draw_cached_run(
             0
         };
         let gx = origin_x + extra + glyph.x + img.placement.left;
-        if gx >= max_x || gx + gw <= min_x {
+        let col_start = (min_x - gx).max(0);
+        let col_end = (max_x - gx).min(gw);
+        if col_start >= col_end {
             continue;
         }
         let gy = origin_y + glyph.y - img.placement.top;
+        let row_start = (-gy).max(0);
+        let row_end = (ph - gy).min(gh);
+        if row_start >= row_end {
+            continue;
+        }
 
         match img.content {
             SwashContent::Mask => {
@@ -462,71 +594,101 @@ fn draw_cached_run(
                 let sg = color.g as u32;
                 let sb = color.b as u32;
                 let base_a = color.a as u32;
-                for row in 0..gh {
-                    let dy = gy + row;
-                    if dy < 0 || dy >= ph {
-                        continue;
+                if base_a == 0 {
+                    continue;
+                }
+                let gw_u = gw as usize;
+                let c0 = col_start as usize;
+                let c1 = col_end as usize;
+                if base_a == 255 {
+                    for row in row_start..row_end {
+                        let src_row = row as usize * gw_u;
+                        let dst_row = (gy + row) as usize * pw_u;
+                        let src_slice = &img.data[src_row + c0..src_row + c1];
+                        let mut off = (dst_row + (gx + col_start) as usize) * 4;
+                        for &mask_u8 in src_slice {
+                            if mask_u8 == 0 {
+                                off += 4;
+                                continue;
+                            }
+                            if mask_u8 == 255 {
+                                data[off] = color.r;
+                                data[off + 1] = color.g;
+                                data[off + 2] = color.b;
+                                data[off + 3] = 255;
+                                off += 4;
+                                continue;
+                            }
+                            let sa = mask_u8 as u32;
+                            let inv_a = 255 - sa;
+                            let sr_p = div255(sr * sa);
+                            let sg_p = div255(sg * sa);
+                            let sb_p = div255(sb * sa);
+                            data[off] = (sr_p + div255(data[off] as u32 * inv_a)).min(255) as u8;
+                            data[off + 1] =
+                                (sg_p + div255(data[off + 1] as u32 * inv_a)).min(255) as u8;
+                            data[off + 2] =
+                                (sb_p + div255(data[off + 2] as u32 * inv_a)).min(255) as u8;
+                            data[off + 3] =
+                                (sa + div255(data[off + 3] as u32 * inv_a)).min(255) as u8;
+                            off += 4;
+                        }
                     }
-                    let src_row = (row * gw) as usize;
-                    let dst_row = (dy * pw) as usize;
-                    for col in 0..gw {
-                        let dx = gx + col;
-                        if dx < min_x || dx >= max_x {
-                            continue;
+                } else {
+                    for row in row_start..row_end {
+                        let src_row = row as usize * gw_u;
+                        let dst_row = (gy + row) as usize * pw_u;
+                        let src_slice = &img.data[src_row + c0..src_row + c1];
+                        let mut off = (dst_row + (gx + col_start) as usize) * 4;
+                        for &mask_u8 in src_slice {
+                            if mask_u8 == 0 {
+                                off += 4;
+                                continue;
+                            }
+                            let sa = div255(mask_u8 as u32 * base_a);
+                            if sa == 0 {
+                                off += 4;
+                                continue;
+                            }
+                            let inv_a = 255 - sa;
+                            let sr_p = div255(sr * sa);
+                            let sg_p = div255(sg * sa);
+                            let sb_p = div255(sb * sa);
+                            data[off] = (sr_p + div255(data[off] as u32 * inv_a)).min(255) as u8;
+                            data[off + 1] =
+                                (sg_p + div255(data[off + 1] as u32 * inv_a)).min(255) as u8;
+                            data[off + 2] =
+                                (sb_p + div255(data[off + 2] as u32 * inv_a)).min(255) as u8;
+                            data[off + 3] =
+                                (sa + div255(data[off + 3] as u32 * inv_a)).min(255) as u8;
+                            off += 4;
                         }
-                        let mask = img.data[src_row + col as usize] as u32;
-                        if mask == 0 {
-                            continue;
-                        }
-                        let sa = (mask * base_a + 127) / 255;
-                        if sa == 0 {
-                            continue;
-                        }
-                        let off = (dst_row + dx as usize) * 4;
-                        let inv_a = 255 - sa;
-                        let sr_p = (sr * sa + 127) / 255;
-                        let sg_p = (sg * sa + 127) / 255;
-                        let sb_p = (sb * sa + 127) / 255;
-                        data[off] = (sr_p + (data[off] as u32 * inv_a + 127) / 255).min(255) as u8;
-                        data[off + 1] =
-                            (sg_p + (data[off + 1] as u32 * inv_a + 127) / 255).min(255) as u8;
-                        data[off + 2] =
-                            (sb_p + (data[off + 2] as u32 * inv_a + 127) / 255).min(255) as u8;
-                        data[off + 3] =
-                            (sa + (data[off + 3] as u32 * inv_a + 127) / 255).min(255) as u8;
                     }
                 }
             }
             SwashContent::Color => {
-                for row in 0..gh {
-                    let dy = gy + row;
-                    if dy < 0 || dy >= ph {
-                        continue;
-                    }
-                    let src_row = (row * gw * 4) as usize;
-                    let dst_row = (dy * pw) as usize;
-                    for col in 0..gw {
-                        let dx = gx + col;
-                        if dx < min_x || dx >= max_x {
-                            continue;
-                        }
-                        let soff = src_row + (col as usize) * 4;
+                let gw_u = gw as usize;
+                for row in row_start..row_end {
+                    let src_row = row as usize * gw_u * 4;
+                    let dst_row = (gy + row) as usize * pw_u;
+                    for col in col_start..col_end {
+                        let soff = src_row + col as usize * 4;
                         let sa = img.data[soff + 3] as u32;
                         if sa == 0 {
                             continue;
                         }
-                        let sr_p = (img.data[soff] as u32 * sa + 127) / 255;
-                        let sg_p = (img.data[soff + 1] as u32 * sa + 127) / 255;
-                        let sb_p = (img.data[soff + 2] as u32 * sa + 127) / 255;
+                        let sr_p = div255(img.data[soff] as u32 * sa);
+                        let sg_p = div255(img.data[soff + 1] as u32 * sa);
+                        let sb_p = div255(img.data[soff + 2] as u32 * sa);
                         let inv_a = 255 - sa;
-                        let off = (dst_row + dx as usize) * 4;
-                        data[off] = (sr_p + (data[off] as u32 * inv_a + 127) / 255).min(255) as u8;
+                        let off = (dst_row + (gx + col) as usize) * 4;
+                        data[off] = (sr_p + div255(data[off] as u32 * inv_a)).min(255) as u8;
                         data[off + 1] =
-                            (sg_p + (data[off + 1] as u32 * inv_a + 127) / 255).min(255) as u8;
+                            (sg_p + div255(data[off + 1] as u32 * inv_a)).min(255) as u8;
                         data[off + 2] =
-                            (sb_p + (data[off + 2] as u32 * inv_a + 127) / 255).min(255) as u8;
+                            (sb_p + div255(data[off + 2] as u32 * inv_a)).min(255) as u8;
                         data[off + 3] =
-                            (sa + (data[off + 3] as u32 * inv_a + 127) / 255).min(255) as u8;
+                            (sa + div255(data[off + 3] as u32 * inv_a)).min(255) as u8;
                     }
                 }
             }

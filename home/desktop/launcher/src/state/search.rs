@@ -1,6 +1,6 @@
 use super::items::{ssh_to_item, tmux_to_item};
 use super::{ItemAction, ItemKind, LauncherItem, LauncherState, Mode};
-use crate::fuzzy::fuzzy_score;
+use crate::fuzzy::PreparedQuery;
 use crate::niri::{NiriState, in_focus};
 use std::collections::HashSet;
 
@@ -10,7 +10,8 @@ impl LauncherState {
         q: &str,
         niri: &NiriState,
         skip_focused: bool,
-    ) -> (Vec<LauncherItem>, HashSet<String>) {
+    ) -> (Vec<(f64, LauncherItem)>, HashSet<String>) {
+        let pq = PreparedQuery::new(q);
         let mut running_apps = HashSet::new();
         let mut rows: Vec<(f64, u64, LauncherItem)> = Vec::new();
         for win in niri.windows.values() {
@@ -32,7 +33,7 @@ impl LauncherState {
             let desk = niri.slot_label_for_workspace(win.workspace_id);
             let key = app.as_ref().map(|a| format!("app:{}", a.id)).unwrap_or_default();
             let alias = self.mode() == Mode::Search && !q.is_empty() && self.prefs.alias(q) == Some(&key);
-            let Some(score) = fuzzy_score(q, &[&name, &title, app_id, &desk]).or(alias.then_some(0.)) else {
+            let Some(score) = pq.score_raw(&[&name, &title, app_id, &desk]).or(alias.then_some(0.)) else {
                 continue;
             };
             let badge = if desk.is_empty() { "Open".into() } else { desk.clone() };
@@ -73,14 +74,19 @@ impl LauncherState {
             ));
         }
         rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
-        (rows.into_iter().map(|(_, _, i)| i).collect(), running_apps)
+        (rows.into_iter().map(|(s, _, i)| (s, i)).collect(), running_apps)
     }
 
     pub(super) fn build_search_items(&self, q: &str, niri: &NiriState) -> Vec<LauncherItem> {
+        let pq = PreparedQuery::new(q);
         let (mut windows, running_apps) = self.build_windows_items(q, niri, q.is_empty());
         let prefs = &self.prefs;
         let alias = prefs.alias(q).filter(|_| !q.is_empty());
-        let boosts = prefs.boosts(q, crate::preferences::now(), self.apps.snapshot_usage());
+        let boosts = if self.qs.privacy {
+            Default::default()
+        } else {
+            prefs.boosts(q, crate::preferences::now(), &self.apps.snapshot_usage())
+        };
         let mut results = Vec::new();
         let mut favorites = Vec::new();
         let mut add = |item: LauncherItem, score: Option<f64>| {
@@ -105,42 +111,54 @@ impl LauncherState {
                 results.push((score - boost, item));
             }
         };
-        windows.retain(|w| !prefs.hidden.contains(&w.key));
-        for app in self.apps.snapshot_apps() {
-            let key = format!("app:{}", app.id);
-            let pinned = prefs.favorites.contains(&key);
-            if prefs.hidden.contains(&key) {
+        windows.retain(|(_, w)| !prefs.hidden.contains(&w.key));
+        let apps = self.apps.snapshot_apps();
+        let mut key_buf = String::with_capacity(64);
+        for app in apps.iter() {
+            key_buf.clear();
+            key_buf.push_str("app:");
+            key_buf.push_str(&app.id);
+            if prefs.hidden.contains(&key_buf) {
                 continue;
             }
+            let pinned = prefs.favorites.contains(&key_buf);
             if running_apps.contains(&app.id) {
                 if q.is_empty() && !pinned {
                     continue;
                 }
-                if let Some(i) = windows.iter().position(|w| w.key == key) {
+                if let Some(i) = windows.iter().position(|(_, w)| w.key == key_buf) {
                     if q.is_empty() {
-                        add(windows.remove(i), None);
+                        add(windows.remove(i).1, None);
                     }
                     continue;
                 }
             }
-            let detail = if !app.generic_name.is_empty()
-                && !app.generic_name.eq_ignore_ascii_case(&app.name)
-            {
+            if q.is_empty() && !pinned && !boosts.contains_key(&key_buf) {
+                continue;
+            }
+            let generic_lower = if !app.generic_lower.is_empty() && app.generic_lower != app.name_lower {
+                app.generic_lower.as_str()
+            } else {
+                ""
+            };
+            let score = pq.score_lower(&[
+                &app.name_lower,
+                generic_lower,
+                &app.id_lower,
+                &app.keywords_lower,
+            ]);
+            if score.is_none() && alias != Some(&key_buf) {
+                continue;
+            }
+            let detail = if !generic_lower.is_empty() {
                 app.generic_name.clone()
             } else {
                 String::new()
             };
-            if q.is_empty() && !pinned && !boosts.contains_key(&key) {
-                continue;
-            }
-            let score = fuzzy_score(q, &[&app.name, &detail, &app.id, &app.keywords]);
-            if score.is_none() && alias != Some(&key) {
-                continue;
-            }
             add(
                 LauncherItem {
                     kind: ItemKind::App,
-                    key,
+                    key: key_buf.clone(),
                     verb: String::new(),
                     name: app.name.clone(),
                     body: String::new(),
@@ -157,24 +175,25 @@ impl LauncherState {
                     active: false,
                     confirm: false,
                     prefix: String::new(),
-                    action: ItemAction::LaunchApp(app),
+                    action: ItemAction::LaunchApp(app.clone()),
                 },
                 score.map(|s| s + 2.),
             );
         }
         if !q.is_empty() {
-            for w in windows.drain(..) {
-                let score = fuzzy_score(q, &[&w.name, &w.detail]).unwrap_or(0.);
+            for (score, w) in windows.drain(..) {
                 add(w, Some(score));
             }
         }
         for e in &self.tmux_entries {
             let score = if q.len() >= 2 {
-                fuzzy_score(q, &[&e.name, e.name.trim_start_matches('.')])
+                pq.score_raw(&[&e.name, e.name.trim_start_matches('.')])
             } else {
                 None
             };
-            add(tmux_to_item(e), score.map(|s| s + 3.));
+            if score.is_some() || q.is_empty() {
+                add(tmux_to_item(e), score.map(|s| s + 3.));
+            }
         }
         if !self.qs.privacy && prefs.needs_ssh() {
             for e in &self.ssh_entries {
@@ -183,31 +202,29 @@ impl LauncherState {
                     let score = if q.is_empty() {
                         None
                     } else {
-                        fuzzy_score(q, &[&item.name])
+                        pq.score_raw(&[&item.name])
                     };
                     add(item, score.map(|s| s + 3.));
                 }
             }
         }
         if !q.is_empty() || !prefs.favorites.is_empty() || !boosts.is_empty() {
-            for (item, words) in self.build_all_actions() {
-                let score = if q.is_empty() {
-                    None
-                } else {
-                    item.command_score(q, &words)
-                };
-                add(item, score.map(|s| s + 5.));
+            for (item, score) in self.root_commands(q) {
+                add(item, Some(score + 5.));
             }
         }
         results.sort_by(|a, b| a.0.total_cmp(&b.0));
         if q.is_empty() {
             favorites.sort_by_key(|(index, _)| *index);
             let mut out: Vec<_> = favorites.into_iter().map(|(_, item)| item).collect();
-            let suggestions = 8usize
-                .saturating_sub(out.len() + windows.len().min(3))
-                .max(3);
-            out.extend(windows.into_iter().take(3));
-            out.extend(results.into_iter().take(suggestions).map(|(_, item)| item));
+            // Keep the command browser in a fixed order. Only Home promotes
+            // learned destinations, and favorites were already taken above.
+            let (frequent, suggestions): (Vec<_>, Vec<_>) = results.into_iter()
+                .partition(|(_, item)| item.destination().is_some());
+            out.extend(frequent.into_iter().take(3).map(|(_, item)| item));
+            let slots = 8usize.saturating_sub(out.len() + windows.len().min(3)).max(3);
+            out.extend(windows.into_iter().take(3).map(|(_, w)| w));
+            out.extend(suggestions.into_iter().take(slots).map(|(_, item)| item));
             return out;
         }
         let mut top: Vec<_> = results.into_iter().take(32).map(|(_, item)| item).collect();

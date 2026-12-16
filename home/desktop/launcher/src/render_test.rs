@@ -1,5 +1,5 @@
 use crate::apps::AppStore;
-use crate::config::{AppConfig, Theme};
+use crate::config::{AppConfig, Rgba, Theme};
 use crate::fuzzy;
 use crate::levels;
 use crate::math;
@@ -8,9 +8,9 @@ use crate::niri::{self, NiriClient};
 use crate::qs_ipc::{QsNotice, QsNotifications, QsState, QsToggles};
 use crate::render::{self, Renderer, compute_layout, render_full_preview};
 use crate::sources;
-use crate::state::LauncherState;
+use crate::state::{ItemAction, LauncherState};
 use crate::system::{
-    BluetoothState, BtDevice, MediaState, PowerMode, PowerState, SystemState, WifiNet, WifiState,
+    BluetoothState, BtDevice, MediaState, PowerMode, PowerState, SystemAction, SystemState, WifiNet, WifiState,
 };
 
 use std::fs;
@@ -223,7 +223,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     };
     state.prefs = Default::default();
     state.open = true;
-    let app_count = state.apps.apps.read().map(|v| v.len()).unwrap_or(0);
+    let app_count = state.apps.snapshot_apps().len();
     println!(
         "Init: {:.1}ms | apps={} | emojis={}",
         t_init.elapsed().as_secs_f64() * 1000.0,
@@ -392,42 +392,42 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             "iris",
             Box::new(|s| {
                 s.file_entries = vec![
-                    crate::sources::FileEntry {
-                        name: "flake.nix".into(),
-                        rel_path: "~/.dotfiles/flake.nix".into(),
-                        parent_rel: "~/.dotfiles".into(),
-                        abs_path: "/home/demo/.dotfiles/flake.nix".into(),
-                        is_dir: false,
-                        is_text: true,
-                        ext: "nix".into(),
-                    },
-                    crate::sources::FileEntry {
-                        name: "state.rs".into(),
-                        rel_path: "~/.dotfiles/home/desktop/launcher/src/state.rs".into(),
-                        parent_rel: "~/.dotfiles/home/desktop/launcher/src".into(),
-                        abs_path: "/home/demo/.dotfiles/home/desktop/launcher/src/state.rs".into(),
-                        is_dir: false,
-                        is_text: true,
-                        ext: "rs".into(),
-                    },
-                    crate::sources::FileEntry {
-                        name: "render.rs".into(),
-                        rel_path: "~/.dotfiles/home/desktop/launcher/src/render.rs".into(),
-                        parent_rel: "~/.dotfiles/home/desktop/launcher/src".into(),
-                        abs_path: "/home/demo/.dotfiles/home/desktop/launcher/src/render.rs".into(),
-                        is_dir: false,
-                        is_text: true,
-                        ext: "rs".into(),
-                    },
-                    crate::sources::FileEntry {
-                        name: "launcher".into(),
-                        rel_path: "~/.dotfiles/home/desktop/launcher".into(),
-                        parent_rel: "~/.dotfiles/home/desktop".into(),
-                        abs_path: "/home/demo/.dotfiles/home/desktop/launcher".into(),
-                        is_dir: true,
-                        is_text: false,
-                        ext: String::new(),
-                    },
+                    crate::sources::FileEntry::new(
+                        "flake.nix".into(),
+                        "~/.dotfiles/flake.nix".into(),
+                        "~/.dotfiles".into(),
+                        "/home/demo/.dotfiles/flake.nix".into(),
+                        false,
+                        true,
+                        "nix".into(),
+                    ),
+                    crate::sources::FileEntry::new(
+                        "state.rs".into(),
+                        "~/.dotfiles/home/desktop/launcher/src/state.rs".into(),
+                        "~/.dotfiles/home/desktop/launcher/src".into(),
+                        "/home/demo/.dotfiles/home/desktop/launcher/src/state.rs".into(),
+                        false,
+                        true,
+                        "rs".into(),
+                    ),
+                    crate::sources::FileEntry::new(
+                        "render.rs".into(),
+                        "~/.dotfiles/home/desktop/launcher/src/render.rs".into(),
+                        "~/.dotfiles/home/desktop/launcher/src".into(),
+                        "/home/demo/.dotfiles/home/desktop/launcher/src/render.rs".into(),
+                        false,
+                        true,
+                        "rs".into(),
+                    ),
+                    crate::sources::FileEntry::new(
+                        "launcher".into(),
+                        "~/.dotfiles/home/desktop/launcher".into(),
+                        "~/.dotfiles/home/desktop".into(),
+                        "/home/demo/.dotfiles/home/desktop/launcher".into(),
+                        true,
+                        false,
+                        String::new(),
+                    ),
                 ];
                 s.file_previews.insert(
                     "/home/demo/.dotfiles/flake.nix".into(),
@@ -465,6 +465,15 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                 assert!(!s.empty_message().contains("visible-end"));
             }),
         ),
+        (
+            "21_paper_notice_actions.png",
+            "paper",
+            Box::new(|s| {
+                s.start("@notifications github");
+                s.open_notice_actions();
+                assert!(s.action_notice.is_some());
+            }),
+        ),
     ];
 
     for (filename, theme_id, setup) in scenarios {
@@ -479,13 +488,50 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         state.action_notice = None;
         state.nav_history.clear();
         setup(&mut state);
-        let pm = render_full_preview(&mut renderer, &state, 1280, 800, 2.0);
+        let pm = render_full_preview(&mut renderer, &state, 1280, 800, 2.0, state.theme.bg);
         save_png(&out_dir.join(filename), &pm)?;
         println!(
             "Rendered {filename:<28} items={} heading={:?}",
             state.items.len(),
             state.heading()
         );
+    }
+
+    // Glass can wash out on the opposite desktop polarity. Capture both
+    // extremes with a real scrim and the same file results before/after typing.
+    let previous_theme = state.theme.clone();
+    renderer.glass = true;
+    for id in ["paper", "iris"] {
+        state.theme = Theme::preset(id);
+        for (name, value) in [("black", 0), ("white", 255)] {
+            let bg = Rgba::new(value, value, value, 255);
+            state.start("?");
+            for (stage, query) in [("empty", ""), ("typed", "f")] {
+                if !query.is_empty() {
+                    state.insert_text(query);
+                }
+                assert_eq!(state.mode_icon(), "folder");
+                let pm = render_full_preview(&mut renderer, &state, 1280, 800, 1., bg);
+                save_png(&out_dir.join(format!("files_{id}_{name}_{stage}.png")), &pm)?;
+            }
+        }
+    }
+    renderer.glass = false;
+    state.theme = previous_theme;
+    for prefix in ["", "windows", "actions", "?", ";", "=", ":", "+", ">", "@", "@wifi "] {
+        state.start(prefix);
+        let icon = state.mode_icon();
+        let layout = compute_layout(&state, 1280, 800);
+        let (_, hits) = renderer.render_sheet(&state, &layout, 1.);
+        let back = |map: &render::HitMap| map.targets.iter().find_map(|(r, target)| {
+            matches!(target, render::HitTarget::Back).then_some((r.x, r.w))
+        });
+        assert_eq!(back(&hits).is_some(), state.can_step_back());
+        state.insert_text("x");
+        assert_eq!(icon, state.mode_icon());
+        let typed = compute_layout(&state, 1280, 800);
+        let (_, after) = renderer.render_sheet(&state, &typed, 1.);
+        assert_eq!(back(&hits), back(&after));
     }
 
     // Exercise the same contextual commands as keyboard and pointer activation.
@@ -549,12 +595,70 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.start("");
     assert_eq!(state.items[0].key, rate_id);
     state.prefs = Default::default();
-    for (query, key) in [("wifi", "cmd:Wi-Fi"), ("bluetooth", "cmd:Bluetooth"), ("audio", "cmd:Audio")] {
+    // A live network name can also match the detail of Copy IP address.
+    let label = std::mem::replace(&mut state.sys.wifi.label, "nowifi".into());
+    for (query, section) in [("wifi", "wifi"), ("Wi-Fi", "wifi"), ("bluetooth", "bluetooth"),
+                            ("audio", "audio"), ("display", "display"), ("themes", "theme")] {
         state.start(query);
-        assert!(state.items.iter().any(|item| item.key == key));
+        let mut related = state.items.iter().filter(|row| row.connector() == Some(section));
+        assert!(matches!(related.next().map(|row| &row.action), Some(ItemAction::EnterPrefix(_))));
+        assert!(related.next().is_none(), "duplicate result for {query}");
+        state.toggle_actions();
+        assert_eq!(state.items[0].connector(), Some(section), "Tab: {query}");
+        assert_eq!(state.items.iter().filter(|r| r.connector() == Some(section)).count(), 1);
     }
-    state.start("refresh rate");
-    assert!(state.items.iter().any(|item| item.key == rate_id));
+    state.sys.wifi.label = label;
+    // Child terms find a destination, never a device operation or destructive command.
+    for (query, key) in [("copy ip", "cmd:Wi-Fi"), ("wifi off", "cmd:Wi-Fi"),
+                         ("airpods", "cmd:Bluetooth"), ("restart", "cmd:Power & display"),
+                         ("refresh rate", "mode:@display"), ("mute microphone", "cmd:Audio")] {
+        state.start(query);
+        for _ in 0..2 {
+            assert_eq!(state.items.iter().filter(|r| r.key == key).count(), 1, "{query}");
+            assert!(!state.items.iter().any(|r| r.confirm ||
+                (r.connector().is_some() && r.destination().is_none())), "{query}");
+            state.toggle_actions();
+        }
+    }
+    state.start("@copy");
+    assert!(state.completion().is_empty());
+    state.start("disconnect");
+    for key in ["cmd:Wi-Fi", "cmd:Bluetooth"] {
+        assert_eq!(state.items.iter().filter(|r| r.key == key).count(), 1);
+    }
+    state.start("copy ip");
+    state.cursor = 2;
+    let idx = state.items.iter().position(|row| row.key == "cmd:Wi-Fi").unwrap();
+    state.activate(idx, false);
+    assert_eq!(state.locked_section, "wifi");
+    assert!(state.items.iter().any(|row| row.key == "cmd:wifi.copyIp"));
+    state.step_back();
+    assert_eq!((state.input.as_str(), state.cursor), ("copy ip", 2));
+    assert_eq!(state.items[state.selected].key, "cmd:Wi-Fi");
+    state.prefs = Default::default();
+    // Tab and Search learn the same stable IDs. Promotions are capped and never
+    // duplicated as favorites, learned while sharing, or shown in privacy mode.
+    for key in ["cmd:Audio", "cmd:Bluetooth", "mode:@display", "cmd:Wi-Fi", "cmd:Wi-Fi"] {
+        state.start("@");
+        let idx = state.items.iter().position(|row| row.key == key).unwrap();
+        state.activate(idx, false);
+    }
+    state.start("");
+    assert_eq!(state.items[0].key, "cmd:Wi-Fi");
+    assert_eq!(state.items.iter().filter(|row| row.destination().is_some()).count(), 3);
+    state.prefs.favorites.push("cmd:Wi-Fi".into());
+    state.rebuild_items();
+    assert_eq!(state.items.iter().filter(|row| row.key == "cmd:Wi-Fi").count(), 1);
+    state.qs.privacy = true;
+    state.rebuild_items();
+    assert_eq!(state.items.iter().filter(|row| row.destination().is_some()).count(), 1);
+    assert!(state.items[0].detail.is_empty());
+    state.qs.privacy = false;
+    state.prefs = Default::default();
+    state.prefs.managed.insert("myip".into(), "cmd:wifi.copyIp".into());
+    state.start("myip");
+    assert_eq!(state.items[0].key, "cmd:wifi.copyIp");
+    state.prefs = Default::default();
     state.start("@d ");
     assert!(state.items.iter().all(|item| item.connector() == Some("display")));
     assert!(state.items.iter().any(|item| item.key == "cmd:display.brightness"));
@@ -570,7 +674,14 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.start("bri 40");
     assert_eq!(state.items[0].name, "Set brightness to 40%");
     assert!(state.items[0].key.is_empty());
+    state.start("@a mute");
+    assert!(state.items.iter().any(|row| row.key == "cmd:audio.toggleMute"));
+    state.levels.volume_available = false;
     state.start("@a ");
+    assert!(state.items.iter().any(|row| row.key == "cmd:audio.toggleMute"));
+    state.levels.volume_available = true;
+    state.start("@a ");
+    assert!(!state.items.iter().any(|row| row.key == "cmd:audio.toggleMute"));
     assert_eq!(state.items[0].name, "Use Built-in Speakers");
     assert!(state.items[0].key.is_empty());
     assert!(state.items.iter().any(|item| item.key == "cmd:audio.volume"));
@@ -600,27 +711,47 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.start("blue");
     assert_eq!(state.items[0].key, "mode:~");
     state.prefs = Default::default();
-    state.start("headphones");
-    assert!(state.items.iter().any(|item| item.name.contains("AirPods Pro · 82%") && item.key.is_empty()));
+    state.start("airpods");
+    assert!(state.items.iter().any(|item| item.key == "cmd:Bluetooth"));
     state.qs.privacy = true;
     state.rebuild_items();
-    assert!(!state.items.iter().any(|item| item.name.contains("AirPods")));
+    assert!(!state.items.iter().any(|item| item.key == "cmd:Bluetooth" || item.detail.contains("AirPods")));
     state.qs.privacy = false;
 
-    // Check layout stability and interrupted transitions with a deterministic clock.
+    // Changing the result count must not resize the sheet or move the footer.
     state.preview_override = None;
     state.show_help = false;
     state.start("");
     let home = compute_layout(&state, 1280, 800);
     let mut motion = motion::Motion::default();
     let now = Instant::now();
+    let still = motion::Motion::default().frame(now, &state, 0., true);
+    assert!(!still.moving && !still.pulse && still.opacity == 1.);
     motion.frame(now, &state, 0., false);
     state.insert_text("no-such-result-493821");
     assert!(!state.show_help);
     let empty = compute_layout(&state, 1280, 800);
-    assert_eq!(home.sheet_h, empty.sheet_h);
-    assert_eq!(home.footer_y, empty.footer_y);
+    assert_eq!(home.sheet_w, empty.sheet_w);
+    assert!(empty.entries.is_empty());
+    assert_eq!(empty.sheet_h, home.sheet_h);
+    assert_eq!(empty.footer_y, home.footer_y);
     assert_eq!(motion.frame(now + Duration::from_millis(150), &state, 0., false).offset, 0.);
+    state.start("=2+2");
+    for width in [320, 1280] {
+        let single = compute_layout(&state, width, 800);
+        assert_eq!(single.preview_w, 0);
+        assert!(matches!(single.entries.as_slice(), [render::DisplayEntry::Row(0)]));
+        let y = single.row_y(0, state.active_row_height() as f32).unwrap();
+        assert_eq!(single.sheet_h, home.sheet_h);
+        assert_eq!(single.footer_y, home.footer_y);
+        let (_, hits) = renderer.render_sheet(&state, &single, 1.);
+        assert!(matches!(hits.hit(100., y + 10.), Some(render::HitTarget::Row(0))));
+        assert!(hits.targets.iter().any(|(_, target)| matches!(target, render::HitTarget::ActivateSelected)));
+        assert_eq!(hits.targets.iter().any(|(_, target)| matches!(target, render::HitTarget::TogglePreview)), width == 1280);
+    }
+    state.toggle_panel();
+    assert_eq!(compute_layout(&state, 1280, 800).sheet_h, home.sheet_h);
+    state.panel_back();
     state.start("@");
     let frame = motion.frame(now + Duration::from_millis(165), &state, 0., false);
     assert_eq!(frame.offset, 6.);
@@ -636,6 +767,56 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         }
     }
 
+    // Tab, @ and the legacy actions binding share one list, not nested modes.
+    let keys = |s: &LauncherState| s.items.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+    let combined = keys(&state);
+    assert!(combined.iter().any(|key| key == "mode:@theme"));
+    assert!(combined.iter().any(|key| key == "mode:~"));
+    assert!(!combined.iter().any(|key| key == "mode:@"));
+    state.toggle_actions();
+    assert_eq!(state.mode(), crate::state::Mode::Search);
+    state.insert_text("files");
+    state.cursor = 2;
+    state.toggle_actions();
+    assert!(state.controls_root());
+    assert!(state.items.iter().any(|row| row.key == "mode:~"));
+    state.toggle_actions();
+    assert_eq!(state.mode(), crate::state::Mode::Search);
+    assert_eq!((state.input.as_str(), state.cursor), ("files", 2));
+    state.clear_input();
+    state.toggle_actions();
+    assert_eq!(keys(&state), combined);
+    state.start("actions");
+    assert_eq!(keys(&state), combined);
+
+    // Browsing hides nested commands, but direct searches retain the same safeguards.
+    for key in ["cmd:Wi-Fi", "cmd:Bluetooth", "mode:@display", "cmd:Audio", "cmd:Power & display", "mode:@theme",
+                "cmd:notifications.toggleFocus", "cmd:notifications.toggleDnd"] {
+        assert_eq!(combined.iter().filter(|k| k.as_str() == key).count(), 1, "{key}");
+    }
+    assert!(!state.items.iter().any(|row| matches!(row.connector(),
+        Some("wifi" | "bluetooth" | "display" | "audio" | "theme" | "power"))
+        && !matches!(row.action, ItemAction::EnterPrefix(_))));
+    assert!(!combined.iter().any(|key| key == "cmd:Restart machine"));
+    for (query, key) in [("@restart", "cmd:Power & display"), ("@power ", "restart"),
+                         ("@120hz", rate_id), ("@ip address", "cmd:Wi-Fi")] {
+        state.start(query);
+        assert!(state.items.iter().any(|row| row.key == key), "{query}");
+    }
+    for (query, wifi) in [("@wifi off", true), ("@bluetooth disconnect ", false)] {
+        state.start(query);
+        let idx = state.items.iter().position(|row| match &row.action {
+            ItemAction::System { action: SystemAction::WifiToggle, .. } => wifi,
+            ItemAction::System { action: SystemAction::BtDisconnect { .. }, .. } => !wifi,
+            _ => false,
+        }).unwrap_or_else(|| panic!("missing action for {query}"));
+        assert!(state.items[idx].confirm, "{query}");
+        let pending = state.pending_requests.len();
+        state.activate(idx, false);
+        assert!(!state.armed.is_empty());
+        assert_eq!(state.pending_requests.len(), pending);
+    }
+    state.start("@");
     let controls = compute_layout(&state, 1280, 800);
     let groups: Vec<_> = controls.entries.iter().filter_map(|entry| match entry {
         render::DisplayEntry::Header { title, .. } => Some(title.as_str()),
@@ -645,11 +826,11 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(controls.visible_rows, 9);
     for (alias, key) in [("d", "display"), ("a", "audio"), ("t", "theme"), ("p", "power"), ("bt", "bluetooth"), ("n", "notifications")] {
         state.start(&format!("@{alias}"));
-        assert_eq!(state.items[0].key, key);
+        assert_eq!(state.items[0].connector(), Some(key));
         state.activate(0, false);
         assert_eq!(state.locked_section, key);
         state.step_back();
-        assert_eq!(state.items[state.selected].key, key);
+        assert_eq!(state.items[state.selected].connector(), Some(key));
     }
     state.start("@power profile ");
     state.backspace();
@@ -664,8 +845,19 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.pending_requests.clear();
     state.start("@");
     assert!(state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::ReadNotices(ids) if !ids.is_empty())));
-    state.qs.privacy = true;
     state.start("@notifications ");
+    state.open_notice_actions();
+    assert!(state.action_notice.is_some());
+    state.qs.notifications.items.swap(0, 1);
+    state.rebuild_items();
+    state.step_back();
+    assert_eq!(state.selected, 1, "Back should follow the notification, not its index");
+    state.qs.notifications.items.swap(0, 1);
+    state.rebuild_items();
+    state.open_notice_actions();
+    state.qs.privacy = true;
+    state.rebuild_items();
+    assert!(state.action_notice.is_none() && state.items.is_empty());
     state.pending_requests.clear();
     state.start("@");
     assert!(!state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::ReadNotices(_))));
@@ -691,12 +883,41 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(!state.preview_visible());
     state.preview_override = None;
     state.start("");
+    state.pending_requests.clear();
+    state.file_preview_requested.clear();
     state.insert_text("?");
     state.insert_text("flake");
     assert_eq!(state.mode(), crate::state::Mode::Files);
     assert_eq!(state.context_path(), vec!["?"]);
     assert!(state.preview_visible());
     assert_eq!(state.items[0].name, "flake.nix");
+    let files = compute_layout(&state, 1280, 800);
+    assert!(files.preview_w > 0);
+    assert_eq!(files.sheet_w, home.sheet_w);
+    assert_eq!(files.surface_w, home.surface_w);
+    state.start("?render.rs");
+    assert!(state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::FilePreview { path } if path.ends_with("/render.rs"))));
+    state.toggle_preview();
+    let list_only = compute_layout(&state, 1280, 800);
+    assert_eq!(list_only.preview_w, 0);
+    assert_eq!(list_only.sheet_w, files.sheet_w);
+    state.pending_requests.clear();
+    state.file_preview_requested.clear();
+    state.start("?state.rs");
+    assert!(!state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::FilePreview { .. })));
+    state.toggle_preview();
+    assert!(state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::FilePreview { path } if path.ends_with("/state.rs"))));
+    let Some(ItemAction::OpenFile { path, .. }) = state.items.first().map(|row| &row.action) else {
+        panic!("expected a file result");
+    };
+    let path = path.clone();
+    state.file_preview_requested.remove(&path);
+    state.file_previews.insert(path.clone(), sources::FilePreviewContent::Unavailable);
+    state.pending_requests.clear();
+    state.toggle_preview();
+    state.toggle_preview();
+    assert!(state.file_preview_requested.contains(&path));
+    state.preview_override = None;
 
     // Panel input is independent. A refresh must track the original target.
     state.start("@");
@@ -714,11 +935,25 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(state.panel.as_ref().unwrap().len(), 0);
     state.panel_back();
     assert_eq!(state.input, "t");
-    assert_eq!(state.items[state.selected].key, "theme");
+    assert_eq!(state.items[state.selected].key, "mode:@theme");
 
     state.start(";");
     state.clip_entries = vec!["1\tFirst".into(), "2\tSecond".into()];
     state.rebuild_items();
+    // Shift-clicking a different row must start a fresh confirmation.
+    // Never invoke the user's cliphist if this regression returns.
+    let cliphist = std::mem::take(&mut state.cfg.cliphist_bin);
+    state.activate(1, true);
+    state.activate(0, true);
+    state.cfg.cliphist_bin = cliphist;
+    assert_eq!(state.armed, "Delete");
+    let compact = compute_layout(&state, 320, 340);
+    let (_, hits) = renderer.render_sheet(&state, &compact, 1.);
+    for target in [render::HitTarget::ConfirmDelete, render::HitTarget::Back] {
+        assert!(hits.targets.iter().any(|(rect, t)| *t == target && rect.w >= 44.));
+    }
+    assert_eq!(state.clip_entries.len(), 2);
+    state.step_back();
     state.toggle_panel();
     state.clip_entries.reverse();
     state.rebuild_items();
@@ -756,6 +991,21 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(state.password_cursor, 0);
     assert!(!state.items.is_empty());
     state.start("=12+3");
+    let narrow = compute_layout(&state, 320, 340);
+    let (_, hits) = renderer.render_sheet(&state, &narrow, 1.);
+    for target in [render::HitTarget::ActivateSelected, render::HitTarget::TogglePanel] {
+        assert!(hits.targets.iter().any(|(_, t)| *t == target));
+    }
+    state.toggle_panel();
+    let (_, hits) = renderer.render_sheet(&state, &narrow, 1.);
+    assert!(!hits.targets.iter().any(|(_, t)| *t == render::HitTarget::PanelBack));
+    state.toggle_panel();
+    let text = |n| sources::FilePreviewContent::Text {
+        lines: vec![String::new(); n], total_bytes: 0, truncated: false,
+    };
+    assert_eq!(narrow.file_scroll_limit(&text(1)), 0);
+    assert!(narrow.file_scroll_limit(&text(40)) < 39);
+    assert!(narrow.file_scroll_limit(&text(40)) > compute_layout(&state, 840, 900).file_scroll_limit(&text(40)));
     state.cursor = 1;
     state.delete_text(false);
     assert_eq!(state.calc_result, "4");
@@ -778,15 +1028,20 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         if args[1] == "https://example.org/?q=Rust%20%26%20Nix"));
     state.prefs.web_searches.clear();
 
-    // 3. Benchmark warm render_sheet (what actually runs on every hotkey open / keystroke).
+    // 3. Benchmarks for hot paths (all targeting sub-20ms, ideally <5ms).
+    let stats = |mut s: Vec<f64>| -> (f64, f64, f64, f64) {
+        s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let avg = s.iter().sum::<f64>() / s.len() as f64;
+        (s[0], s[s.len() / 2], avg, s[s.len() - 1])
+    };
+
+    // 3a. Warm render_sheet (home) @2x
     state.theme = Theme::preset("iris");
     state.open = true;
     state.start("");
     let layout = compute_layout(&state, 1280, 800);
-    // Warm up 2 frames
     let _ = renderer.render_sheet(&state, &layout, 2.0);
     let _ = renderer.render_sheet(&state, &layout, 2.0);
-
     let mut samples = Vec::with_capacity(20);
     for _ in 0..20 {
         let t = Instant::now();
@@ -794,22 +1049,110 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         std::hint::black_box(&pm);
         samples.push(t.elapsed().as_secs_f64() * 1000.0);
     }
-    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let avg: f64 = samples.iter().sum::<f64>() / samples.len() as f64;
-    let min = samples[0];
-    let p50 = samples[samples.len() / 2];
-    let max = samples[samples.len() - 1];
+    let (min, p50, avg, max) = stats(samples);
     println!(
-        "Benchmark render_sheet ({}x{} @2x = {}x{}px, {} rows): min={:.2}ms p50={:.2}ms avg={:.2}ms max={:.2}ms",
+        "Benchmark render_sheet home ({}x{} @2x = {}x{}px, {} rows): min={:.2}ms p50={:.2}ms avg={:.2}ms max={:.2}ms",
+        layout.surface_w, layout.surface_h, layout.surface_w * 2, layout.surface_h * 2, layout.visible_rows,
+        min, p50, avg, max
+    );
+
+    // 3b. Caret in-place repaint + SHM blits @2x
+    let pm = renderer.last_frame().unwrap();
+    let mut shm_buf = vec![0u8; pm.data().len()];
+    let mut abgr_s = Vec::with_capacity(20);
+    let mut argb_s = Vec::with_capacity(20);
+    for _ in 0..20 {
+        let pm = renderer.last_frame().unwrap();
+        let t = Instant::now();
+        render::copy_pixmap_to_wl_abgr8888(pm, &mut shm_buf, 1.0);
+        std::hint::black_box(&shm_buf);
+        abgr_s.push(t.elapsed().as_secs_f64() * 1000.0);
+        let t = Instant::now();
+        render::copy_pixmap_to_wl_argb8888(pm, &mut shm_buf, 1.0);
+        std::hint::black_box(&shm_buf);
+        argb_s.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let (_, abgr_p50, _, _) = stats(abgr_s);
+    let (_, argb_p50, _, _) = stats(argb_s);
+    let mut caret_s = Vec::with_capacity(20);
+    for i in 0..20 {
+        let a = if i % 2 == 0 { 0.4 } else { 0.9 };
+        let t = Instant::now();
+        let dmg = renderer.repaint_caret_in_place(state.theme.text_strong.alpha(a));
+        std::hint::black_box(&dmg);
+        caret_s.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let (_, caret_p50, _, _) = stats(caret_s);
+    println!(
+        "Benchmark blit/caret @2x: caret_in_place p50={:.3}ms  abgr8888_blit p50={:.2}ms  argb8888_blit p50={:.2}ms",
+        caret_p50, abgr_p50, argb_p50
+    );
+
+    // 3c. Cold chrome generation @2x (different theme preset)
+    state.theme = Theme::preset("ember");
+    let t_chrome = Instant::now();
+    renderer.prewarm_chrome(&state, &layout, 2.0);
+    println!(
+        "Benchmark cold chrome ({}x{} @2x): {:.2}ms",
         layout.surface_w,
         layout.surface_h,
-        layout.surface_w * 2,
-        layout.surface_h * 2,
-        layout.visible_rows,
-        min,
-        p50,
-        avg,
-        max
+        t_chrome.elapsed().as_secs_f64() * 1000.0
+    );
+
+    // 3d. Warm render_sheet Mode::Files with code preview @2x
+    state.theme = Theme::preset("iris");
+    state.start("?flake");
+    let file_layout = compute_layout(&state, 1280, 800);
+    let _ = renderer.render_sheet(&state, &file_layout, 2.0);
+    let mut file_r_s = Vec::with_capacity(20);
+    for _ in 0..20 {
+        let t = Instant::now();
+        let (pm, _) = renderer.render_sheet(&state, &file_layout, 2.0);
+        std::hint::black_box(&pm);
+        file_r_s.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    let (min, p50, avg, max) = stats(file_r_s);
+    println!(
+        "Benchmark render_sheet files+preview ({}x{} @2x, preview_w={}): min={:.2}ms p50={:.2}ms avg={:.2}ms max={:.2}ms",
+        file_layout.surface_w, file_layout.surface_h, file_layout.preview_w, min, p50, avg, max
+    );
+
+    // 3e. Search benchmark (global search + 4000-file search)
+    let mut search_s = Vec::with_capacity(40);
+    for q in ["fir", "term", "vol", "wifi", "disp", "blu", "set", "code"] {
+        for _ in 0..5 {
+            let t = Instant::now();
+            state.start(q);
+            std::hint::black_box(&state.items);
+            search_s.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    let (_, search_p50, _, search_max) = stats(search_s);
+    let mut big_files = Vec::with_capacity(4000);
+    for i in 0..4000usize {
+        let dir = format!("~/.dotfiles/home/desktop/pkg_{}/src", i % 64);
+        let name = format!("module_{i:04}_handler.rs");
+        let rel = format!("{dir}/{name}");
+        let abs = format!("/home/demo/.dotfiles/home/desktop/pkg_{}/src/{name}", i % 64);
+        big_files.push(crate::sources::FileEntry::new(
+            name, rel, dir, abs, false, true, "rs".into(),
+        ));
+    }
+    state.file_entries = big_files;
+    state.loading_files = false;
+    let mut fsearch_s = Vec::with_capacity(20);
+    for q in ["?handler", "?mod042", "?pkg_12/src", "?0399", "?"] {
+        for _ in 0..4 {
+            let t = Instant::now();
+            state.start(q);
+            std::hint::black_box(&state.items);
+            fsearch_s.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    let (_, fsearch_p50, _, fsearch_max) = stats(fsearch_s);
+    println!(
+        "Benchmark search: global p50={:.2}ms max={:.2}ms | files(4000) p50={:.2}ms max={:.2}ms",
+        search_p50, search_max, fsearch_p50, fsearch_max
     );
 
     Ok(())

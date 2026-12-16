@@ -15,7 +15,7 @@ struct QsRequest<'a> {
 /// Shell-owned state fetched from Quickshell (bar, notifications, privacy, shell toggles).
 /// Hardware/system state (Wi-Fi, Bluetooth, Power, Battery, Media, Display, Audio, Backlight)
 /// is probed natively in `system.rs`, `levels.rs`, and `niri.rs`.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(PartialEq, Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QsState {
     #[serde(default)]
@@ -30,7 +30,7 @@ pub struct QsState {
     pub notifications: QsNotifications,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(PartialEq, Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QsToggles {
     #[serde(default)]
@@ -43,7 +43,7 @@ pub struct QsToggles {
     pub focus_seconds: i32,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(PartialEq, Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QsNotifications {
     #[serde(default)]

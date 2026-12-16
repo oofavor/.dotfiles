@@ -3,7 +3,7 @@ use crate::motion::Motion;
 use crate::qs_ipc;
 use crate::render::{
     CORNER_RADIUS, HitMap, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout, compute_layout,
-    copy_pixmap_to_wl_argb8888, max_rows, sheet_top,
+    copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888, max_rows, sheet_top,
 };
 use smithay_client_toolkit::compositor::Region;
 use smithay_client_toolkit::shell::WaylandSurface;
@@ -18,8 +18,21 @@ use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VisualMotionKey {
+    selection_100: i32,
+    hover_100: i32,
+    clear_100: i32,
+    offset_100: i32,
+    panel_offset_100: i32,
+    surface_w: i32,
+    surface_h: i32,
+    preview_w: i32,
+    footer_y: i32,
+    scale: i32,
+}
+
 pub(super) struct ActiveWindow {
-    pub(super) access: super::accessibility::Surface,
     pub(super) layer: LayerSurface,
     pub(super) viewport: Option<WpViewport>,
     pub(super) sheet_surface: Option<WlSurface>,
@@ -37,6 +50,10 @@ pub(super) struct ActiveWindow {
     pub(super) wake: Option<Instant>,
     pub(super) lift: i32,
     pub(super) opacity: f32,
+    pub(super) content_dirty: bool,
+    last_visual: Option<VisualMotionKey>,
+    pub(super) last_blitted_opacity: Option<f32>,
+    pub(super) last_sub_pos: Option<(i32, i32)>,
     pub(super) hit_map: HitMap,
     pub(super) last_layout: Option<SheetLayout>,
     pub(super) opened_at: Option<Instant>,
@@ -61,6 +78,13 @@ impl ActiveWindow {
 }
 
 impl DaemonApp {
+    pub(super) fn mark_content_dirty(&mut self) {
+        self.dirty = true;
+        if let Some(ref mut win) = self.window {
+            win.content_dirty = true;
+        }
+    }
+
     pub(super) fn open_or_toggle(&mut self, cmd: &str, prefix: &str, received_at: Instant) {
         match cmd {
             "close" => {
@@ -69,6 +93,8 @@ impl DaemonApp {
             "open" => {
                 self.state.open_with(prefix);
                 if self.state.open {
+                    self.last_theme_check = Instant::now();
+                    self.state.theme.reload_if_changed(&self.state.cfg.theme_file);
                     self.ensure_window(received_at);
                 } else {
                     self.close_window();
@@ -77,6 +103,8 @@ impl DaemonApp {
             "toggle" => {
                 self.state.toggle(prefix);
                 if self.state.open {
+                    self.last_theme_check = Instant::now();
+                    self.state.theme.reload_if_changed(&self.state.cfg.theme_file);
                     self.ensure_window(received_at);
                 } else {
                     self.close_window();
@@ -103,6 +131,7 @@ impl DaemonApp {
         }
         if let Some(ref mut win) = self.window {
             win.opened_at = Some(opened_at);
+            win.content_dirty = true;
             self.dirty = true;
             if win.configured {
                 self.redraw();
@@ -145,7 +174,6 @@ impl DaemonApp {
         layer.commit();
 
         self.window = Some(ActiveWindow {
-            access: super::accessibility::Surface::new(self.access_tx.clone()),
             layer,
             viewport,
             sheet_surface,
@@ -163,6 +191,10 @@ impl DaemonApp {
             wake: None,
             lift: 0,
             opacity: 1.,
+            content_dirty: true,
+            last_visual: None,
+            last_blitted_opacity: None,
+            last_sub_pos: None,
             hit_map: HitMap::default(),
             last_layout: None,
             opened_at: Some(opened_at),
@@ -174,6 +206,10 @@ impl DaemonApp {
         self.cancel_repeat();
         self.state.close();
         self.flush_async_requests();
+        if self.reduced {
+            self.destroy_window();
+            return;
+        }
         if let Some(win) = &mut self.window
             && win.last_layout.is_some()
             && win.sheet_surface.is_some()
@@ -201,6 +237,7 @@ impl DaemonApp {
         if let Some(win) = self.window.take() {
             win.destroy();
         }
+        self.access.adapter.update_window_focus_state(false);
         self.pointer_on_sheet = false;
         self.scroll_accum = 0.0;
         self.dragging_level = None;
@@ -215,6 +252,21 @@ impl DaemonApp {
             }
         }
         self.scale = best.max(1);
+    }
+
+    pub(super) fn scroll_preview(&mut self, step: isize) {
+        let Some(layout) = self.window.as_ref().and_then(|w| w.last_layout.as_ref()) else { return };
+        if layout.preview_w == 0 { return; }
+        let state = &mut self.state;
+        let Some(crate::state::ItemAction::OpenFile { path, .. }) =
+            state.items.get(state.selected).map(|row| &row.action) else { return };
+        let Some(content) = state.file_previews.get(path) else { return };
+        if state.preview_path != *path {
+            state.preview_line = 0;
+            state.preview_path.clone_from(path);
+        }
+        let limit = layout.file_scroll_limit(content);
+        state.preview_line = state.preview_line.min(limit).saturating_add_signed(step).min(limit);
     }
 
     pub(super) fn max_visible_rows(&self) -> usize {
@@ -246,53 +298,100 @@ impl DaemonApp {
         let t_start = Instant::now();
         let full_h = win.height + win.bar_offset;
         let scale = self.scale.max(1);
-        let (sheet_pm, hit_map, layout, moving, pulse, opacity, lift) = if let Some(at) = closing {
-            let progress = (at.elapsed().as_secs_f32() / 0.070).min(1.);
-            let opacity = win.opacity * (1. - progress * progress);
-            (
-                self.renderer.last_frame().unwrap(),
-                HitMap::default(),
-                win.last_layout.take().unwrap(),
-                true,
-                false,
-                opacity,
-                win.lift,
-            )
-        } else {
-            self.state
-                .ensure_selected_visible(max_rows(&self.state, full_h));
-            let layout = compute_layout(&self.state, win.width, full_h);
-            if self.state.show_help {
-                let (rows, columns) = layout.help_grid();
-                self.state.help_offset = self.state.help_offset.min(self.state.help_bindings().len().saturating_sub(rows * columns));
-            }
-            let position = layout
-                .row_y(self.state.selected, self.state.active_row_height() as f32)
-                .unwrap_or_default();
-            let frame = win
-                .motion
-                .frame(t_start, &self.state, position, self.reduced);
-            win.lift = frame.lift;
-            win.opacity = frame.opacity;
-            let (pm, hits) = self
-                .renderer
-                .render_frame(&self.state, &layout, scale as f32, &frame);
-            win.access.update(&self.state, &hits);
-            (
-                pm,
-                hits,
-                layout,
-                frame.moving,
-                frame.pulse,
-                frame.opacity,
-                frame.lift,
-            )
-        };
+        let (layout, moving, pulse, opacity, lift, need_blit, damage_rect) =
+            if let Some(at) = closing {
+                let progress = (at.elapsed().as_secs_f32() / 0.070).min(1.);
+                let opacity = win.opacity * (1. - progress * progress);
+                (
+                    win.last_layout.take().unwrap(),
+                    true,
+                    false,
+                    opacity,
+                    win.lift,
+                    true,
+                    None,
+                )
+            } else {
+                self.state
+                    .ensure_selected_visible(max_rows(&self.state, full_h));
+                let layout = compute_layout(&self.state, win.width, full_h);
+                if let Some(panel) = &mut self.state.panel {
+                    panel.first_visible = panel.viewport_start(layout.panel_capacity());
+                }
+                if self.state.show_help {
+                    let (rows, columns) = layout.help_grid();
+                    self.state.help_offset = self.state.help_offset.min(
+                        self.state
+                            .help_bindings()
+                            .len()
+                            .saturating_sub(rows * columns),
+                    );
+                }
+                let position = layout
+                    .row_y(self.state.selected, self.state.active_row_height() as f32)
+                    .unwrap_or_default();
+                let frame = win
+                    .motion
+                    .frame(t_start, &self.state, position, self.reduced);
+                win.lift = frame.lift;
+                win.opacity = frame.opacity;
+
+                let cur_visual = VisualMotionKey {
+                    selection_100: (frame.selection * 100.0).round() as i32,
+                    hover_100: (frame.hover * 100.0).round() as i32,
+                    clear_100: (frame.clear * 100.0).round() as i32,
+                    offset_100: (frame.offset * 100.0).round() as i32,
+                    panel_offset_100: (frame.panel_offset * 100.0).round() as i32,
+                    surface_w: layout.surface_w,
+                    surface_h: layout.surface_h,
+                    preview_w: layout.preview_w,
+                    footer_y: layout.footer_y,
+                    scale,
+                };
+                let can_reuse = !win.content_dirty
+                    && win.last_visual == Some(cur_visual)
+                    && self.renderer.has_scratch_matching(&layout, scale as f32);
+
+                let (need_blit, damage_rect) = if can_reuse {
+                    let caret_dmg = self
+                        .renderer
+                        .repaint_caret_in_place(self.state.theme.text_strong.alpha(frame.caret));
+                    let same_opacity = win.last_blitted_opacity == Some(frame.opacity);
+                    let need_blit = caret_dmg.is_some() || !same_opacity;
+                    let dmg = if same_opacity { caret_dmg } else { None };
+                    (need_blit, dmg)
+                } else {
+                    let was_content_dirty = win.content_dirty;
+                    let (_pm, hits) = self
+                        .renderer
+                        .render_frame(&self.state, &layout, scale as f32, &frame);
+                    if was_content_dirty {
+                        self.access.update(&self.state, &hits);
+                    }
+                    win.hit_map = hits;
+                    win.content_dirty = false;
+                    win.last_visual = Some(cur_visual);
+                    (true, None)
+                };
+
+                (
+                    layout,
+                    frame.moving,
+                    frame.pulse,
+                    frame.opacity,
+                    frame.lift,
+                    need_blit,
+                    damage_rect,
+                )
+            };
+
         // One callback at a time, even when several key presses arrive in one refresh.
         let parent = win.layer.wl_surface();
+        let mut parent_dirty = false;
         if moving && !win.pending_frame {
             parent.frame(&self.qh, parent.clone());
             win.pending_frame = true;
+            parent_dirty = true;
         }
         self.dirty = moving;
         win.wake = if let Some(at) = closing {
@@ -309,7 +408,7 @@ impl DaemonApp {
         if let (Some(vp), Some(sheet_surf), Some(sub)) =
             (&win.viewport, &win.sheet_surface, &win.subsurface)
         {
-            // 1. Paint 1x1 scrim buffer (4 bytes!) once per open or theme change.
+            // 1. Paint 1x1 scrim buffer (4 bytes!) once per open or theme/opacity change.
             let px = self
                 .state
                 .theme
@@ -327,52 +426,77 @@ impl DaemonApp {
                     vp.set_destination(win.width, win.height);
                     parent_surf.damage_buffer(0, 0, 1, 1);
                     win.scrim = Some(px);
+                    parent_dirty = true;
                 }
             }
 
-            // 2. Blit sheet onto subsurface buffer @ output scale.
-            let px_w = sheet_pm.width() as i32;
-            let px_h = sheet_pm.height() as i32;
-            let stride = px_w * 4;
-            if let Ok((sheet_buf, canvas)) =
-                self.pool
-                    .create_buffer(px_w, px_h, stride, wl_shm::Format::Argb8888)
+            let top_y = sheet_top(&self.state, full_h);
+            let sub_x = (win.width - layout.surface_w) / 2;
+            let sub_y = (top_y - win.bar_offset - SHADOW_PAD_TOP + lift).max(0);
+            let bounds = (
+                sub_x + SHADOW_PAD_X + 1,
+                sub_y + SHADOW_PAD_TOP + 1,
+                layout.sheet_w - 2,
+                layout.sheet_h - 2,
+            );
+            if let Some(effect) = &win.effect
+                && win.blur_bounds != Some(bounds)
+                && let Ok(region) = Region::new(&self.compositor_state)
             {
-                copy_pixmap_to_wl_argb8888(sheet_pm, canvas, opacity);
-                sheet_surf.set_buffer_scale(scale);
-                sheet_buf.attach_to(sheet_surf).ok();
-                sheet_surf.damage_buffer(0, 0, px_w, px_h);
-
-                let top_y = sheet_top(&self.state, full_h);
-                let sub_x = (win.width - layout.surface_w) / 2;
-                let sub_y = (top_y - win.bar_offset - SHADOW_PAD_TOP + lift).max(0);
-                let bounds = (
-                    sub_x + SHADOW_PAD_X + 1,
-                    sub_y + SHADOW_PAD_TOP + 1,
-                    layout.sheet_w - 2,
-                    layout.sheet_h - 2,
-                );
-                if let Some(effect) = &win.effect
-                    && win.blur_bounds != Some(bounds)
-                    && let Ok(region) = Region::new(&self.compositor_state)
-                {
-                    let (x, y, w, h) = bounds;
-                    let r = CORNER_RADIUS as i32 - 1;
-                    region.add(x, y + r, w, h - 2 * r);
-                    for i in 0..r {
-                        let dy = (r - i) as f32 - 0.5;
-                        let dx = r - ((r * r) as f32 - dy * dy).sqrt().round() as i32;
-                        region.add(x + dx, y + i, w - 2 * dx, 1);
-                        region.add(x + dx, y + h - i - 1, w - 2 * dx, 1);
-                    }
-                    effect.set_blur_region(Some(region.wl_region()));
-                    win.blur_bounds = Some(bounds);
+                let (x, y, w, h) = bounds;
+                let r = CORNER_RADIUS as i32 - 1;
+                region.add(x, y + r, w, h - 2 * r);
+                for i in 0..r {
+                    let dy = (r - i) as f32 - 0.5;
+                    let dx = r - ((r * r) as f32 - dy * dy).sqrt().round() as i32;
+                    region.add(x + dx, y + i, w - 2 * dx, 1);
+                    region.add(x + dx, y + h - i - 1, w - 2 * dx, 1);
                 }
+                effect.set_blur_region(Some(region.wl_region()));
+                win.blur_bounds = Some(bounds);
+                parent_dirty = true;
+            }
+            if win.last_sub_pos != Some((sub_x, sub_y)) {
                 sub.set_position(sub_x, sub_y);
-                sheet_surf.commit();
+                win.last_sub_pos = Some((sub_x, sub_y));
+                parent_dirty = true;
             }
 
-            win.layer.wl_surface().commit();
+            // 2. Blit sheet onto subsurface buffer @ output scale (Abgr8888 direct memcpy when supported).
+            if need_blit
+                && let Some(sheet_pm) = self.renderer.last_frame()
+            {
+                let px_w = sheet_pm.width() as i32;
+                let px_h = sheet_pm.height() as i32;
+                let stride = px_w * 4;
+                let use_abgr = self.shm.formats().contains(&wl_shm::Format::Abgr8888);
+                let fmt = if use_abgr {
+                    wl_shm::Format::Abgr8888
+                } else {
+                    wl_shm::Format::Argb8888
+                };
+                if let Ok((sheet_buf, canvas)) = self.pool.create_buffer(px_w, px_h, stride, fmt) {
+                    if use_abgr {
+                        copy_pixmap_to_wl_abgr8888(sheet_pm, canvas, opacity);
+                    } else {
+                        copy_pixmap_to_wl_argb8888(sheet_pm, canvas, opacity);
+                    }
+                    sheet_surf.set_buffer_scale(scale);
+                    sheet_buf.attach_to(sheet_surf).ok();
+                    if let Some((dx, dy, dw, dh)) = damage_rect {
+                        sheet_surf.damage_buffer(dx, dy, dw, dh);
+                    } else {
+                        sheet_surf.damage_buffer(0, 0, px_w, px_h);
+                    }
+                    sheet_surf.commit();
+                    win.last_blitted_opacity = Some(opacity);
+                    parent_dirty = true;
+                }
+            }
+
+            if parent_dirty {
+                win.layer.wl_surface().commit();
+            }
         } else {
             // Fallback path if wp_viewporter / wl_subcompositor is unavailable: single buffer.
             let px_w = win.width;
@@ -393,7 +517,6 @@ impl DaemonApp {
             }
         }
 
-        win.hit_map = hit_map;
         win.last_layout = Some(layout);
 
         if self.bench {

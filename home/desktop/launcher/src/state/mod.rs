@@ -51,6 +51,8 @@ pub enum AsyncRequest {
 pub struct NavEntry {
     pub prefix_sig: String,
     pub input: String,
+    pub cursor: usize,
+    pub destination: Option<&'static str>,
     pub selected: usize,
 }
 
@@ -122,17 +124,41 @@ pub struct LauncherState {
     pub pending_requests: Vec<AsyncRequest>,
 }
 
-const SECTIONS: &[(&str, &str, &str)] = &[
-    ("wifi", "w", "Wi-Fi"),
-    ("bluetooth", "bt", "Bluetooth"),
-    ("power", "p", "Power"),
-    ("display", "d", "Display"),
-    ("audio", "a", "Audio"),
-    ("theme", "t", "Themes"),
-    ("notifications", "n", "Notifications"),
-    ("tms", "tms", "Projects & tmux"),
-    ("ssh", "ssh", "SSH & Tailscale"),
+// Navigation keys and persisted result IDs are different namespaces. Keep the
+// historical IDs so pins, aliases and usage work across both entry points.
+pub(crate) struct Connector {
+    pub key: &'static str,
+    pub alias: &'static str,
+    pub title: &'static str,
+    pub id: &'static str,
+    pub group: &'static str,
+    pub keywords: &'static str,
+}
+
+const SECTIONS: &[Connector] = &[
+    Connector { key: "wifi", alias: "w", title: "Wi-Fi", id: "cmd:Wi-Fi", group: "Connectivity",
+        keywords: "wifi network internet wireless connect disconnect copy ip address" },
+    Connector { key: "bluetooth", alias: "bt", title: "Bluetooth", id: "cmd:Bluetooth", group: "Connectivity",
+        keywords: "bluetooth bt headphones devices pair connect disconnect" },
+    Connector { key: "power", alias: "p", title: "Power", id: "cmd:Power & display", group: "System",
+        keywords: "power battery profiles performance session" },
+    Connector { key: "display", alias: "d", title: "Display", id: "mode:@display", group: "System",
+        keywords: "display monitor screen brightness refresh rate night light" },
+    Connector { key: "audio", alias: "a", title: "Audio", id: "cmd:Audio", group: "System",
+        keywords: "audio sound output speakers headphones volume microphone mute" },
+    Connector { key: "theme", alias: "t", title: "Themes", id: "mode:@theme", group: "System",
+        keywords: "theme palette colors appearance" },
+    Connector { key: "notifications", alias: "n", title: "Notifications", id: "cmd:Notifications", group: "System",
+        keywords: "inbox notices notifications history" },
+    Connector { key: "tms", alias: "tms", title: "Projects & tmux", id: "mode:@tms", group: "Developer",
+        keywords: "tms tmux sessions projects" },
+    Connector { key: "ssh", alias: "ssh", title: "SSH & Tailscale", id: "mode:@ssh", group: "Developer",
+        keywords: "ssh tailscale hosts tailnet" },
 ];
+
+fn section(key: &str) -> Option<&'static Connector> {
+    SECTIONS.iter().find(|c| c.key == key)
+}
 
 impl LauncherState {
     pub fn new(
@@ -235,7 +261,7 @@ impl LauncherState {
     }
 
     pub fn auto_preview_mode(&self) -> bool {
-        matches!(self.mode(), Mode::Clip | Mode::Calc | Mode::Files)
+        matches!(self.mode(), Mode::Clip | Mode::Files)
             || (self.inbox() && self.action_notice.is_none())
             || (self.mode() == Mode::Controls && self.locked_section == "theme")
     }
@@ -254,9 +280,9 @@ impl LauncherState {
         if self.inbox() && self.action_notice.is_none() {
             50
         } else if self.controls_root() {
-            33
+            36
         } else {
-            34
+            40
         }
     }
 
@@ -320,19 +346,8 @@ impl LauncherState {
         }
     }
 
-    pub fn scroll_preview(&mut self, step: isize) {
-        let Some(ItemAction::OpenFile { path, .. }) = self.items.get(self.selected).map(|i| &i.action) else { return };
-        let count = match self.file_previews.get(path) {
-            Some(FilePreviewContent::Text { lines, .. }) => lines.len(),
-            Some(FilePreviewContent::Directory { entries, .. }) => entries.len(),
-            _ => return,
-        };
-        if self.preview_path != *path { self.preview_line = 0; self.preview_path.clone_from(path); }
-        self.preview_line = self.preview_line.saturating_add_signed(step).min(count.saturating_sub(1));
-    }
-
     pub fn queue_selected_file_preview(&mut self) {
-        if self.mode() != Mode::Files {
+        if self.mode() != Mode::Files || !self.preview_visible() {
             return;
         }
         let Some(item) = self.items.get(self.selected) else {
@@ -353,6 +368,14 @@ impl LauncherState {
             self.items.clear();
             self.selected = 0;
             return;
+        }
+        // A notification submenu owns a snapshot, including the sender in its
+        // breadcrumb. Drop it before building the privacy-mode surface.
+        if self.qs.privacy {
+            self.action_notice = None;
+            self.undo_hidden = None;
+            self.recent_dirs.clear();
+            self.marked_clips.clear();
         }
         let q = self.arg().to_lowercase();
         let niri = self.niri.snapshot();
@@ -425,12 +448,15 @@ impl LauncherState {
                     self.build_control_items(&q)
                 }
             }
-            Mode::Actions => self.build_actions_filtered(&q),
-            Mode::Windows => self.build_windows_items(&q, &niri, true).0,
+            Mode::Windows => self
+                .build_windows_items(&q, &niri, true)
+                .0
+                .into_iter()
+                .map(|(_, item)| item)
+                .collect(),
             Mode::Search => self.build_search_items(&q, &niri),
         };
 
-        if self.qs.privacy { self.undo_hidden = None; self.recent_dirs.clear(); self.marked_clips.clear(); }
         // Worker and compositor updates may reorder results while the panel is open.
         if self.qs.privacy
             && self.panel.as_ref().is_some_and(|p| {
@@ -494,11 +520,9 @@ impl LauncherState {
 }
 
 fn match_section(tok: &str) -> Option<&'static str> {
-    let t = tok.trim().to_lowercase();
-    SECTIONS
-        .iter()
-        .find(|(k, a, _)| *k == t || *a == t)
-        .map(|(k, _, _)| *k)
+    let t = tok.trim();
+    SECTIONS.iter().find(|c| c.key.eq_ignore_ascii_case(t) || c.alias.eq_ignore_ascii_case(t)
+        || c.title.eq_ignore_ascii_case(t)).map(|c| c.key)
 }
 
 fn match_action(sec: &str, tok: &str) -> Option<&'static str> {
@@ -514,11 +538,7 @@ fn match_action(sec: &str, tok: &str) -> Option<&'static str> {
 }
 
 fn section_title(sec: &str) -> &'static str {
-    SECTIONS
-        .iter()
-        .find(|(k, _, _)| *k == sec)
-        .map(|(_, _, title)| *title)
-        .unwrap_or("Controls")
+    section(sec).map_or("Controls", |c| c.title)
 }
 
 #[allow(dead_code)]

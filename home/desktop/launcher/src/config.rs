@@ -147,8 +147,8 @@ impl Theme {
             "paper" => {
                 let bg = Rgba::from_hex("#f4f3f0");
                 let fg = Rgba::from_hex("#1a1a1a");
-                let signal = Rgba::from_hex("#d93829");
-                let dim = Rgba::from_hex("#625f5a");
+                let signal = Rgba::from_hex("#a72c1a");
+                let dim = Rgba::from_hex("#504e4a");
                 Self {
                     id: "paper".into(),
                     name: "Paper".into(),
@@ -210,7 +210,7 @@ impl Theme {
             surface: Rgba::from_hex("#37373c"),
             fg: Rgba::from_hex("#ffffff"),
             text_strong: Rgba::from_hex("#ffffff"),
-            dim: Rgba::from_hex("#acacb4"),
+            dim: Rgba::from_hex("#bfbfc6"),
             outline: Rgba::from_hex("#505058"),
             hairline: Rgba::from_hex("#2c2c2c"),
             accent,

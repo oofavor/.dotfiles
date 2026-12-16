@@ -2,50 +2,48 @@ use super::{ItemAction, ItemKind, LauncherState, Mode, section_title};
 use crate::levels::LevelKind;
 
 impl LauncherState {
-    pub fn mode_icon(&self) -> String {
+    // Unlike heading(), this identifies the input mode, not the current results.
+    pub fn mode_label(&self) -> &'static str {
+        match self.mode() {
+            Mode::Search => "Search",
+            Mode::Windows => "Windows",
+            Mode::Calc => "Calculator",
+            Mode::Run => "Run",
+            Mode::Note => "Note",
+            Mode::Emoji => "Emoji",
+            Mode::Clip => "Clipboard",
+            Mode::Files => "Files",
+            Mode::Controls if self.controls_root() => "Commands",
+            Mode::Controls => section_title(&self.locked_section),
+        }
+    }
+
+    pub fn mode_icon(&self) -> &'static str {
         if self.pending_network.is_some() {
-            return "lock".into();
-        }
-        if self.calc_active() {
-            return "calculate".into();
-        }
-        if self.inbox() {
-            return "notifications".into();
-        }
-        match self.locked_section.as_str() {
-            "wifi" => {
-                if !self.sys.wifi.icon.is_empty() {
-                    return self.sys.wifi.icon.clone();
-                }
-                return "wifi".into();
-            }
-            "bluetooth" => {
-                if !self.sys.bluetooth.icon.is_empty() {
-                    return self.sys.bluetooth.icon.clone();
-                }
-                return "bluetooth".into();
-            }
-            "power" => return "bolt".into(),
-            "display" => return "monitor".into(),
-            "audio" => return "graphic_eq".into(),
-            "theme" => return "palette".into(),
-            "tms" => return "terminal".into(),
-            "ssh" => return "dns".into(),
-            _ => {}
+            return "wifi_lock";
         }
         match self.mode() {
             Mode::Search => "search",
             Mode::Windows => "web_asset",
-            Mode::Actions => "bolt",
             Mode::Calc => "calculate",
             Mode::Run => "terminal",
             Mode::Note => "edit_note",
             Mode::Emoji => "mood",
             Mode::Clip => "content_paste",
-            Mode::Files => "description",
-            Mode::Controls => "tune",
+            Mode::Files => "folder",
+            Mode::Controls => match self.locked_section.as_str() {
+                "wifi" => "wifi",
+                "bluetooth" => "bluetooth",
+                "power" => "bolt",
+                "display" => "monitor",
+                "audio" => "graphic_eq",
+                "theme" => "palette",
+                "notifications" => "notifications",
+                "tms" => "terminal",
+                "ssh" => "dns",
+                _ => "tune",
+            },
         }
-        .into()
     }
 
     pub fn heading(&self) -> String {
@@ -63,7 +61,6 @@ impl LauncherState {
                 }
             }
             Mode::Windows => "Open Windows".into(),
-            Mode::Actions => "Commands".into(),
             Mode::Calc => "Calculator".into(),
             Mode::Run => "Run Command".into(),
             Mode::Note => "Quick Note".into(),
@@ -97,7 +94,7 @@ impl LauncherState {
                         other => section_title(other),
                     }.into()
                 } else {
-                    "Connectors".into()
+                    "Commands".into()
                 }
             }
         }
@@ -111,14 +108,14 @@ impl LauncherState {
             return format!("Confirm {}", self.armed);
         }
         if self.inbox() && self.action_notice.is_some() {
-            return "Run Action".into();
+            return self.items.get(self.selected).map(|row| row.name.clone()).unwrap_or_default();
         }
         let Some(item) = self.items.get(self.selected) else {
             return String::new();
         };
         match item.kind {
-            ItemKind::App => "Open Application".into(),
-            ItemKind::Window => "Focus Window".into(),
+            ItemKind::App => "Open".into(),
+            ItemKind::Window => "Focus".into(),
             ItemKind::Command if item.verb == "Open" => "Open".into(),
             ItemKind::Command => "Run command".into(),
             ItemKind::Setting if !item.verb.is_empty() => item.verb.clone(),
@@ -138,12 +135,12 @@ impl LauncherState {
                 },
             },
             ItemKind::Scheme => "Switch Theme".into(),
-            ItemKind::Sum => "Copy Result".into(),
-            ItemKind::Clip => "Copy Entry".into(),
+            ItemKind::Sum => "Copy".into(),
+            ItemKind::Clip => "Copy".into(),
             ItemKind::File => match &item.action {
                 ItemAction::OpenFile { is_dir: true, .. } => "Open in Terminal".into(),
                 ItemAction::OpenFile { is_text: true, .. } => "Open in Neovim".into(),
-                _ => "Open File".into(),
+                _ => "Open".into(),
             },
             ItemKind::Run => "Run Command".into(),
             ItemKind::Note => "Save Note".into(),
@@ -151,7 +148,7 @@ impl LauncherState {
             ItemKind::Tmux => "Attach Session".into(),
             ItemKind::Project => "Open Project".into(),
             ItemKind::Ssh | ItemKind::Tailnet => "Open SSH".into(),
-            ItemKind::Mode if self.controls_root() => format!("Open {}", item.name),
+            ItemKind::Mode if item.destination().is_some() || self.controls_root() || self.mode() == Mode::Search => format!("Open {}", item.name),
             ItemKind::Mode if self.mode() == Mode::Controls => match item.key.as_str() {
                 "profile" => "Choose Profile".into(),
                 "connect" if self.locked_section == "wifi" => "Browse Networks".into(),
@@ -159,7 +156,7 @@ impl LauncherState {
                 _ => "Open".into(),
             },
             ItemKind::Mode => "Open Control".into(),
-            ItemKind::Notice => "Open Notification".into(),
+            ItemKind::Notice => "Open".into(),
             ItemKind::Hint => String::new(),
         }
     }
@@ -184,14 +181,13 @@ impl LauncherState {
         match self.mode() {
             Mode::Search => "Search for apps and commands…".into(),
             Mode::Windows => "Filter open windows…".into(),
-            Mode::Actions => "Search system commands…".into(),
             Mode::Calc => "Calculate or convert units…".into(),
             Mode::Run => "Run a shell command…".into(),
             Mode::Note => format!("Append a note to {}…", self.cfg.note_name()),
             Mode::Emoji => "Search symbols & emoji…".into(),
-            Mode::Clip => "Search clipboard history…".into(),
-            Mode::Files => "Find files in ~ and ~/.dotfiles…".into(),
-            Mode::Controls => "Search connectors…".into(),
+            Mode::Clip => "Filter history…".into(),
+            Mode::Files => "Name or path…".into(),
+            Mode::Controls => "Search controls and commands…".into(),
         }
     }
 
@@ -214,6 +210,14 @@ impl LauncherState {
             path.push_str(&first.name);
             return path;
         }
+        // An action keyword (e.g. "copy ip") may find a connector. Do not
+        // consume the space after "copy" as if the user had typed "wifi".
+        if self.controls_root() && let Some(dest) = first.destination() {
+            let q = self.arg().to_lowercase();
+            if !dest.key.starts_with(&q) && dest.alias != q && !dest.title.to_lowercase().starts_with(&q) {
+                return String::new();
+            }
+        }
         first.prefix.clone()
     }
 
@@ -224,9 +228,15 @@ impl LauncherState {
         let Some(first) = self.items.get(self.selected) else {
             return String::new();
         };
+        // Only a connector key is a completable path, never a command ID.
+        if self.controls_root() && (first.kind != ItemKind::Mode || first.connector().is_none()) {
+            return String::new();
+        }
         let typed = self.input.to_lowercase();
         let candidate = if self.directory_mode() {
-            &first.name
+            first.name.as_str()
+        } else if let Some(section) = first.destination() {
+            section.key
         } else if !first.key.is_empty() {
             &first.key
         } else {
@@ -240,95 +250,22 @@ impl LauncherState {
     }
 
     pub fn footer_hint(&self) -> String {
-        if self.pending_network.is_some() {
-            return "Alt+H Show / hide password".into();
+        if self.show_help || self.panel.is_some() { return String::new(); }
+        if !self.armed.is_empty() { return String::new(); }
+        if self.pending_network.is_some() { return "Alt+H  Show / hide".into(); }
+        if self.undo_hidden.is_some() && !self.qs.privacy { return "Ctrl+Z  Undo hide".into(); }
+        if self.mode() == Mode::Clip && !self.marked_clips.is_empty() && !self.qs.privacy {
+            return format!("Ctrl+Y  Copy {} marked", self.marked_clips.len());
         }
-        if !self.armed.is_empty() {
-            return if self.armed == "Delete" {
-                "Press Shift+↵ to delete · Ctrl+H to cancel".into()
-            } else {
-                "Ctrl+H  Cancel".into()
-            };
+        let Some(item) = self.items.get(self.selected) else { return String::new() };
+        match &item.action {
+            ItemAction::AdjustLevel { .. } if self.input.is_empty() => "←→  Adjust".into(),
+            ItemAction::AdjustLevel { .. } => "Alt+←→  Adjust".into(),
+            ItemAction::SetLevel { .. } => "Shift+↵  Keep open".into(),
+            ItemAction::ClipEntry { .. } if item.clip_format.is_empty() => "Ctrl+Space  Mark".into(),
+            ItemAction::NoticeOp { .. } if self.action_notice.is_none() => "Tab  Actions".into(),
+            _ => String::new(),
         }
-        if self.inbox() && self.action_notice.is_some() {
-            return "↵ Run action".into();
-        }
-        if self.inbox() {
-            return "↵ Open   ·   TAB Actions   ·   DEL Dismiss   ·   CTRL+Y Copy".into();
-        }
-        if let Some(item) = self.items.get(self.selected) {
-            match &item.action {
-                ItemAction::AdjustLevel { kind: LevelKind::Brightness, .. } => {
-                    return if self.input.is_empty() {
-                        "←→ Adjust   ·   SHIFT+←→ ±1%   ·   ↵ +5% / SHIFT+↵ −5%".into()
-                    } else {
-                        "ALT+←→ Adjust   ·   ↵ +5% / SHIFT+↵ −5%   ·   ALT+↵ Presets".into()
-                    };
-                }
-                ItemAction::AdjustLevel { kind: LevelKind::Volume, .. } => {
-                    return if self.input.is_empty() {
-                        "←→ Adjust   ·   SHIFT+←→ ±1%   ·   ↵ Mute".into()
-                    } else {
-                        "ALT+←→ Adjust   ·   ↵ Mute   ·   ALT+↵ Presets".into()
-                    };
-                }
-                ItemAction::SetLevel { .. } => {
-                    return "↵ Apply   ·   SHIFT+↵ Keep open".into();
-                }
-                _ => {}
-            }
-        }
-        match self.mode() {
-            Mode::Clip => return "↵ Copy   ·   SHIFT+↵ ×2 Delete".into(),
-            Mode::Files => return "↵ Open / Neovim   ·   SHIFT+↵ Alternate   ·   y Yank Path".into(),
-            Mode::Calc => {
-                return if self.calc_ready() {
-                    "↵ Copy result   ·   CTRL+Y Copy".into()
-                } else {
-                    "Type an expression".into()
-                };
-            }
-            Mode::Run => return "↵ Run in Ghostty   ·   SHIFT+↵ Background".into(),
-            Mode::Note => return format!("↵ Append to {}", self.cfg.note_name()),
-            Mode::Emoji => return "↵ Copy symbol".into(),
-            Mode::Controls => {
-                if self.locked_section == "tms" {
-                    return "↵ Attach / open   ·   SHIFT+↵ Open here".into();
-                }
-                if self.locked_section == "ssh" {
-                    return "↵ SSH in Ghostty   ·   SHIFT+↵ Copy host".into();
-                }
-                if self.locked_section == "theme" {
-                    return "↵ Switch theme".into();
-                }
-                match self.locked_action.as_str() {
-                    "connect" => return "↵ Connect".into(),
-                    "pair" => return "↵ Pair device".into(),
-                    "disconnect" => return "↵ Disconnect".into(),
-                    "profile" => return "↵ Set power profile".into(),
-                    _ => {
-                        return if !self.locked_section.is_empty() {
-                            "↵ Select   ·   TAB Complete".into()
-                        } else {
-                            "↵ Enter section   ·   SPACE / TAB Complete".into()
-                        };
-                    }
-                }
-            }
-            _ => {}
-        }
-        if let Some(first) = self.items.get(self.selected) {
-            match first.kind {
-                ItemKind::Window => return "↵ Focus window   ·   SHIFT+↵ New instance".into(),
-                ItemKind::Sum => return "↵ Copy result   ·   CTRL+Y Copy".into(),
-                ItemKind::Mode => return "↵ Enter mode".into(),
-                ItemKind::Tmux | ItemKind::Project => {
-                    return "↵ Open project   ·   SHIFT+↵ Open here".into();
-                }
-                _ => {}
-            }
-        }
-        "↵ Open   ·   ↑↓ Navigate   ·   @ Controls".into()
     }
 
     pub fn empty_message(&self) -> String {
@@ -361,7 +298,7 @@ impl LauncherState {
             return "No matches. Try a shorter search.".into();
         }
         match self.mode() {
-            Mode::Search => "Type an app or command, or press @ to browse connectors.".into(),
+            Mode::Search => "Type an app or command, or press Tab to browse commands.".into(),
             Mode::Windows => "No other open windows.".into(),
             Mode::Clip => "Clipboard history is empty.".into(),
             Mode::Files => "No files found in home directory.".into(),
@@ -393,6 +330,7 @@ impl LauncherState {
         }
         self.show_help = !self.show_help;
         if self.show_help {
+            self.armed.clear();
             self.panel = None;
             self.help_offset = 0;
             self.help_query.clear();
@@ -406,6 +344,12 @@ impl LauncherState {
         }
         let next = !self.preview_visible();
         self.preview_override = Some(next);
+        if next && self.mode() == Mode::Files {
+            self.file_previews.retain(|_, content| {
+                !matches!(content, crate::sources::FilePreviewContent::Unavailable)
+            });
+        }
+        self.queue_selected_file_preview();
     }
 
     pub fn context_path(&self) -> Vec<String> {
@@ -427,7 +371,6 @@ impl LauncherState {
                 }
                 out
             }
-            Mode::Actions => vec![":commands".into()],
             Mode::Windows => vec!["#windows".into()],
             Mode::Calc => vec!["=calc".into()],
             Mode::Run => vec![">run".into()],
@@ -456,7 +399,7 @@ impl LauncherState {
             ("EDIT", "Ctrl+R", "Recent searches"),
             ("EDIT", "Ctrl+Z", "Undo hide"),
             ("EDIT", "Alt+H", "Restore hidden results"),
-            ("MODES", "@ / Super+P", "Connectors"),
+            ("MODES", "Tab", "Switch search / commands"),
             ("MODES", "?", "Find files"),
             ("MODES", "Super+N", "Notifications"),
             ("MODES", "; / :", "Clipboard / emoji"),
@@ -466,6 +409,9 @@ impl LauncherState {
             ("ACTIONS", "Ctrl+Y", "Copy selection"),
             ("ACTIONS", "Alt+P", "Toggle preview"),
             ("ACTIONS", "Ctrl+Space", "Mark clipboard text"),
+            ("ACTIONS", "Shift+Enter", "Delete clipboard entry"),
+            ("ACTIONS", "Delete", "Dismiss notification"),
+            ("ACTIONS", "Ctrl+/", "Toggle shortcut help"),
             ("ACTIONS", "Alt+↑ / ↓", "Scroll file preview"),
             ("ACTIONS", "Alt+← / →", "Adjust level"),
             ("ACTIONS", "Esc / Ctrl+C", "Close launcher"),

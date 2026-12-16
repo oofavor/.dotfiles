@@ -1,10 +1,10 @@
 use super::Renderer;
 use super::layout::{
-    DisplayEntry, FIRST_HEADER_H, HitMap, HitTarget, INPUT_H, LogicalRect, SHADOW_PAD_TOP,
-    SHADOW_PAD_X, SUB_HEADER_H, SheetLayout,
+    DisplayEntry, FIRST_HEADER_H, HitMap, HitTarget, INPUT_H, LIST_TOP_PAD, LogicalRect,
+    SHADOW_PAD_TOP, SHADOW_PAD_X, SUB_HEADER_H, SheetLayout,
 };
 use super::primitives::{
-    blit_image_fit, draw_icon_tile, fill_circle, fill_rect, fill_rounded_rect, semantic_icon_tile,
+    blit_image_fit, draw_icon_tile, fill_circle, fill_rounded_rect, semantic_icon_tile,
     stroke_rounded_rect,
 };
 use crate::config::Rgba;
@@ -28,14 +28,13 @@ impl Renderer {
         let t = &state.theme;
         let armed = !state.armed.is_empty();
         let sans = self.sans_family.clone();
-        let mono = self.mono_code_family.clone();
 
         // ── 2. Body Area (List Pane + Optional Telescope Split Preview) ──
         let mut y = oy + (INPUT_H + 1) as f32;
         let list_w = layout.list_w() as f32;
 
         if state.show_help {
-            self.draw_help_overlay(pixmap, hits, state, layout, scale);
+            self.draw_help_overlay(pixmap, hits, state, layout, scale, frame);
         } else if let Some(ref net_name) = state.pending_network {
             let info_h = 64.0;
             let blue = Rgba::from_hex("#2979d6");
@@ -82,6 +81,7 @@ impl Renderer {
                 true,
             );
         } else if layout.visible_rows > 0 {
+            y += LIST_TOP_PAD as f32;
             let body_start_y = y;
             let row_h = state.active_row_height() as f32;
             let has_scroll = state.items.len() > layout.max_rows;
@@ -104,7 +104,7 @@ impl Renderer {
                     hy,
                     pill_w,
                     row_h,
-                    6.0,
+                    13.0,
                     t.fg.alpha(0.05 * frame.hover),
                 );
             }
@@ -118,39 +118,9 @@ impl Renderer {
                 let bg = if armed {
                     t.bar_alert.alpha(0.20)
                 } else {
-                    t.accent.alpha(if t.is_light { 0.11 } else { 0.13 })
+                    t.fg.alpha(if t.is_light { 0.09 } else { 0.11 })
                 };
-                // Concentric inner corner: outer 14px - 8px inset = 6px
-                fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 6.0, bg);
-                let rim = if armed {
-                    t.bar_alert.alpha(0.72)
-                } else {
-                    t.accent.alpha(0.22)
-                };
-                stroke_rounded_rect(
-                    pixmap,
-                    scale,
-                    pill_x + 0.5,
-                    sy + 0.5,
-                    pill_w - 1.0,
-                    row_h - 1.0,
-                    5.5,
-                    1.0,
-                    rim,
-                );
-                // Signature thin vertical left accent bar
-                let bar_h = (row_h - 10.0).max(12.0);
-                let bar_col = if armed { t.bar_alert } else { t.accent };
-                fill_rounded_rect(
-                    pixmap,
-                    scale,
-                    pill_x + 1.5,
-                    sy + (row_h - bar_h) * 0.5,
-                    2.5,
-                    bar_h,
-                    1.25,
-                    bar_col,
-                );
+                fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 13.0, bg);
             }
 
             for entry in &layout.entries {
@@ -162,37 +132,21 @@ impl Renderer {
                         } else {
                             SUB_HEADER_H as f32
                         };
-                        let upper = title.to_uppercase();
-                        let text_y = y + if *is_first { 8.0 } else { 9.0 };
-                        let tw = self.draw_text(
+                        self.draw_text(
                             pixmap,
                             scale,
-                            &upper,
-                            &mono,
-                            10.0,
-                            Weight::SEMIBOLD,
+                            title,
+                            &sans,
+                            12.5,
+                            Weight::MEDIUM,
                             Style::Normal,
-                            Some(0.75),
-                            t.dim.alpha(0.85),
-                            ox + 16.0,
-                            text_y,
-                            list_w - 36.0,
+                            None,
+                            t.dim,
+                            ox + 18.,
+                            y + (hh - 16.) * 0.5,
+                            list_w - 36.,
                             true,
                         );
-                        // Subtle hairline rule extending right from section header
-                        let line_x = ox + 16.0 + tw + 10.0;
-                        let line_w = (ox + list_w - 14.0) - line_x;
-                        if line_w > 12.0 {
-                            fill_rect(
-                                pixmap,
-                                scale,
-                                line_x,
-                                text_y + 6.5,
-                                line_w,
-                                1.0,
-                                t.fg.alpha(if t.is_light { 0.08 } else { 0.065 }),
-                            );
-                        }
                         y += hh;
                     }
                     DisplayEntry::Row(item_idx) => {
@@ -216,15 +170,7 @@ impl Renderer {
                         }
 
                         let lx = self.draw_row_leading_icon(
-                            pixmap,
-                            state,
-                            item,
-                            ox,
-                            ry,
-                            row_h,
-                            is_selected,
-                            is_danger,
-                            scale,
+                            pixmap, state, item, ox, ry, row_h, is_danger, scale,
                         );
                         let rx = self.draw_row_right_meta(
                             pixmap,
@@ -307,30 +253,26 @@ impl Renderer {
         } else {
             let msg = state.empty_message();
             let mid = (y + oy + layout.footer_y as f32) * 0.5;
-            let mw = self
-                .measure_text(&msg, &mono, 13.0, Weight::MEDIUM, None)
-                .min(sw - 40.0);
-            self.draw_icon_centered(
-                pixmap,
-                scale,
-                &state.mode_icon(),
-                26.0,
-                ox + sw * 0.5,
-                mid - 14.0,
-                t.dim,
-            );
+            let mw = self.measure_text(scale, &msg, &sans, 13.0, Weight::NORMAL, None);
+            if mw > sw - 40.0 {
+                self.draw_wrapped_text(
+                    pixmap, scale, &msg, &sans, 13.0, t.dim,
+                    ox + 20.0, mid - 18.0, sw - 40.0, 4,
+                );
+                return;
+            }
             self.draw_text(
                 pixmap,
                 scale,
                 &msg,
-                &mono,
+                &sans,
                 13.0,
-                Weight::MEDIUM,
+                Weight::NORMAL,
                 Style::Normal,
                 None,
                 t.dim,
                 ox + (sw - mw) * 0.5,
-                mid + 9.0,
+                mid - 8.0,
                 mw + 2.0,
                 true,
             );
@@ -346,16 +288,14 @@ impl Renderer {
         ox: f32,
         ry: f32,
         row_h: f32,
-        is_selected: bool,
         is_danger: bool,
         scale: f32,
     ) -> f32 {
         let t = &state.theme;
-        // Leading icon (compact 20pt glass-tinted tile)
-        let icon_x = ox + 17.0;
-        let icon_sz = if state.controls_root() { 22.0 } else { 20.0 };
+        let icon_x = ox + 18.0;
+        let icon_sz = if state.controls_root() { 22.0 } else { 24.0 };
         let icon_y = ry + (row_h - icon_sz) * 0.5;
-        let mut lx = icon_x + icon_sz + 11.0;
+        let mut lx = icon_x + icon_sz + 13.0;
         let is_thumb = !item.clip_format.is_empty() && !state.qs.privacy;
 
         if let Some(sw_data) = item.swatch {
@@ -434,66 +374,18 @@ impl Renderer {
             );
         } else if let Some(img) = state.apps.get_icon(&item.app_icon) {
             blit_image_fit(pixmap, scale, &img, icon_x, icon_y, icon_sz, icon_sz);
-            if item.kind == ItemKind::Window {
-                let ring = if is_selected { t.surface } else { t.panel_bg };
-                fill_circle(
-                    pixmap,
-                    scale,
-                    icon_x + icon_sz - 1.5,
-                    icon_y + icon_sz - 1.5,
-                    3.6,
-                    ring,
-                );
-                fill_circle(
-                    pixmap,
-                    scale,
-                    icon_x + icon_sz - 1.5,
-                    icon_y + icon_sz - 1.5,
-                    2.3,
-                    Rgba::from_hex("#22c55e"),
-                );
-            }
-        } else if item.kind == ItemKind::Hint {
-            self.draw_icon_centered(
-                pixmap,
-                scale,
-                item.fallback_icon(),
-                14.5,
-                icon_x + icon_sz * 0.5,
-                icon_y + icon_sz * 0.5,
-                t.dim,
-            );
         } else {
-            let (tile_bg, tile_border, glyph_col) = semantic_icon_tile(item, t.is_light, is_danger);
-            draw_icon_tile(pixmap, scale, icon_x, icon_y, icon_sz, tile_bg, tile_border);
+            let (bg, border, color) = semantic_icon_tile(item, t.is_light, is_danger);
+            draw_icon_tile(pixmap, scale, icon_x, icon_y, icon_sz, bg, border);
             self.draw_icon_centered(
                 pixmap,
                 scale,
                 item.fallback_icon(),
-                13.5,
+                16.,
                 icon_x + icon_sz * 0.5,
                 icon_y + icon_sz * 0.5,
-                glyph_col,
+                color,
             );
-            if item.kind == ItemKind::Window {
-                let ring = if is_selected { t.surface } else { t.panel_bg };
-                fill_circle(
-                    pixmap,
-                    scale,
-                    icon_x + icon_sz - 1.5,
-                    icon_y + icon_sz - 1.5,
-                    3.6,
-                    ring,
-                );
-                fill_circle(
-                    pixmap,
-                    scale,
-                    icon_x + icon_sz - 1.5,
-                    icon_y + icon_sz - 1.5,
-                    2.3,
-                    Rgba::from_hex("#22c55e"),
-                );
-            }
         }
         lx
     }
@@ -527,7 +419,7 @@ impl Renderer {
             } else {
                 "Enter"
             };
-            let width = self.measure_text(key, &mono, 10.5, Weight::MEDIUM, None) + 12.;
+            let width = self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None) + 12.;
             self.draw_keycap_mono(
                 pixmap,
                 scale,
@@ -543,48 +435,35 @@ impl Renderer {
                 t.bar_alert,
             );
             rx -= width + 10.;
-        } else if state.mode() == Mode::Controls
-            && !item.badge.is_empty()
-            && !item.prefix.is_empty()
-            && matches!(item.kind, ItemKind::Mode | ItemKind::Setting)
-        {
-            let kw = (self.measure_text(&item.badge, &mono, 10.5, Weight::MEDIUM, None) + 12.0)
-                .max(22.0);
-            self.draw_keycap_mono(
-                pixmap,
-                scale,
-                rx - kw,
-                ry + (row_h - 19.0) * 0.5,
-                kw,
-                19.0,
-                4.5,
-                t.fg.alpha(if is_selected { 0.11 } else { 0.055 }),
-                t.fg.alpha(0.11),
-                &item.badge,
-                10.5,
-                if is_selected { t.accent } else { t.dim },
-            );
-            rx -= kw + 12.0;
         } else {
-            let right_label = if item.kind == ItemKind::Window && !item.badge.is_empty() {
-                self.elide_text(&item.badge, &mono, 11., Weight::NORMAL, (rx - lx).max(0.) * 0.32).0
-            } else if state.input.is_empty()
-                && state.mode() == Mode::Search
-                && item.level_bar().is_none()
-            {
-                String::new()
-            } else {
-                row_right_label(item)
+            let sans = self.sans_family.clone();
+            let metadata: &str = match item.kind {
+                ItemKind::App | ItemKind::Command | ItemKind::Run => item.kind_label(),
+                ItemKind::Mode if state.mode() == Mode::Search && item.destination().is_some() => "Control",
+                ItemKind::Mode if state.mode() == Mode::Search => "Command",
+                ItemKind::Mode if item.badge.is_empty() => item.kind_label(),
+                ItemKind::Window | ItemKind::Setting | ItemKind::Notice => &item.badge,
+                ItemKind::Clip if item.badge.starts_with('✓') => &item.badge,
+                ItemKind::Scheme if item.active => &item.badge,
+                ItemKind::Mode => &item.badge,
+                _ => "",
             };
+            let (right_label, rw) = self.elide_text(
+                scale,
+                metadata,
+                &sans,
+                13.,
+                Weight::NORMAL,
+                (rx - lx).max(0.) * 0.32,
+            );
             if !right_label.is_empty() {
-                let rw = self.measure_text(&right_label, &mono, 11.0, Weight::NORMAL, None);
                 let rl_x = rx - rw;
                 self.draw_text(
                     pixmap,
                     scale,
                     &right_label,
-                    &mono,
-                    11.0,
+                    &sans,
+                    13.0,
                     Weight::NORMAL,
                     Style::Normal,
                     None,
@@ -594,31 +473,11 @@ impl Renderer {
                         t.dim
                     },
                     rl_x,
-                    ry + (row_h - 14.0) * 0.5,
+                    ry + (row_h - 16.0) * 0.5,
                     rw + 2.0,
                     false,
                 );
-                rx = rl_x - 8.0;
-
-                // Subtle green active dot for active settings/themes/connections
-                if item.active
-                    && matches!(
-                        item.kind,
-                        ItemKind::Setting | ItemKind::Scheme | ItemKind::Notice
-                    )
-                {
-                    fill_circle(
-                        pixmap,
-                        scale,
-                        rx,
-                        ry + row_h * 0.5,
-                        2.8,
-                        Rgba::from_hex("#22c55e"),
-                    );
-                    rx -= 10.0;
-                } else {
-                    rx -= 4.0;
-                }
+                rx = rl_x - 12.;
             }
             if let Some((kind, value, dimmed)) = item.level_bar()
                 && rx - lx > 150.0
@@ -712,11 +571,15 @@ impl Renderer {
         let sans = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         // A shared status column leaves a predictable scan line for each row.
-        let status_x = (state.controls_root() && list_w >= 460.0)
+        let status_x = (state.controls_root()
+            && item.kind == ItemKind::Mode
+            && item.connector().is_some()
+            && list_w >= 460.0)
             .then_some(ox + (list_w * 0.39).clamp(192.0, 248.0));
         let text_max_w = (status_x.map_or(rx, |x| x - 20.0) - lx).max(52.0);
         if item.kind == ItemKind::Notice && !item.body.is_empty() {
-            let (t1, t1_w) = self.elide_text(&item.name, &sans, 13.0, Weight::MEDIUM, text_max_w);
+            let (t1, t1_w) =
+                self.elide_text(scale, &item.name, &sans, 13.0, Weight::MEDIUM, text_max_w);
             self.draw_text(
                 pixmap,
                 scale,
@@ -735,7 +598,7 @@ impl Renderer {
             if !item.detail.is_empty() && lx + t1_w + 16.0 < rx {
                 let sub_max = rx - (lx + t1_w + 8.0);
                 let (sub_elided, _) =
-                    self.elide_text(&item.detail, &mono, 11.0, Weight::NORMAL, sub_max);
+                    self.elide_text(scale, &item.detail, &mono, 11.0, Weight::NORMAL, sub_max);
                 self.draw_text(
                     pixmap,
                     scale,
@@ -752,7 +615,8 @@ impl Renderer {
                     false,
                 );
             }
-            let (t2, _) = self.elide_text(&item.body, &sans, 12.0, Weight::NORMAL, text_max_w);
+            let (t2, _) =
+                self.elide_text(scale, &item.body, &sans, 12.0, Weight::NORMAL, text_max_w);
             self.draw_text(
                 pixmap,
                 scale,
@@ -780,7 +644,7 @@ impl Renderer {
             {
                 (&mono, 12.5, Weight::MEDIUM)
             } else {
-                (&sans, 13.5, Weight::MEDIUM)
+                (&sans, 14.0, Weight::MEDIUM)
             };
             let t_col = if item.kind == ItemKind::Hint {
                 t.dim
@@ -789,7 +653,8 @@ impl Renderer {
             } else {
                 t.fg
             };
-            let (elided_title, title_w) = self.elide_text(&title, t_fam, t_sz, t_w, text_max_w);
+            let (elided_title, title_w) =
+                self.elide_text(scale, &title, t_fam, t_sz, t_w, text_max_w);
             let t_lh = (t_sz * 1.25).round();
             self.draw_text(
                 pixmap,
@@ -807,19 +672,24 @@ impl Renderer {
                 false,
             );
 
-            // Inline subtitle 8pt after title
-            let subtitle = if item.kind == ItemKind::Sum && !item.detail.is_empty() {
+            let subtitle = if item.kind == ItemKind::App {
+                String::new()
+            } else if item.kind == ItemKind::Sum && !item.detail.is_empty() {
                 format!("= {}", item.detail)
             } else if item.kind == ItemKind::Window {
-                item.detail.strip_suffix(&item.badge).unwrap_or(&item.detail)
-                    .trim_end_matches(" · ").to_string()
+                item.detail
+                    .strip_suffix(&item.badge)
+                    .unwrap_or(&item.detail)
+                    .trim_end_matches(" · ")
+                    .to_string()
             } else {
                 item.detail.clone()
             };
+            let mut badge_x = lx + title_w + 13.;
             if !subtitle.is_empty() && !subtitle.eq_ignore_ascii_case(&title) {
-                let sub_x = status_x.unwrap_or(lx + title_w + 8.0);
+                let sub_x = status_x.unwrap_or(badge_x);
                 if status_x.is_some() && item.active {
-                    let dot = if item.key == "notifications" {
+                    let dot = if item.connector() == Some("notifications") {
                         t.accent
                     } else if t.is_light {
                         Rgba::from_hex("#138047")
@@ -841,10 +711,11 @@ impl Renderer {
                     ) {
                         (&mono, 11.5)
                     } else {
-                        (&sans, 12.0)
+                        (&sans, 13.0)
                     };
-                    let (elided_sub, _) =
-                        self.elide_text(&subtitle, s_fam, s_sz, Weight::NORMAL, sub_avail);
+                    let (elided_sub, sub_w) =
+                        self.elide_text(scale, &subtitle, s_fam, s_sz, Weight::NORMAL, sub_avail);
+                    badge_x = sub_x + sub_w + 13.;
                     let s_lh = (s_sz * 1.25).round();
                     self.draw_text(
                         pixmap,
@@ -863,24 +734,30 @@ impl Renderer {
                     );
                 }
             }
+            if is_selected
+                && item.kind == ItemKind::Mode
+                && !item.badge.is_empty()
+                && state.mode() == Mode::Search
+            {
+                let width =
+                    self.measure_text(scale, &item.badge, &mono, 11., Weight::MEDIUM, None) + 14.;
+                if badge_x + width <= rx {
+                    self.draw_keycap_mono(
+                        pixmap,
+                        scale,
+                        badge_x,
+                        ry + (row_h - 20.) * 0.5,
+                        width,
+                        20.,
+                        6.,
+                        t.fg.alpha(0.10),
+                        t.fg.alpha(0.),
+                        &item.badge,
+                        11.,
+                        t.dim,
+                    );
+                }
+            }
         }
     }
-}
-
-fn row_right_label(item: &LauncherItem) -> String {
-    if item.kind == ItemKind::Scheme && !item.active {
-        return String::new();
-    }
-    if matches!(
-        item.kind,
-        ItemKind::Emoji | ItemKind::Sum | ItemKind::Notice | ItemKind::File | ItemKind::Setting
-    ) || !item.badge.is_empty()
-        && matches!(
-            item.kind,
-            ItemKind::Scheme | ItemKind::Clip | ItemKind::Mode
-        )
-    {
-        return item.badge.clone();
-    }
-    item.kind_label().to_string()
 }

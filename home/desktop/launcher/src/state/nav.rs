@@ -81,12 +81,16 @@ impl LauncherState {
     }
 
     pub(super) fn start_inner(&mut self, pref: &str, record_history: bool) {
+        // Older launcher bindings may still request the former command list.
+        let pref = if pref == "actions" { "@" } else { pref };
         self.leave_inbox();
         self.marked_clips.clear();
         let prev_entry = if record_history && self.open {
             Some(NavEntry {
                 prefix_sig: self.current_prefix_sig(),
                 input: self.input.clone(),
+                cursor: self.cursor,
+                destination: self.items.get(self.selected).and_then(|row| row.destination()).map(|c| c.id),
                 selected: self.selected,
             })
         } else {
@@ -96,7 +100,7 @@ impl LauncherState {
         self.panel = None;
         // Ctrl+H, Backspace and breadcrumb clicks all return through here.
         let return_key = if pref == "@" {
-            self.locked_section.clone()
+            super::section(&self.locked_section).map_or_else(String::new, |c| c.id.to_owned())
         } else if !self.locked_action.is_empty() && pref == self.parent_controls_query() {
             self.locked_action.clone()
         } else {
@@ -108,7 +112,7 @@ impl LauncherState {
         self.reset_password();
         self.armed.clear();
 
-        let prefix = if pref == "windows" || pref == "actions" {
+        let prefix = if pref == "windows" {
             pref
         } else if let Some(first) = pref.chars().next()
             && matches!(first, '=' | '>' | '+' | ':' | ';' | '@' | '?')
@@ -158,10 +162,11 @@ impl LauncherState {
         if let Some(prev) = self.nav_history.pop() {
             self.start_inner(&prev.prefix_sig, false);
             self.input = prev.input;
-            self.cursor = self.input.len();
+            self.cursor = prev.cursor;
             self.update_calc();
             self.rebuild_items();
-            self.selected = prev.selected.min(self.items.len().saturating_sub(1));
+            self.selected = prev.destination.and_then(|id| self.items.iter().position(|row| row.key == id))
+                .unwrap_or_else(|| prev.selected.min(self.items.len().saturating_sub(1)));
             return true;
         }
         if self.can_step_back() {
@@ -172,19 +177,12 @@ impl LauncherState {
     }
 
     pub fn toggle_actions(&mut self) {
-        let query = if matches!(self.mode(), Mode::Search | Mode::Actions) {
-            self.input.clone()
-        } else {
-            String::new()
-        };
-        let next = if self.mode() == Mode::Actions {
-            ""
-        } else {
-            "actions"
-        };
+        let next = if self.controls_root() { "" } else { "@" };
+        let query = self.input.clone();
+        let cursor = self.cursor;
         self.start(next);
         self.input = query;
-        self.cursor = self.input.len();
+        self.cursor = cursor;
         self.update_calc();
         self.rebuild_items();
     }
@@ -196,15 +194,25 @@ impl LauncherState {
             self.reset_password();
             self.rebuild_items();
             self.selected = self.items.iter().position(|row| row.name == ssid).unwrap_or(0);
-        } else if self.inbox() && self.action_notice.is_some() {
-            self.action_notice = None;
+        } else if self.inbox() && let Some(previous) = self.action_notice.take() {
             self.rebuild_items();
-            self.selected = self
-                .notice_index
-                .min(self.items.len().saturating_sub(1));
+            self.selected = self.items.iter().position(|row| {
+                matches!(&row.action, super::ItemAction::NoticeOp { notice, .. } if notice.id == previous.id)
+            }).unwrap_or_else(|| self.notice_index.min(self.items.len().saturating_sub(1)));
         } else if self.mode() == Mode::Controls {
-            let parent = self.parent_controls_query();
-            self.start(&parent);
+            // Return to the query that opened a control, even if learning moved
+            // its row on Home. Direct @ paths still return to their parent.
+            if self.locked_action.is_empty()
+                && let Some(section) = super::section(&self.locked_section)
+                && self.nav_history.last().is_some_and(|prev| {
+                    prev.destination == Some(section.id) && !prev.input.starts_with('@')
+                })
+            {
+                self.jump_back();
+            } else {
+                let parent = self.parent_controls_query();
+                self.start(&parent);
+            }
         } else if !self.active_prefix.is_empty() {
             self.start("");
         } else {
@@ -276,7 +284,7 @@ impl LauncherState {
                 let sec = self.locked_section.clone();
                 self.start(&format!("@{sec} "));
             } else if !self.locked_section.is_empty() {
-                self.start("@");
+                self.step_back();
             } else {
                 self.start("");
             }

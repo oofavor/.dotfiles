@@ -270,7 +270,11 @@ impl LauncherState {
         if item.kind == ItemKind::Hint {
             return;
         }
-        self.selected = idx;
+        // Pointer activation can skip the selection movement that disarms a row.
+        if self.selected != idx {
+            self.armed.clear();
+            self.selected = idx;
+        }
 
         if item.kind == ItemKind::Clip && shift && self.armed != "Delete" {
             self.armed = "Delete".into();
@@ -620,7 +624,7 @@ impl LauncherState {
                 self.set_level(kind, value as i32, shift);
             }
             ItemAction::AudioToggleMute => {
-                self.toggle_mute(false, false);
+                self.toggle_mute(false, true);
             }
             ItemAction::AudioToggleMicMute => {
                 self.toggle_mute(true, false);
@@ -651,7 +655,9 @@ impl LauncherState {
         if self.qs.privacy {
             return;
         }
-        self.action_notice = None;
+        if self.action_notice.take().is_some() {
+            self.selected = self.notice_index;
+        }
         match op {
             NoticeOp::Copy => {
                 let text = if notice.body.is_empty() {
@@ -667,8 +673,13 @@ impl LauncherState {
             NoticeOp::Dismiss => {
                 let id_s = notice.id.to_string();
                 let _ = qs_ipc::call_qs(&self.cfg.qs_sock, "notifications", "dismiss", &[&id_s]);
-                self.qs.notifications.items.retain(|n| n.id != notice.id);
-                self.qs.notifications.count = self.qs.notifications.items.len();
+                let inbox = &mut self.qs.notifications;
+                if let Some(index) = inbox.items.iter().position(|n| n.id == notice.id) {
+                    if inbox.items.remove(index).unread {
+                        inbox.unread_count = inbox.unread_count.saturating_sub(1);
+                    }
+                    inbox.count = inbox.count.saturating_sub(1);
+                }
                 self.rebuild_items();
             }
             NoticeOp::Invoke(act_id) => {

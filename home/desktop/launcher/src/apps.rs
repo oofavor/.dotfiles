@@ -20,14 +20,54 @@ pub struct DecodedImage {
 #[derive(PartialEq, Clone, Debug)]
 pub struct DesktopApp {
     pub id: String,
+    pub id_lower: String,
     pub name: String,
+    pub name_lower: String,
     pub generic_name: String,
+    pub generic_lower: String,
     pub icon_name: String,
     pub keywords: String,
+    pub keywords_lower: String,
     pub startup_wm_class: String,
     pub command: Vec<String>,
     pub terminal: bool,
     pub actions: Arc<Vec<DesktopAction>>,
+}
+
+struct AppData {
+    list: Arc<Vec<DesktopApp>>,
+    by_exact: HashMap<String, usize>,
+    by_stem: HashMap<String, usize>,
+}
+
+impl AppData {
+    fn new(apps: Vec<DesktopApp>) -> Self {
+        let mut by_exact = HashMap::with_capacity(apps.len() * 2);
+        let mut by_stem = HashMap::with_capacity(apps.len() * 3);
+        for (idx, a) in apps.iter().enumerate() {
+            by_exact.entry(a.id_lower.clone()).or_insert(idx);
+            if !a.startup_wm_class.is_empty() {
+                by_exact
+                    .entry(a.startup_wm_class.to_lowercase())
+                    .or_insert(idx);
+            }
+            if let Some(stem) = a.id_lower.rsplit('.').next() {
+                by_stem.entry(stem.to_string()).or_insert(idx);
+            }
+            by_stem.entry(a.id_lower.clone()).or_insert(idx);
+            by_stem.entry(a.name_lower.clone()).or_insert(idx);
+            if !a.startup_wm_class.is_empty() {
+                by_stem
+                    .entry(a.startup_wm_class.to_lowercase())
+                    .or_insert(idx);
+            }
+        }
+        Self {
+            list: Arc::new(apps),
+            by_exact,
+            by_stem,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -38,9 +78,9 @@ struct UsageFile {
 
 #[derive(Clone)]
 pub struct AppStore {
-    pub apps: Arc<RwLock<Vec<DesktopApp>>>,
+    apps: Arc<RwLock<Arc<AppData>>>,
     pub icons: Arc<RwLock<HashMap<String, Option<DecodedImage>>>>,
-    pub usage: Arc<RwLock<HashMap<String, u32>>>,
+    pub usage: Arc<RwLock<Arc<HashMap<String, u32>>>>,
     fingerprint: Arc<RwLock<u64>>,
     refreshing: Arc<AtomicBool>,
     usage_path: PathBuf,
@@ -54,17 +94,19 @@ impl AppStore {
         let usage = load_usage(&usage_path);
         let persist_prune = on_icons_ready.is_some();
 
+        let data = Arc::new(AppData::new(apps));
+        let list_for_bg = Arc::clone(&data.list);
         let store = Self {
-            apps: Arc::new(RwLock::new(apps.clone())),
+            apps: Arc::new(RwLock::new(data)),
             icons: Arc::new(RwLock::new(HashMap::new())),
-            usage: Arc::new(RwLock::new(usage)),
+            usage: Arc::new(RwLock::new(Arc::new(usage))),
             fingerprint: Arc::new(RwLock::new(fp)),
             refreshing: Arc::new(AtomicBool::new(false)),
             usage_path,
         };
 
-        store.prune_usage(&apps, persist_prune);
-        store.decode_missing_icons_async(apps, on_icons_ready);
+        store.prune_usage(&list_for_bg, persist_prune);
+        store.decode_missing_icons_async(list_for_bg, on_icons_ready);
         store
     }
 
@@ -102,12 +144,13 @@ impl AppStore {
             return false;
         }
 
-        let new_apps = scan_desktop_entries_in(dirs);
+        let new_data = Arc::new(AppData::new(scan_desktop_entries_in(dirs)));
+        let new_apps = Arc::clone(&new_data.list);
         if let Ok(mut g) = self.fingerprint.write() {
             *g = next_fp;
         }
         if let Ok(mut g) = self.apps.write() {
-            *g = new_apps.clone();
+            *g = new_data;
         }
         self.prune_usage(&new_apps, persist_usage);
 
@@ -131,7 +174,7 @@ impl AppStore {
 
     fn decode_missing_icons_async(
         &self,
-        apps: Vec<DesktopApp>,
+        apps: Arc<Vec<DesktopApp>>,
         on_icons_ready: Option<calloop::ping::Ping>,
     ) {
         let icons_bg = self.icons.clone();
@@ -148,7 +191,7 @@ impl AppStore {
             }
             let index = build_icon_index();
             let mut decoded_any = false;
-            for app in apps {
+            for app in apps.iter() {
                 if app.icon_name.is_empty() {
                     continue;
                 }
@@ -164,7 +207,7 @@ impl AppStore {
                     decoded_any = true;
                 }
                 if let Ok(mut g) = icons_bg.write() {
-                    g.insert(app.icon_name, img);
+                    g.insert(app.icon_name.clone(), img);
                 }
             }
             if decoded_any && let Some(ping) = on_icons_ready {
@@ -179,12 +222,13 @@ impl AppStore {
         }
         let valid_ids: HashSet<&str> = apps.iter().map(|a| a.id.as_str()).collect();
         let next = if let Ok(mut g) = self.usage.write() {
-            let before = g.len();
-            g.retain(|id, _| valid_ids.contains(id.as_str()));
-            if g.len() == before {
+            let map = Arc::make_mut(&mut *g);
+            let before = map.len();
+            map.retain(|id, _| valid_ids.contains(id.as_str()));
+            if map.len() == before {
                 return;
             }
-            g.clone()
+            map.clone()
         } else {
             return;
         };
@@ -205,12 +249,18 @@ impl AppStore {
         });
     }
 
-    pub fn snapshot_apps(&self) -> Vec<DesktopApp> {
-        self.apps.read().map(|g| g.clone()).unwrap_or_default()
+    pub fn snapshot_apps(&self) -> Arc<Vec<DesktopApp>> {
+        self.apps
+            .read()
+            .map(|g| Arc::clone(&g.list))
+            .unwrap_or_else(|_| Arc::new(Vec::new()))
     }
 
-    pub fn snapshot_usage(&self) -> HashMap<String, u32> {
-        self.usage.read().map(|g| g.clone()).unwrap_or_default()
+    pub fn snapshot_usage(&self) -> Arc<HashMap<String, u32>> {
+        self.usage
+            .read()
+            .map(|g| Arc::clone(&*g))
+            .unwrap_or_else(|_| Arc::new(HashMap::new()))
     }
 
     pub fn get_icon(&self, icon_name: &str) -> Option<DecodedImage> {
@@ -225,8 +275,9 @@ impl AppStore {
 
     pub fn bump_usage(&self, app_id: &str) {
         let next = if let Ok(mut g) = self.usage.write() {
-            *g.entry(app_id.to_string()).or_insert(0) += 1;
-            g.clone()
+            let map = Arc::make_mut(&mut *g);
+            *map.entry(app_id.to_string()).or_insert(0) += 1;
+            map.clone()
         } else {
             return;
         };
@@ -250,22 +301,13 @@ impl AppStore {
         };
         let guard = self.apps.read().ok()?;
         let find_match = |needle: &str| -> Option<DesktopApp> {
-            let n = needle.trim_end_matches(".desktop").to_lowercase();
-            // 1. exact id or StartupWMClass
-            if let Some(a) = guard.iter().find(|a| {
-                a.id.eq_ignore_ascii_case(&n) || a.startup_wm_class.eq_ignore_ascii_case(&n)
-            }) {
-                return Some(a.clone());
+            let n = needle.trim_end_matches(".desktop");
+            if let Some(&idx) = guard.by_exact.get(n) {
+                return guard.list.get(idx).cloned();
             }
-            // 2. stem match (e.g. com.mitchellh.ghostty -> ghostty)
-            let stem = n.rsplit('.').next().unwrap_or(&n);
-            if let Some(a) = guard.iter().find(|a| {
-                a.id.to_lowercase().ends_with(&format!(".{stem}"))
-                    || a.id.eq_ignore_ascii_case(stem)
-                    || a.name.eq_ignore_ascii_case(stem)
-                    || a.startup_wm_class.eq_ignore_ascii_case(stem)
-            }) {
-                return Some(a.clone());
+            let stem = n.rsplit('.').next().unwrap_or(n);
+            if let Some(&idx) = guard.by_stem.get(stem) {
+                return guard.list.get(idx).cloned();
             }
             None
         };
@@ -454,12 +496,21 @@ fn parse_desktop_file(id: &str, path: &Path) -> Option<DesktopApp> {
         return None;
     }
 
+    let id_str = id.to_string();
+    let id_lower = id_str.to_lowercase();
+    let name_lower = name.to_lowercase();
+    let generic_lower = generic_name.to_lowercase();
+    let keywords_lower = keywords.to_lowercase();
     Some(DesktopApp {
-        id: id.to_string(),
+        id: id_str,
+        id_lower,
         name,
+        name_lower,
         generic_name,
+        generic_lower,
         icon_name: icon,
         keywords,
+        keywords_lower,
         startup_wm_class: wm_class,
         command,
         terminal,
@@ -802,13 +853,13 @@ mod tests {
         let dirs = vec![local_dir.clone(), profile_link.clone()];
         let initial_apps = scan_desktop_entries_in(&dirs);
         let store = AppStore {
-            apps: Arc::new(RwLock::new(initial_apps)),
+            apps: Arc::new(RwLock::new(Arc::new(AppData::new(initial_apps)))),
             icons: Arc::new(RwLock::new(HashMap::new())),
-            usage: Arc::new(RwLock::new(HashMap::from([
+            usage: Arc::new(RwLock::new(Arc::new(HashMap::from([
                 ("alpha".to_string(), 5),
                 ("beta".to_string(), 3),
                 ("stale-gone".to_string(), 9),
-            ]))),
+            ])))),
             fingerprint: Arc::new(RwLock::new(fingerprint_dirs(&dirs))),
             refreshing: Arc::new(AtomicBool::new(false)),
             usage_path: root.join("usage.json"),
@@ -820,7 +871,7 @@ mod tests {
         // 1. Add a new local app
         fs::write(local_dir.join("gamma.desktop"), desktop("Gamma", "gamma")).unwrap();
         assert!(store.refresh_in_dirs(&dirs, false, None));
-        let ids: Vec<String> = store.snapshot_apps().into_iter().map(|a| a.id).collect();
+        let ids: Vec<String> = store.snapshot_apps().iter().map(|a| a.id.clone()).collect();
         assert_eq!(ids, vec!["alpha", "beta", "gamma"]);
         // Stale usage pruned during refresh
         assert!(!store.snapshot_usage().contains_key("stale-gone"));
@@ -832,7 +883,7 @@ mod tests {
         symlink(&gen2, &profile_link).unwrap();
 
         assert!(store.refresh_in_dirs(&dirs, false, None));
-        let ids: Vec<String> = store.snapshot_apps().into_iter().map(|a| a.id).collect();
+        let ids: Vec<String> = store.snapshot_apps().iter().map(|a| a.id.clone()).collect();
         assert_eq!(ids, vec!["alpha", "delta", "gamma"]);
         assert!(store.snapshot_usage().contains_key("alpha"));
         assert!(!store.snapshot_usage().contains_key("beta"));
@@ -844,7 +895,7 @@ mod tests {
         )
         .unwrap();
         assert!(store.refresh_in_dirs(&dirs, false, None));
-        let ids: Vec<String> = store.snapshot_apps().into_iter().map(|a| a.id).collect();
+        let ids: Vec<String> = store.snapshot_apps().iter().map(|a| a.id.clone()).collect();
         assert_eq!(ids, vec!["delta", "gamma"]);
         assert!(!store.snapshot_usage().contains_key("alpha"));
 

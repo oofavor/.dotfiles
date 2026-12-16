@@ -1,19 +1,30 @@
 use super::items::{ctrl_action, ctrl_mode, simple_setting};
-use super::{ItemAction, ItemKind, LauncherItem, LauncherState, SECTIONS, match_section};
+use super::{ItemAction, ItemKind, LauncherItem, LauncherState, SECTIONS};
 use crate::config::theme_swatches;
 use crate::system::SystemAction;
 
 impl LauncherState {
-    pub(super) fn connector_rows(&self, q: &str) -> Vec<LauncherItem> {
+    pub(super) fn wifi_switch(&self) -> LauncherItem {
+        let enabled = self.sys.wifi.enabled;
+        let mut row = simple_setting(
+            if enabled { "Turn Wi-Fi off" } else { "Turn Wi-Fi on" },
+            "", "Network", if enabled { "wifi_off" } else { "wifi" }, enabled,
+            ItemAction::System {
+                action: if enabled { SystemAction::WifiToggle } else { SystemAction::WifiEnable },
+                keep_open: true,
+            },
+        );
+        row.verb = row.name.clone();
+        row
+    }
+
+    pub(super) fn connector_rows(&self) -> Vec<(&'static super::Connector, LauncherItem)> {
         let wifi = &self.sys.wifi;
         let bt = &self.sys.bluetooth;
         let notices = &self.qs.notifications;
         let mut rows = Vec::new();
-        for &(key, alias, title) in SECTIONS {
-            if !q.is_empty() && !key.starts_with(q) && !alias.starts_with(q)
-                && !title.to_lowercase().contains(q) {
-                continue;
-            }
+        for section in SECTIONS {
+            let key = section.key;
             let (icon, status, active): (&str, String, bool) = match key {
                 "wifi" => {
                     let connected = !wifi.active.is_empty();
@@ -86,20 +97,31 @@ impl LauncherState {
                 "ssh" => ("dns", "Hosts and tailnet peers".into(), false),
                 _ => continue,
             };
-            let mut row = ctrl_mode(key, &format!("@{alias}"), title, &status, icon, &format!("@{key} "));
+            let mut row = ctrl_mode(section.id, &format!("@{}", section.alias), section.title,
+                &status, icon, &format!("@{key} "));
+            if self.qs.privacy && matches!(key, "wifi" | "bluetooth" | "audio") {
+                row.detail.clear();
+            }
+            if key == "power" && !self.sys.battery.is_empty() {
+                row.detail = format!("{} · {}", row.detail, self.sys.battery);
+            }
             row.active = active;
-            rows.push(row);
-        }
-        // An exact shortcut must select the same section as its space completion.
-        if let Some(exact) = match_section(q) {
-            rows.sort_by_key(|row| row.key != exact);
+            rows.push((section, row));
         }
         rows
     }
 
     pub(super) fn build_control_items(&self, q: &str) -> Vec<LauncherItem> {
         if self.locked_section.is_empty() {
-            return self.connector_rows(q);
+            let mut rows = self.root_commands(q);
+            if !q.is_empty() {
+                rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+            }
+            let mut out: Vec<_> = rows.into_iter().map(|(row, _)| row).collect();
+            if let Some(level) = self.dynamic_level_item(q) {
+                out.insert(0, level);
+            }
+            return out;
         }
         if matches!(self.locked_section.as_str(), "audio" | "display") {
             return self.build_actions_filtered(q);
@@ -161,27 +183,13 @@ impl LauncherState {
                         "wifi",
                         &format!("{base}connect "),
                     ));
-                    cmds.push(ctrl_action(
-                        "toggle",
-                        "t",
-                        if self.sys.wifi.enabled {
-                            "Turn Wi-Fi off"
-                        } else {
-                            "Turn Wi-Fi on"
-                        },
-                        "",
-                        if self.sys.wifi.enabled {
-                            "wifi_off"
-                        } else {
-                            "wifi"
-                        },
-                        false,
-                        &format!("{base}toggle"),
-                        ItemAction::System {
-                            action: SystemAction::WifiToggle,
-                            keep_open: true,
-                        },
-                    ));
+                    if self.sys.wifi.available {
+                        let mut toggle = self.wifi_switch();
+                        toggle.key = "toggle".into();
+                        toggle.badge = "t".into();
+                        toggle.prefix = format!("{base}toggle");
+                        cmds.push(toggle);
+                    }
                     if !self.sys.wifi.active.is_empty() {
                         cmds.push(ctrl_action(
                             "disconnect",
@@ -196,20 +204,9 @@ impl LauncherState {
                                 keep_open: true,
                             },
                         ));
-                        cmds.push(ctrl_action(
-                            "ip",
-                            "i",
-                            "Copy IP address",
-                            &self.sys.wifi.label,
-                            "content_copy",
-                            false,
-                            &format!("{base}ip"),
-                            ItemAction::System {
-                                action: SystemAction::CopyIp,
-                                keep_open: false,
-                            },
-                        ));
                     }
+                    // The local IPv4 address may come from a wired connection.
+                    cmds.push(copy_ip());
                 }
                 "bluetooth" => {
                     cmds.push(ctrl_mode(
@@ -281,62 +278,11 @@ impl LauncherState {
                         },
                         &format!("{base}profile "),
                     ));
-                    cmds.push(ctrl_action(
-                        "lock",
-                        "l",
-                        "Lock screen",
-                        "",
-                        "lock",
-                        false,
-                        &format!("{base}lock"),
-                        ItemAction::ExecDetached(vec![self.cfg.lock_command.clone()]),
-                    ));
-                    cmds.push(ctrl_action(
-                        "sleep",
-                        "s",
-                        "Suspend",
-                        "",
-                        "bedtime",
-                        false,
-                        &format!("{base}sleep"),
-                        ItemAction::ExecDetached(vec!["systemctl".into(), "suspend".into()]),
-                    ));
-                    cmds.push(ctrl_action(
-                        "restart",
-                        "r",
-                        "Restart",
-                        "",
-                        "restart_alt",
-                        true,
-                        &format!("{base}restart"),
-                        ItemAction::ExecDetached(vec!["systemctl".into(), "reboot".into()]),
-                    ));
-                    cmds.push(ctrl_action(
-                        "shutdown",
-                        "off",
-                        "Shut down",
-                        "",
-                        "power_settings_new",
-                        true,
-                        &format!("{base}shutdown"),
-                        ItemAction::ExecDetached(vec!["systemctl".into(), "poweroff".into()]),
-                    ));
-                    cmds.push(ctrl_action(
-                        "logout",
-                        "out",
-                        "Log out",
-                        "",
-                        "logout",
-                        true,
-                        &format!("{base}logout"),
-                        ItemAction::ExecDetached(vec![
-                            "niri".into(),
-                            "msg".into(),
-                            "action".into(),
-                            "quit".into(),
-                            "--skip-confirmation".into(),
-                        ]),
-                    ));
+                    for (key, alias, item, _) in self.session_commands() {
+                        let title = if key == "lock" { "Lock screen" } else { &item.verb };
+                        cmds.push(ctrl_action(key, alias, title, "", &item.icon, item.confirm,
+                            &format!("{base}{key}"), item.action));
+                    }
                 }
                 _ => {}
             }
@@ -424,17 +370,10 @@ impl LauncherState {
             }
             "wifi" => {
                 if !self.sys.wifi.enabled {
-                    return vec![simple_setting(
-                        "Turn Wi-Fi on",
-                        "Wi-Fi is currently off",
-                        "Enable",
-                        "wifi",
-                        false,
-                        ItemAction::System {
-                            action: SystemAction::WifiEnable,
-                            keep_open: true,
-                        },
-                    )];
+                    let mut enable = self.wifi_switch();
+                    enable.detail = "Wi-Fi is currently off".into();
+                    enable.badge = "Enable".into();
+                    return vec![enable];
                 }
                 self.sys
                     .wifi
@@ -520,27 +459,7 @@ impl LauncherState {
                         } else {
                             op
                         };
-                        let target_id = if d.address.is_empty() {
-                            d.name.clone()
-                        } else {
-                            d.address.clone()
-                        };
-                        let action = match op {
-                            "pair" => SystemAction::BtPair { address: target_id },
-                            "disconnect" => SystemAction::BtDisconnect { address: target_id },
-                            _ => SystemAction::BtConnect { address: target_id },
-                        };
-                        let mut item = simple_setting(
-                            d.display_name(),
-                            detail,
-                            badge,
-                            &d.icon,
-                            false,
-                            ItemAction::System {
-                                action,
-                                keep_open: true,
-                            },
-                        );
+                        let mut item = bluetooth_device_row(d, op, detail, badge);
                         item.active = d.connected;
                         item
                     })
@@ -549,4 +468,26 @@ impl LauncherState {
             _ => Vec::new(),
         }
     }
+}
+
+// Both direct search and the device picker must confirm a disconnect.
+pub(super) fn bluetooth_device_row(
+    device: &crate::system::BtDevice,
+    op: &str,
+    detail: &str,
+    badge: &str,
+) -> LauncherItem {
+    let address = if device.address.is_empty() { device.name.clone() } else { device.address.clone() };
+    let action = match op {
+        "pair" => SystemAction::BtPair { address },
+        "disconnect" => SystemAction::BtDisconnect { address },
+        _ => SystemAction::BtConnect { address },
+    };
+    simple_setting(device.display_name(), detail, badge, &device.icon, op == "disconnect",
+        ItemAction::System { action, keep_open: true })
+}
+
+pub(super) fn copy_ip() -> LauncherItem {
+    ctrl_action("cmd:wifi.copyIp", "i", "Copy IP address", "Local IPv4", "content_copy", false,
+        "@wifi ip", ItemAction::System { action: SystemAction::CopyIp, keep_open: false })
 }

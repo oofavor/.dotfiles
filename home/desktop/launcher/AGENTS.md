@@ -47,9 +47,9 @@ for the current shortcuts, Controls aliases and development commands.
 - `src/render/` computes layout, paints the sheet and records hit targets:
   - `render/mod.rs`: `Renderer`, caches, chrome surface (`ensure_chrome`) and `render_frame` orchestration.
   - `render/layout.rs`: constants, `LogicalRect`, `HitTarget`, `HitMap`, `DisplayEntry`, `SheetLayout`, `compute_layout`, `max_rows`, `sheet_top`.
-  - `render/header.rs`: top search/input bar, breadcrumbs, mode badge and inline actions.
+  - `render/header.rs`: search input, back navigation and nested control paths.
   - `render/rows.rs`: body list pane, selection/hover pills, section headers, row icons/meta/text, level bars and scrollbar.
-  - `render/footer.rs`: Neovim/lualine statusline footer, mode badges and shortcut hints.
+  - `render/footer.rs`: compact utility icons, contextual hints and action labels.
   - `render/preview.rs`: split preview pane (`PreviewArea`) for themes, clipboard, calc, notices and general items.
   - `render/preview_file.rs`: file/directory/image/text split preview.
   - `render/overlays.rs`: `Ctrl+/` help overlay, `Alt+Enter` action menu panel and `draw_keycap_mono`.

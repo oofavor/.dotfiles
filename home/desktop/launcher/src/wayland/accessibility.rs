@@ -92,11 +92,23 @@ impl Surface {
                 if panel.len() == 0 {
                     status = panel.empty_message().into();
                 }
+            } else if let Some(notice) = &state.action_notice {
+                edit.set_role(Role::ListBox);
+                edit.set_label(format!("Actions for {}", if notice.summary.is_empty() {
+                    &notice.sender
+                } else {
+                    &notice.summary
+                }));
             } else {
-                edit.set_label(format!("Search {}", state.heading()));
+                edit.set_label(state.mode_label());
                 edit.set_value(state.input.clone());
                 if state.items.is_empty() {
                     status = state.empty_message();
+                } else if let Some(item) = state.items.get(state.selected)
+                    && item.kind == crate::state::ItemKind::Hint
+                {
+                    // Noninteractive calculator feedback has no row hit target.
+                    status = item.name.clone();
                 }
             }
             let mut nodes = vec![];
@@ -126,23 +138,22 @@ impl Surface {
                         let Some(p) = &state.panel else { continue };
                         let Some(choice) = p.choice(*i) else { continue };
                         selected = p.selected == *i;
-                        if p.confirming {
+                        if selected && p.confirming {
                             format!("Confirm {}", choice.label)
                         } else {
                             choice.label.clone()
                         }
                     }
                     HitTarget::TogglePanel => "Toggle actions".into(),
+                    HitTarget::ConfirmDelete => {
+                        action = state.items.get(state.selected).map(|i| i.action.clone());
+                        "Confirm delete".into()
+                    }
                     HitTarget::ToggleHelp => "Toggle keyboard shortcuts".into(),
                     HitTarget::TogglePreview => "Toggle preview".into(),
+                    HitTarget::Back if state.pending_network.is_some() || !state.armed.is_empty() => "Cancel".into(),
+                    HitTarget::PanelBack if state.panel.as_ref().is_some_and(|p| p.confirming) => "Cancel".into(),
                     HitTarget::Back | HitTarget::PanelBack => "Back".into(),
-                    HitTarget::Breadcrumb(i) => format!(
-                        "Go to {}",
-                        state
-                            .context_path()
-                            .get(*i)
-                            .map_or("search", String::as_str)
-                    ),
                     HitTarget::ClearInput => "Clear search".into(),
                     HitTarget::TogglePasswordVis => if state.show_password {
                         "Hide password"
@@ -182,7 +193,12 @@ impl Surface {
                 ));
                 node.add_action(Action::Click);
                 if selected {
-                    status = control.label.clone();
+                    status = if state.panel.is_some() || state.armed.is_empty() {
+                        control.label.clone()
+                    } else {
+                        let key = if state.armed == "Delete" { "Shift+Enter" } else { "Enter" };
+                        format!("{}. {} with {key}. Ctrl+H to cancel.", control.label, state.primary_action_label())
+                    };
                     edit.set_active_descendant(id);
                 }
                 root.push_child(id);

@@ -1,7 +1,6 @@
-use super::match_section;
+use super::{Connector, section};
 use crate::apps::DesktopApp;
 use crate::config::{Rgba, ThemeSwatch};
-use crate::fuzzy::fuzzy_score;
 use crate::levels::LevelKind;
 use crate::qs_ipc::QsNotice;
 use crate::sources::{SshEntry, TmuxEntry};
@@ -11,7 +10,6 @@ use crate::system::SystemAction;
 pub enum Mode {
     Search,
     Windows,
-    Actions,
     Calc,
     Run,
     Note,
@@ -32,7 +30,6 @@ impl Mode {
             "?" => Mode::Files,
             "@" => Mode::Controls,
             "windows" => Mode::Windows,
-            "actions" => Mode::Actions,
             _ => Mode::Search,
         }
     }
@@ -165,11 +162,16 @@ impl LauncherItem {
         }
     }
 
+    pub(crate) fn destination(&self) -> Option<&'static Connector> {
+        let ItemAction::EnterPrefix(path) = &self.action else { return None };
+        section(path.strip_prefix('@')?.trim())
+    }
+
     pub fn connector(&self) -> Option<&'static str> {
         match &self.action {
-            ItemAction::EnterPrefix(p) => match_section(p.strip_prefix('@')?),
+            ItemAction::EnterPrefix(_) => self.destination().map(|c| c.key),
             ItemAction::QsCall { target: "toggles", func: "nightLight", .. } => Some("display"),
-            ItemAction::QsCall { target: "notifications", .. } => Some("notifications"),
+            // Focus and DND are standalone commands, not inbox entries.
             ItemAction::System { action, .. } => match action {
                 SystemAction::WifiToggle
                 | SystemAction::WifiEnable
@@ -204,7 +206,22 @@ impl LauncherItem {
         }
     }
 
-    pub(super) fn command_score(&self, q: &str, words: &str) -> Option<f64> {
+    // Only explicit level/rate syntax can bypass a connector during discovery.
+    // Never use fuzzy scores to opt a device action into top-level search.
+    pub(super) fn direct_shortcut(&self, q: &str) -> bool {
+        match self.action {
+            ItemAction::AdjustLevel { kind, .. } => !matches!(q, "audio" | "sound")
+                && crate::levels::level_keyword(q) == Some(kind),
+            ItemAction::DisplaySetRefresh { rate } => {
+                let value = q.strip_suffix("hz").unwrap_or(q).trim();
+                rate != 0 && value.parse::<i32>().ok() == Some((rate + 500) / 1000)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn command_score(&self, pq: &crate::fuzzy::PreparedQuery<'_>, words: &str) -> Option<f64> {
+        let q = pq.raw();
         if let ItemAction::AdjustLevel { kind, .. } = self.action
             && !matches!(q, "audio" | "sound") && crate::levels::level_keyword(q) == Some(kind)
         {
@@ -217,7 +234,10 @@ impl LauncherItem {
         // Connector prefixes beat app usage and open windows, but never an explicit alias.
         if q.len() >= 2 && matches!(self.action, ItemAction::EnterPrefix(_))
             && let Some(section) = self.connector()
-            && (section.starts_with(q) || self.name.to_lowercase().starts_with(q)
+            && (section.starts_with(q)
+                || self.name.len() >= q.len()
+                    && self.name.is_char_boundary(q.len())
+                    && self.name[..q.len()].eq_ignore_ascii_case(q)
                 || self.badge.strip_prefix('@') == Some(q)
                 || (section == "tms" && "tmux".starts_with(q)))
         {
@@ -234,7 +254,12 @@ impl LauncherItem {
                 return Some(0.);
             }
         }
-        fuzzy_score(q, &[&self.name, &self.verb, words, &self.detail])
+        // Status strings (SSID, battery, device, song, etc.) are not search terms.
+        if self.kind == ItemKind::Command {
+            pq.score_raw(&[&self.display_title(), &self.name, &self.verb, words])
+        } else {
+            pq.score_raw(&[&self.name, &self.verb, words])
+        }
     }
 
     pub fn display_title(&self) -> String {

@@ -24,7 +24,7 @@ pub struct TmuxEntry {
     pub window_id: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(PartialEq, Clone, Debug)]
 pub struct SshEntry {
     pub is_tailnet: bool,
     pub online: bool,
@@ -359,19 +359,54 @@ pub fn probe_ssh() -> Vec<SshEntry> {
     out
 }
 
-#[derive(Clone, Debug)]
+#[derive(PartialEq, Clone, Debug)]
 pub struct FileEntry {
     pub name: String,
+    pub name_lower: String,
     pub rel_path: String,
+    pub rel_path_lower: String,
     pub parent_rel: String,
     pub abs_path: String,
     pub is_dir: bool,
     pub is_text: bool,
     pub ext: String,
+    pub ext_lower: String,
+    pub depth: u16,
+}
+
+impl FileEntry {
+    pub fn new(
+        name: String,
+        rel_path: String,
+        parent_rel: String,
+        abs_path: String,
+        is_dir: bool,
+        is_text: bool,
+        ext: String,
+    ) -> Self {
+        let name_lower = name.to_lowercase();
+        let rel_path_lower = rel_path.to_lowercase();
+        let ext_lower = ext.to_ascii_lowercase();
+        let depth = rel_path.bytes().filter(|&b| b == b'/').count().min(u16::MAX as usize) as u16;
+        Self {
+            name,
+            name_lower,
+            rel_path,
+            rel_path_lower,
+            parent_rel,
+            abs_path,
+            is_dir,
+            is_text,
+            ext,
+            ext_lower,
+            depth,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum FilePreviewContent {
+    Unavailable,
     Text {
         lines: Vec<String>,
         total_bytes: u64,
@@ -530,15 +565,15 @@ fn build_file_entry(abs: &str, home: &str, is_dir: bool) -> Option<FileEntry> {
             .to_string()
     };
     let is_text = !is_dir && is_text_file(&name, &ext);
-    Some(FileEntry {
+    Some(FileEntry::new(
         name,
         rel_path,
         parent_rel,
-        abs_path: clean.to_string(),
+        clean.to_string(),
         is_dir,
         is_text,
         ext,
-    })
+    ))
 }
 
 fn run_fd_scan(fd_bin: &str, root: &str, max_depth: &str, max_results: &str) -> Vec<String> {
@@ -588,17 +623,25 @@ pub fn probe_files(fd_bin: &str) -> Vec<FileEntry> {
         return Vec::new();
     }
 
-    let mut raw_paths = Vec::with_capacity(2048);
     let dotfiles = format!("{home}/.dotfiles");
-    if Path::new(&dotfiles).is_dir() {
-        raw_paths.extend(run_fd_scan(fd_bin, &dotfiles, "5", "1000"));
-    }
-    raw_paths.extend(run_fd_scan(fd_bin, &home, "5", "3000"));
+    let has_dotfiles = Path::new(&dotfiles).is_dir();
+    let (dot_paths, home_paths) = std::thread::scope(|s| {
+        let dot_handle = has_dotfiles
+            .then(|| s.spawn(|| run_fd_scan(fd_bin, &dotfiles, "5", "1000")));
+        let home_paths = run_fd_scan(fd_bin, &home, "5", "3000");
+        let dot_paths = dot_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        (dot_paths, home_paths)
+    });
+    let mut raw_paths = Vec::with_capacity(dot_paths.len() + home_paths.len());
+    raw_paths.extend(dot_paths);
+    raw_paths.extend(home_paths);
 
     // Fallback when fd is unavailable: bounded shallow scan of $HOME + ~/.dotfiles.
     if raw_paths.is_empty() {
         let mut stack = vec![(Path::new(&home).to_path_buf(), 0usize)];
-        if Path::new(&dotfiles).is_dir() {
+        if has_dotfiles {
             stack.push((Path::new(&dotfiles).to_path_buf(), 0usize));
         }
         while let Some((dir, depth)) = stack.pop() {
@@ -646,21 +689,17 @@ pub fn read_file_preview(cfg: &AppConfig, abs_path: &str) -> Option<FilePreviewC
     let path = Path::new(abs_path);
     let meta = fs::metadata(path).ok()?;
     if meta.is_dir() {
-        let mut entries = Vec::new();
-        let mut total_count = 0usize;
-        if let Ok(rd) = fs::read_dir(path) {
-            let mut all: Vec<(String, bool)> = rd
-                .flatten()
-                .map(|e| {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                    (name, is_dir)
-                })
-                .collect();
-            total_count = all.len();
-            all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-            entries = all.into_iter().take(96).collect();
-        }
+        let mut all: Vec<(String, bool)> = fs::read_dir(path).ok()?
+            .flatten()
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                (name, is_dir)
+            })
+            .collect();
+        let total_count = all.len();
+        all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        let entries = all.into_iter().take(96).collect();
         return Some(FilePreviewContent::Directory {
             entries,
             total_count,

@@ -41,7 +41,7 @@ impl CompositorHandler for DaemonApp {
         if new_factor > 0 && new_factor != self.scale {
             self.scale = new_factor;
             if self.state.open {
-                self.dirty = true;
+                self.mark_content_dirty();
                 self.redraw();
             }
         }
@@ -86,7 +86,7 @@ impl CompositorHandler for DaemonApp {
         {
             self.scale = info.scale_factor;
             if self.state.open {
-                self.dirty = true;
+                self.mark_content_dirty();
                 self.redraw();
             }
         }
@@ -152,6 +152,10 @@ impl LayerShellHandler for DaemonApp {
             }
             win.configured = true;
             win.scrim = None;
+            win.blur_bounds = None;
+            win.last_sub_pos = None;
+            win.last_blitted_opacity = None;
+            win.content_dirty = true;
         }
         if self.state.open {
             self.redraw();
@@ -215,7 +219,7 @@ impl KeyboardHandler for DaemonApp {
         _raw: &[u32],
         _keysyms: &[Keysym],
     ) {
-        if let Some(w) = &mut self.window { w.access.adapter.update_window_focus_state(true); }
+        self.access.adapter.update_window_focus_state(true);
     }
 
     fn leave(
@@ -226,7 +230,7 @@ impl KeyboardHandler for DaemonApp {
         _surface: &WlSurface,
         _serial: u32,
     ) {
-        if let Some(w) = &mut self.window { w.access.adapter.update_window_focus_state(false); }
+        self.access.adapter.update_window_focus_state(false);
         self.cancel_repeat();
     }
 
@@ -261,7 +265,8 @@ impl KeyboardHandler for DaemonApp {
             ))
             || (self.modifiers.alt && matches!(cmd_key, Keysym::p | Keysym::h));
         if self.state.open
-            && !self.state.show_help
+            // Delete dismisses a notification, not a character, in the inbox.
+            && !(event.keysym == Keysym::Delete && self.state.inbox())
             && help == self.state.show_help
             && !non_repeat_chord
             && is_repeatable(event.keysym, before, self.state.mode())
@@ -344,9 +349,18 @@ impl Dispatch<ExtBackgroundEffectManagerV1, ()> for DaemonApp {
         _: &QueueHandle<Self>,
     ) {
         if let effects::Event::Capabilities { flags } = event {
-            app.renderer.glass = u32::from(flags) & effects::Capability::Blur.bits() != 0;
+            let glass = u32::from(flags) & effects::Capability::Blur.bits() != 0;
+            let changed = app.renderer.glass != glass;
+            app.renderer.glass = glass;
             if app.state.open {
-                app.redraw();
+                if changed {
+                    app.mark_content_dirty();
+                    app.redraw();
+                }
+            } else if changed {
+                let layout = crate::render::compute_layout(&app.state, 1280, 800);
+                app.renderer
+                    .prewarm_chrome(&app.state, &layout, app.scale.max(1) as f32);
             }
         }
     }

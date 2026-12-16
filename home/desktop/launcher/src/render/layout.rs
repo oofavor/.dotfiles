@@ -6,12 +6,13 @@ pub const SHADOW_PAD_TOP: i32 = 16;
 const SHADOW_PAD_BOTTOM: i32 = 36;
 
 pub const MIN_PREVIEW_WIDTH: i32 = 560;
-pub const CORNER_RADIUS: f32 = 14.0;
-pub(super) const INPUT_H: i32 = 52;
-pub(super) const FOOTER_H: i32 = 34;
+pub const CORNER_RADIUS: f32 = 28.0;
+pub(super) const INPUT_H: i32 = 66;
+pub(super) const FOOTER_H: i32 = 48;
 pub(super) const FIRST_HEADER_H: i32 = 26;
 pub(super) const SUB_HEADER_H: i32 = 26;
-pub(super) const LIST_BOTTOM_PAD: i32 = 6;
+pub(super) const LIST_BOTTOM_PAD: i32 = 8;
+pub(super) const LIST_TOP_PAD: i32 = 6;
 
 #[derive(Clone, Copy, Debug)]
 pub struct LogicalRect {
@@ -37,7 +38,6 @@ pub enum HitTarget {
     PanelBack,
     PanelRow(usize),
     Back,
-    Breadcrumb(usize),
     ClearInput,
     TogglePasswordVis,
     Row(usize),
@@ -48,6 +48,7 @@ pub enum HitTarget {
         w: f32,
     },
     ActivateSelected,
+    ConfirmDelete,
     ToggleActions,
 }
 
@@ -88,9 +89,16 @@ pub struct SheetLayout {
 }
 
 impl SheetLayout {
+    pub fn panel_capacity(&self) -> usize {
+        ((self.footer_y - INPUT_H - 96) / 30).clamp(1, 7) as usize
+    }
+
     pub fn help_grid(&self) -> (usize, usize) {
         let height = (self.footer_y - INPUT_H - 2 - 24).max(120);
-        (((height - 42) / 23).max(1) as usize, if self.sheet_w >= 656 { 2 } else { 1 })
+        (
+            ((height - 42) / 23).max(1) as usize,
+            if self.sheet_w >= 656 { 2 } else { 1 },
+        )
     }
 
     pub fn list_w(&self) -> i32 {
@@ -98,7 +106,7 @@ impl SheetLayout {
     }
 
     pub fn row_y(&self, index: usize, row_h: f32) -> Option<f32> {
-        let mut y = (SHADOW_PAD_TOP + INPUT_H + 1) as f32;
+        let mut y = (SHADOW_PAD_TOP + INPUT_H + 1 + LIST_TOP_PAD) as f32;
         for entry in &self.entries {
             y += match entry {
                 DisplayEntry::Header { is_first: true, .. } => FIRST_HEADER_H as f32,
@@ -113,11 +121,7 @@ impl SheetLayout {
 
 fn group_title(state: &LauncherState, item: &LauncherItem) -> &'static str {
     if state.controls_root() {
-        match item.key.as_str() {
-            "wifi" | "bluetooth" => "Connectivity",
-            "tms" | "ssh" => "Developer",
-            _ => "System",
-        }
+        item.destination().map_or("Commands", |c| c.group)
     } else if state.prefs.favorites.contains(&item.key)
         && (item.kind != ItemKind::Window
             || state
@@ -127,6 +131,8 @@ fn group_title(state: &LauncherState, item: &LauncherItem) -> &'static str {
                 .is_some_and(|first| first.action == item.action))
     {
         "Favorites"
+    } else if item.destination().is_some() {
+        "Frequent controls"
     } else if item.kind == ItemKind::Window {
         "Open Windows"
     } else {
@@ -154,16 +160,6 @@ fn build_display_entries(state: &LauncherState, visible_rows: usize) -> Vec<Disp
                 });
                 last_group = Some(group);
             }
-        } else if entries.is_empty() {
-            let title = if state.controls_root() {
-                "Matches".into()
-            } else {
-                state.heading()
-            };
-            entries.push(DisplayEntry::Header {
-                title,
-                is_first: true,
-            });
         }
         entries.push(DisplayEntry::Row(index));
     }
@@ -178,27 +174,33 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
     if state.pending_network.is_some() {
         return 60;
     }
-    (screen_h - sheet_top(state, screen_h) - INPUT_H - FOOTER_H - 2 - 20).clamp(140, 384)
+    // Allow all nine controls to fit even when a fourth group scrolls into view.
+    let max_body = LIST_TOP_PAD + FIRST_HEADER_H + 3 * SUB_HEADER_H + 9 * 36 + LIST_BOTTOM_PAD;
+    (screen_h - sheet_top(state, screen_h) - INPUT_H - FOOTER_H - 2 - 20).clamp(140, max_body)
 }
 
 pub fn max_rows(state: &LauncherState, screen_h: i32) -> usize {
     // Keep page size stable while scrolling across group boundaries.
-    let mut headers = FIRST_HEADER_H;
+    let mut headers = 0;
     if grouped(state) {
-        headers += SUB_HEADER_H
-            * state
-                .items
-                .windows(2)
-                .filter(|pair| group_title(state, &pair[0]) != group_title(state, &pair[1]))
-                .count() as i32;
+        headers = FIRST_HEADER_H
+            + SUB_HEADER_H
+                * state
+                    .items
+                    .windows(2)
+                    .filter(|pair| group_title(state, &pair[0]) != group_title(state, &pair[1]))
+                    .count() as i32;
     }
-    ((body_height(state, screen_h) - headers - LIST_BOTTOM_PAD) / state.active_row_height()).max(1)
-        as usize
+    ((body_height(state, screen_h) - headers - LIST_TOP_PAD - LIST_BOTTOM_PAD)
+        / state.active_row_height())
+    .max(1) as usize
 }
 
 pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> SheetLayout {
-    let sheet_w = 780.min((screen_w - 32).max(320));
-    let preview_w = if state.preview_visible() && sheet_w >= MIN_PREVIEW_WIDTH {
+    let preview = state.preview_visible() && !state.show_help;
+    // A preview divides the existing sheet; it never resizes the surface.
+    let sheet_w = (screen_w - 32).clamp(320, 840);
+    let preview_w = if preview && sheet_w >= MIN_PREVIEW_WIDTH {
         (sheet_w as f32 * 0.41).round() as i32
     } else {
         0
@@ -210,6 +212,7 @@ pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> Sh
         .saturating_sub(state.scroll_offset)
         .min(max_rows);
     let entries = build_display_entries(state, visible_rows);
+    // Keep the surface and cached chrome stable as the result count changes.
     let body_h = body_height(state, screen_h);
     let footer_y = INPUT_H + 1 + body_h + 1;
     let sheet_h = footer_y + FOOTER_H;

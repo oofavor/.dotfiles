@@ -17,6 +17,7 @@ impl Renderer {
         state: &LauncherState,
         layout: &SheetLayout,
         scale: f32,
+        frame: &crate::motion::Frame,
     ) {
         let t = &state.theme;
         let sans = self.sans_family.clone();
@@ -70,11 +71,14 @@ impl Renderer {
         let count = if bindings.is_empty() { "0".into() } else {
             format!("{}–{}/{}", first + 1, last, bindings.len())
         };
-        let title = if state.help_query.is_empty() { "Find shortcuts…".into() }
-            else { state.help_query.clone() };
-        let (title, _) = self.elide_text(&title, &sans, 13., Weight::MEDIUM, w - 105.);
-        self.draw_text(pm, scale, &title, &sans, 13., Weight::MEDIUM, Style::Normal,
-            None, t.fg, x + 12., y + 7., w - 105., true);
+        let empty = state.help_query.is_empty();
+        let caret = self.draw_input(
+            pm, scale,
+            if empty { "Find shortcuts…" } else { &state.help_query },
+            state.help_query.len(), 13., if empty { t.dim } else { t.fg },
+            x + 14., y + 7., w - 105.,
+        );
+        self.draw_caret(pm, scale, caret, y + 7., 2., 16., t.text_strong.alpha(frame.caret));
         self.draw_text(pm, scale, &count, &mono, 11., Weight::MEDIUM, Style::Normal,
             None, t.accent, x + w - 82., y + 8., 76., true);
         fill_rect(pm, scale, x + 1., y + 30., w - 2., 1., t.fg.alpha(0.09));
@@ -83,10 +87,12 @@ impl Renderer {
                 Style::Normal, None, t.dim, x + 12., y + 42., w - 24., true);
         }
         let column_w = (w - 12.) / columns as f32;
+        // Balance a short final page instead of leaving one column half empty.
+        let per_column = (last - first).div_ceil(columns).max(1);
         for (i, &(_, key, label)) in bindings[first..last].iter().enumerate() {
-            let cx = x + 12. + (i / rows) as f32 * column_w;
-            let cy = y + 36. + (i % rows) as f32 * 23.;
-            let kw = self.measure_text(key, &mono, 10.5, Weight::MEDIUM, None) + 10.;
+            let cx = x + 12. + (i / per_column) as f32 * column_w;
+            let cy = y + 36. + (i % per_column) as f32 * 23.;
+            let kw = self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None) + 10.;
             self.draw_keycap_mono(pm, scale, cx, cy, kw, 18., 3.5, t.accent.alpha(0.1),
                 t.accent.alpha(0.22), key, 10.5, t.accent);
             self.draw_text(pm, scale, label, &sans, 11.5, Weight::NORMAL, Style::Normal,
@@ -111,9 +117,9 @@ impl Renderer {
         let width = (layout.sheet_w as f32 - 24.0).min(340.0);
         let x = SHADOW_PAD_X as f32 + layout.sheet_w as f32 - width - 10.0;
         let bottom = (SHADOW_PAD_TOP + layout.footer_y) as f32 - 8.0 + frame.panel_offset;
-        let capacity = ((layout.footer_y - INPUT_H - 96) / 30).clamp(1, 7) as usize;
+        let capacity = layout.panel_capacity();
         let count = panel.len().clamp(1, capacity);
-        let first = panel.selected.saturating_sub(count - 1);
+        let first = panel.viewport_start(capacity);
         let height = 74.0 + count as f32 * row_h;
         let y = bottom - height;
         let surface = t.panel_bg.mix(t.fg, if t.is_light { 0.015 } else { 0.065 });
@@ -152,7 +158,7 @@ impl Renderer {
         ));
 
         let hdr = panel.title.to_uppercase();
-        let (title, _) = self.elide_text(&hdr, &mono, 10.0, Weight::BOLD, width - 72.0);
+        let (title, _) = self.elide_text(scale, &hdr, &mono, 10.0, Weight::BOLD, width - 72.0);
         self.draw_text(
             pm,
             scale,
@@ -263,7 +269,7 @@ impl Renderer {
                 74.0
             };
             let available = width - 40.0 - right;
-            let (label, _) = self.elide_text(&label, &font, 12.5, Weight::MEDIUM, available);
+            let (label, _) = self.elide_text(scale, &label, &font, 12.5, Weight::MEDIUM, available);
             self.draw_text(
                 pm,
                 scale,
@@ -357,14 +363,14 @@ impl Renderer {
             bottom - 26.5,
             available,
         );
-        fill_rect(
+        self.draw_caret(
             pm,
             scale,
             caret_x,
             bottom - 27.0,
             2.0,
             16.0,
-            t.accent.alpha(frame.caret),
+            t.text_strong.alpha(frame.caret),
         );
     }
 
@@ -397,7 +403,7 @@ impl Renderer {
             border,
         );
         let fam = self.mono_code_family.clone();
-        let tw = self.measure_text(label, &fam, font_size, Weight::MEDIUM, None);
+        let tw = self.measure_text(scale, label, &fam, font_size, Weight::MEDIUM, None);
         let lh = (font_size * 1.25).round();
         self.draw_text(
             pixmap,

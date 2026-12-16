@@ -2,9 +2,8 @@ use super::Renderer;
 use super::layout::{
     HitMap, HitTarget, INPUT_H, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout,
 };
-use super::primitives::{fill_rect, fill_rounded_rect, stroke_rounded_rect};
-use crate::config::Rgba;
-use crate::state::{ItemKind, LauncherState};
+use super::primitives::fill_rounded_rect;
+use crate::state::{LauncherState, Mode};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
@@ -23,179 +22,43 @@ impl Renderer {
         let sw = layout.sheet_w as f32;
         let t = &state.theme;
         let armed = !state.armed.is_empty();
-        let mono = self.mono_code_family.clone();
-        let placeholder_col = if t.is_light {
-            Rgba::from_hex("#74716b")
-        } else {
-            Rgba::from_hex("#a1a1ab")
-        };
-
-        // ── 1. Top Search / Input Bar (52pt, Telescope × fzf) ────────────
+        let sans = self.sans_family.clone();
+        let placeholder_col = t.dim;
         let input_h = INPUT_H as f32;
-        let mut cx = ox + 16.0;
-        let right_edge = ox + sw - 14.0;
-
-        // Leading back button when inside a sub-mode or password prompt
+        let cy = oy + input_h * 0.5;
+        let mut input_right = ox + sw - 16.;
+        let cx = ox + 55.;
         if state.can_step_back() {
-            let btn_rect = LogicalRect {
-                x: ox + 12.0,
-                y: oy + (input_h - 24.0) * 0.5,
-                w: 24.0,
-                h: 24.0,
+            let leading = LogicalRect {
+                x: ox + 15.,
+                y: cy - 15.,
+                w: 30.,
+                h: 30.,
             };
-            let btn_bg = if state.hovered_back {
-                t.fg.alpha(if t.is_light { 0.09 } else { 0.11 })
-            } else {
-                t.fg.alpha(if t.is_light { 0.045 } else { 0.055 })
-            };
-            fill_rounded_rect(
-                pixmap, scale, btn_rect.x, btn_rect.y, btn_rect.w, btn_rect.h, 5.0, btn_bg,
-            );
-            self.draw_icon_centered(
-                pixmap,
-                scale,
-                "arrow_back",
-                14.5,
-                btn_rect.x + 12.0,
-                btn_rect.y + 12.0,
-                if armed {
-                    t.bar_alert
-                } else if state.hovered_back {
-                    t.fg
-                } else {
-                    t.dim
-                },
-            );
-            hits.targets.push((btn_rect, HitTarget::Back));
-            cx = btn_rect.x + btn_rect.w + 8.0;
-        }
-
-        // Path-style monospace breadcrumbs (e.g. `@ / wi-fi / connect`)
-        let path_crumbs = state.context_path();
-        if !path_crumbs.is_empty() {
-            for (idx, seg) in path_crumbs.iter().enumerate() {
-                if idx > 0 {
-                    let slash_w = self.measure_text("/", &mono, 12.0, Weight::NORMAL, None);
-                    self.draw_text(
-                        pixmap,
-                        scale,
-                        "/",
-                        &mono,
-                        12.0,
-                        Weight::NORMAL,
-                        Style::Normal,
-                        None,
-                        t.dim.alpha(0.55),
-                        cx,
-                        oy + (input_h - 15.0) * 0.5,
-                        slash_w + 2.0,
-                        false,
-                    );
-                    cx += slash_w + 6.0;
-                }
-                let (elided, tw) = self.elide_text(seg, &mono, 12.0, Weight::MEDIUM, 150.0);
-                let is_root = idx == 0;
-                let ch = 22.0;
-                let cy = oy + (input_h - ch) * 0.5;
-                if is_root {
-                    let cw = tw + 12.0;
-                    fill_rounded_rect(
-                        pixmap,
-                        scale,
-                        cx,
-                        cy,
-                        cw,
-                        ch,
-                        4.5,
-                        t.accent.alpha(if t.is_light { 0.11 } else { 0.14 }),
-                    );
-                    stroke_rounded_rect(
-                        pixmap,
-                        scale,
-                        cx + 0.5,
-                        cy + 0.5,
-                        cw - 1.0,
-                        ch - 1.0,
-                        4.0,
-                        1.0,
-                        t.accent.alpha(if t.is_light { 0.24 } else { 0.28 }),
-                    );
-                    self.draw_text(
-                        pixmap,
-                        scale,
-                        &elided,
-                        &mono,
-                        12.0,
-                        Weight::MEDIUM,
-                        Style::Normal,
-                        None,
-                        t.accent,
-                        cx + 6.0,
-                        cy + (ch - 15.0) * 0.5,
-                        cw - 12.0,
-                        false,
-                    );
-                    hits.targets.push((
-                        LogicalRect {
-                            x: cx,
-                            y: cy,
-                            w: cw,
-                            h: ch,
-                        },
-                        HitTarget::Breadcrumb(idx),
-                    ));
-                    cx += cw + 6.0;
-                } else {
-                    let cw = tw + 4.0;
-                    let col = if idx + 1 == path_crumbs.len() {
-                        t.fg
-                    } else {
-                        t.dim
-                    };
-                    self.draw_text(
-                        pixmap,
-                        scale,
-                        &elided,
-                        &mono,
-                        12.0,
-                        Weight::MEDIUM,
-                        Style::Normal,
-                        None,
-                        col,
-                        cx + 2.0,
-                        cy + (ch - 15.0) * 0.5,
-                        tw + 2.0,
-                        false,
-                    );
-                    hits.targets.push((
-                        LogicalRect {
-                            x: cx,
-                            y: cy,
-                            w: cw,
-                            h: ch,
-                        },
-                        HitTarget::Breadcrumb(idx),
-                    ));
-                    cx += cw + 6.0;
-                }
+            if state.hovered_back {
+                fill_rounded_rect(
+                    pixmap,
+                    scale,
+                    leading.x,
+                    leading.y,
+                    leading.w,
+                    leading.h,
+                    6.,
+                    t.fg.alpha(0.08),
+                );
             }
-            cx += 2.0;
+            hits.targets.push((leading, HitTarget::Back));
         }
-
-        let prompt_col = if armed { t.bar_alert } else { t.accent };
         self.draw_icon_centered(
             pixmap,
             scale,
-            "chevron_right",
-            19.0,
-            cx + 5.0,
-            oy + input_h * 0.5,
-            prompt_col,
+            state.mode_icon(),
+            24.,
+            ox + 30.,
+            cy,
+            if armed { t.bar_alert } else { t.dim },
         );
-        cx += 18.0;
 
-        // Right side of input bar (right-to-left): Eye / Clear × / Split Preview toggle / fzf N/M counter
-        let mut input_right = right_edge;
         if state.pending_network.is_some() {
             let eye_rect = LogicalRect {
                 x: input_right - 26.0,
@@ -219,61 +82,12 @@ impl Renderer {
             hits.targets.push((eye_rect, HitTarget::TogglePasswordVis));
             input_right = eye_rect.x - 8.0;
         } else {
-            if layout.sheet_w >= super::layout::MIN_PREVIEW_WIDTH && state.can_preview() && !state.show_help {
-                // Split preview toggle button (p / Alt+P)
-                let prev_rect = LogicalRect {
-                    x: input_right - 24.0,
-                    y: oy + (input_h - 24.0) * 0.5,
-                    w: 24.0,
-                    h: 24.0,
-                };
-                let prev_active = layout.preview_w > 0;
-                fill_rounded_rect(
-                    pixmap,
-                    scale,
-                    prev_rect.x,
-                    prev_rect.y,
-                    prev_rect.w,
-                    prev_rect.h,
-                    5.0,
-                    if prev_active {
-                        t.accent.alpha(if t.is_light { 0.14 } else { 0.18 })
-                    } else {
-                        t.fg.alpha(if t.is_light { 0.04 } else { 0.05 })
-                    },
-                );
-                if prev_active {
-                    stroke_rounded_rect(
-                        pixmap,
-                        scale,
-                        prev_rect.x + 0.5,
-                        prev_rect.y + 0.5,
-                        prev_rect.w - 1.0,
-                        prev_rect.h - 1.0,
-                        4.5,
-                        1.0,
-                        t.accent.alpha(0.35),
-                    );
-                }
-                self.draw_icon_centered(
-                    pixmap,
-                    scale,
-                    "vertical_split",
-                    14.5,
-                    prev_rect.x + 12.0,
-                    prev_rect.y + 12.0,
-                    if prev_active { t.accent } else { t.dim },
-                );
-                hits.targets.push((prev_rect, HitTarget::TogglePreview));
-                input_right = prev_rect.x - 8.0;
-
-            }
             if !state.input.is_empty() && state.action_notice.is_none() {
                 let clr_rect = LogicalRect {
-                    x: input_right - 22.0,
-                    y: oy + (input_h - 22.0) * 0.5,
-                    w: 22.0,
-                    h: 22.0,
+                    x: input_right - 26.0,
+                    y: oy + (input_h - 26.0) * 0.5,
+                    w: 26.0,
+                    h: 26.0,
                 };
                 if state.hovered_clear {
                     fill_rounded_rect(
@@ -292,15 +106,18 @@ impl Renderer {
                     scale,
                     "close",
                     14.5,
-                    clr_rect.x + 11.0,
-                    clr_rect.y + 11.0,
+                    clr_rect.x + 13.0,
+                    clr_rect.y + 13.0,
                     (if state.hovered_clear { t.fg } else { t.dim }).alpha(frame.clear),
                 );
                 hits.targets.push((clr_rect, HitTarget::ClearInput));
                 input_right = clr_rect.x - 8.0;
             }
 
-            if state.is_loading() || state.scanning_wifi || state.discovering_bt {
+            if !state.items.is_empty()
+                && input_right - cx > 220.
+                && (state.is_loading() || state.scanning_wifi || state.discovering_bt)
+            {
                 let status = if state.scanning_wifi {
                     "scanning…"
                 } else if state.discovering_bt {
@@ -308,73 +125,91 @@ impl Renderer {
                 } else {
                     "loading…"
                 };
-                let sw_txt = self.measure_text(status, &mono, 11.5, Weight::MEDIUM, None);
+                let sw_txt = self.measure_text(scale, status, &sans, 11.5, Weight::MEDIUM, None);
                 let sx = input_right - sw_txt;
                 self.draw_text(
                     pixmap,
                     scale,
                     status,
-                    &mono,
+                    &sans,
                     11.5,
                     Weight::MEDIUM,
                     Style::Normal,
                     None,
-                    t.accent.alpha(0.85),
+                    t.dim,
                     sx,
                     oy + (input_h - 14.5) * 0.5,
                     sw_txt + 2.0,
                     false,
                 );
                 input_right = sx - 10.0;
-            } else {
-                // fzf-style tabular match counter (`1/7`)
-                let actionable = state
-                    .items
-                    .iter()
-                    .filter(|i| i.kind != ItemKind::Hint)
-                    .count();
-                if actionable > 0 {
-                    let cur = (state.selected + 1).min(actionable);
-                    let count_str = format!("{cur}/{actionable}");
-                    let cw = self.measure_text(&count_str, &mono, 11.5, Weight::MEDIUM, None);
-                    let c_x = input_right - cw;
-                    let c_col = if !state.input.is_empty() {
-                        t.accent.alpha(0.85)
-                    } else {
-                        t.dim.alpha(0.82)
-                    };
-                    self.draw_text(
-                        pixmap,
-                        scale,
-                        &count_str,
-                        &mono,
-                        11.5,
-                        Weight::MEDIUM,
-                        Style::Normal,
-                        None,
-                        c_col,
-                        c_x,
-                        oy + (input_h - 14.5) * 0.5,
-                        cw + 2.0,
-                        false,
-                    );
-                    input_right = c_x - 10.0;
-                }
+            } else if !armed
+                && !state.show_help
+                && state.panel.is_none()
+                && state.input.is_empty()
+                && sw >= 520.
+                && (state.mode() == Mode::Search || state.controls_root())
+            {
+                let label = if state.mode() == Mode::Search {
+                    "Commands"
+                } else {
+                    "Search"
+                };
+                let width = self.measure_text(scale, label, &sans, 13., Weight::MEDIUM, None);
+                let x = input_right - 40. - width;
+                self.draw_text(
+                    pixmap,
+                    scale,
+                    label,
+                    &sans,
+                    13.,
+                    Weight::MEDIUM,
+                    Style::Normal,
+                    None,
+                    t.dim,
+                    x,
+                    cy - 8.,
+                    width + 2.,
+                    true,
+                );
+                self.draw_keycap_mono(
+                    pixmap,
+                    scale,
+                    input_right - 32.,
+                    cy - 11.,
+                    32.,
+                    22.,
+                    6.,
+                    t.fg.alpha(0.02),
+                    t.fg.alpha(0.24),
+                    "Tab",
+                    11.,
+                    t.dim,
+                );
+                hits.targets.push((
+                    LogicalRect {
+                        x: x - 6.,
+                        y: cy - 16.,
+                        w: width + 52.,
+                        h: 32.,
+                    },
+                    HitTarget::ToggleActions,
+                ));
+                input_right = x - 16.;
             }
         }
 
-        // Input text / placeholder / ghost completion / caret (always monospace)
+        // Keep placeholder, query and ghost completion on the same baseline.
         let input_w = (input_right - cx).max(40.0);
-        let in_family: &str = &mono;
-        let in_size: f32 = 15.0;
+        let in_family: &str = &sans;
+        let in_size: f32 = 20.0;
         let in_line_h = (in_size * 1.25).round();
         let in_y = oy + (input_h - in_line_h) * 0.5;
 
-        let caret = t.accent.alpha(if state.panel.is_some() || state.show_help {
-            0.
-        } else {
-            frame.caret
-        });
+        let show_main_caret = state.panel.is_none() && !state.show_help;
+        let caret = t
+            .text_strong
+            .alpha(if show_main_caret { frame.caret } else { 0. });
         if state.pending_network.is_some() {
             if state.password.is_empty() {
                 self.draw_text(
@@ -392,15 +227,17 @@ impl Renderer {
                     input_w,
                     true,
                 );
-                fill_rect(
-                    pixmap,
-                    scale,
-                    cx - 1.5,
-                    oy + (input_h - 19.0) * 0.5,
-                    2.0,
-                    19.0,
-                    caret,
-                );
+                if show_main_caret {
+                    self.draw_caret(
+                        pixmap,
+                        scale,
+                        cx - 2.0,
+                        oy + (input_h - 26.0) * 0.5,
+                        2.0,
+                        26.0,
+                        caret,
+                    );
+                }
             } else {
                 let shown = if state.show_password {
                     state.password.clone()
@@ -411,7 +248,9 @@ impl Renderer {
                     pixmap,
                     scale,
                     &shown,
-                    if state.show_password { state.password_cursor } else {
+                    if state.show_password {
+                        state.password_cursor
+                    } else {
                         state.password[..state.password_cursor].chars().count() * "•".len()
                     },
                     in_size,
@@ -420,27 +259,33 @@ impl Renderer {
                     in_y,
                     input_w,
                 );
-                fill_rect(
-                    pixmap,
-                    scale,
-                    caret_x,
-                    oy + (input_h - 19.0) * 0.5,
-                    2.0,
-                    19.0,
-                    caret,
-                );
+                if show_main_caret {
+                    self.draw_caret(
+                        pixmap,
+                        scale,
+                        caret_x,
+                        oy + (input_h - 26.0) * 0.5,
+                        2.0,
+                        26.0,
+                        caret,
+                    );
+                }
             }
-        } else if state.input.is_empty() {
-            fill_rect(
-                pixmap,
-                scale,
-                cx - 2.0,
-                oy + (input_h - 19.0) * 0.5,
-                2.0,
-                19.0,
-                caret,
+        } else if let Some(notice) = &state.action_notice {
+            // The inbox filter is preserved but not editable in this submenu.
+            let title = format!("Actions for {}", if notice.summary.is_empty() {
+                &notice.sender
+            } else {
+                &notice.summary
+            });
+            let (title, _) = self.elide_text(scale, &title, in_family, in_size, Weight::NORMAL, input_w);
+            self.draw_text(
+                pixmap, scale, &title, in_family, in_size, Weight::NORMAL, Style::Normal,
+                None, t.text_strong, cx, in_y, input_w, true,
             );
+        } else if state.input.is_empty() {
             let (ph, _) = self.elide_text(
+                scale,
                 &state.placeholder(),
                 in_family,
                 in_size,
@@ -462,6 +307,17 @@ impl Renderer {
                 input_w,
                 true,
             );
+            if show_main_caret {
+                self.draw_caret(
+                    pixmap,
+                    scale,
+                    cx - 2.0,
+                    oy + (input_h - 26.0) * 0.5,
+                    2.0,
+                    26.0,
+                    caret,
+                );
+            }
         } else {
             let caret_x = self.draw_input(
                 pixmap,
@@ -474,17 +330,6 @@ impl Renderer {
                 in_y,
                 input_w,
             );
-            if state.action_notice.is_none() {
-                fill_rect(
-                    pixmap,
-                    scale,
-                    caret_x,
-                    oy + (input_h - 19.0) * 0.5,
-                    2.0,
-                    19.0,
-                    caret,
-                );
-            }
             let sugg = state.suggestion();
             if state.cursor == state.input.len() && !sugg.is_empty() && caret_x + 8.0 < input_right
             {
@@ -502,6 +347,17 @@ impl Renderer {
                     in_y,
                     (input_right - caret_x - 3.0).max(0.0),
                     true,
+                );
+            }
+            if show_main_caret {
+                self.draw_caret(
+                    pixmap,
+                    scale,
+                    caret_x,
+                    oy + (input_h - 26.0) * 0.5,
+                    2.0,
+                    26.0,
+                    caret,
                 );
             }
         }

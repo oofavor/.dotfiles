@@ -251,14 +251,14 @@ pub fn in_focus(app: &str, title: &str) -> (String, String) {
 
 #[derive(Clone)]
 pub struct NiriClient {
-    pub state: Arc<RwLock<NiriState>>,
+    pub state: Arc<RwLock<Arc<NiriState>>>,
     socket_path: Option<String>,
 }
 
 impl NiriClient {
     pub fn start(on_change: Option<calloop::ping::Ping>) -> Self {
         let socket_path = env::var("NIRI_SOCKET").ok().filter(|s| !s.is_empty());
-        let state = Arc::new(RwLock::new(NiriState::default()));
+        let state = Arc::new(RwLock::new(Arc::new(NiriState::default())));
 
         if let Some(path) = socket_path.clone() {
             let state_bg = state.clone();
@@ -271,7 +271,7 @@ impl NiriClient {
                         for line in reader.lines().map_while(Result::ok) {
                             if let Ok(val) = serde_json::from_str::<Value>(&line) {
                                 if let Ok(mut guard) = state_bg.write() {
-                                    guard.apply_event(&val);
+                                    Arc::make_mut(&mut *guard).apply_event(&val);
                                 }
                                 if let Some(ref ping) = on_change {
                                     ping.ping();
@@ -287,8 +287,11 @@ impl NiriClient {
         Self { state, socket_path }
     }
 
-    pub fn snapshot(&self) -> NiriState {
-        self.state.read().map(|g| g.clone()).unwrap_or_default()
+    pub fn snapshot(&self) -> Arc<NiriState> {
+        self.state
+            .read()
+            .map(|g| Arc::clone(&*g))
+            .unwrap_or_else(|_| Arc::new(NiriState::default()))
     }
 
     pub fn send_request(&self, payload: Value) {

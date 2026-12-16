@@ -156,10 +156,10 @@ impl Preferences {
         self.recent.truncate(128);
     }
 
-    pub fn boosts(&self, q: &str, time: u64, usage: HashMap<String, u32>) -> HashMap<String, f64> {
+    pub fn boosts(&self, q: &str, time: u64, usage: &HashMap<String, u32>) -> HashMap<String, f64> {
         let decay = |t| 0.5_f64.powf(time.saturating_sub(t) as f64 / (14. * 86400.));
         let mut scores = HashMap::new();
-        for (app, count) in usage {
+        for (app, &count) in usage {
             let id = format!("app:{app}");
             if !self.reset.contains(&id) {
                 scores.insert(id, (count as f64).ln_1p().min(3.) * decay(self.since));
@@ -223,13 +223,13 @@ mod tests {
         p.record("app:a", "g", 10);
         p.record("app:a", "g", 11);
         p.record("app:b", "b", 12);
-        let score = |p: &Preferences, q, t| p.boosts(q, t, HashMap::new())["app:a"];
+        let score = |p: &Preferences, q, t| p.boosts(q, t, &HashMap::new())["app:a"];
         assert!(score(&p, "g", 12) > score(&p, "b", 12));
         assert!(score(&p, "g", 12) > score(&p, "g", 12 + 14 * 86400));
         assert_eq!(p.history(), ["b", "g"]);
         p.reset("app:a");
         assert!(
-            !p.boosts("g", 12, HashMap::from([("a".into(), 100)]))
+            !p.boosts("g", 12, &HashMap::from([("a".into(), 100)]))
                 .contains_key("app:a")
         );
         p.hidden.insert("app:b".into());

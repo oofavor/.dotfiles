@@ -5,6 +5,32 @@ use crate::state::{ItemAction, LauncherItem, LauncherState};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
+const TEXT_LINE: f32 = 14.5;
+const DIR_LINE: f32 = 17.;
+
+impl PreviewArea {
+    fn file_height(self) -> f32 {
+        // Two header lines, then room for the footer.
+        (self.max_y - self.cy - 36. - 22.).max(60.)
+    }
+
+    fn file_rows(self, line_height: f32) -> usize {
+        ((self.file_height() - 14.) / line_height).floor().max(1.) as usize
+    }
+}
+
+impl super::SheetLayout {
+    pub fn file_scroll_limit(&self, content: &crate::sources::FilePreviewContent) -> usize {
+        use crate::sources::FilePreviewContent;
+        let area = PreviewArea::new(self);
+        match content {
+            FilePreviewContent::Text { lines, .. } => lines.len().saturating_sub(area.file_rows(TEXT_LINE)),
+            FilePreviewContent::Directory { entries, .. } => entries.len().saturating_sub(area.file_rows(DIR_LINE)),
+            _ => 0,
+        }
+    }
+}
+
 impl Renderer {
     pub(super) fn draw_preview_file(
         &mut self,
@@ -20,7 +46,6 @@ impl Renderer {
             inner_x,
             inner_w,
             mut cy,
-            max_y,
             ..
         } = area;
         let (abs_path, rel_path, is_dir, is_text) = match &item.action {
@@ -34,7 +59,8 @@ impl Renderer {
         };
 
         // Filename + relative path
-        let (elided_name, _) = self.elide_text(&item.name, &mono, 13.0, Weight::SEMIBOLD, inner_w);
+        let (elided_name, _) =
+            self.elide_text(scale, &item.name, &mono, 13.0, Weight::SEMIBOLD, inner_w);
         self.draw_text(
             pm,
             scale,
@@ -51,7 +77,8 @@ impl Renderer {
             false,
         );
         cy += 18.0;
-        let (elided_rel, _) = self.elide_text(rel_path, &mono, 10.5, Weight::NORMAL, inner_w);
+        let (elided_rel, _) =
+            self.elide_text(scale, rel_path, &mono, 10.5, Weight::NORMAL, inner_w);
         self.draw_text(
             pm,
             scale,
@@ -69,7 +96,7 @@ impl Renderer {
         );
         cy += 18.0;
 
-        let box_h = (max_y - cy - 22.0).max(60.0);
+        let box_h = area.file_height();
         fill_rounded_rect(
             pm,
             scale,
@@ -107,8 +134,9 @@ impl Renderer {
                 total_bytes,
                 truncated,
             }) => {
-                let line_h = 14.5_f32;
-                let max_lines = ((box_h - 14.0) / line_h).floor().max(1.0) as usize;
+                let line_h = TEXT_LINE;
+                let max_lines = area.file_rows(line_h);
+                let start = start.min(lines.len().saturating_sub(max_lines));
                 let gutter_w = 24.0;
                 let code_x = inner_x + 8.0 + gutter_w;
                 let code_w = (inner_w - 16.0 - gutter_w).max(40.0);
@@ -124,14 +152,14 @@ impl Renderer {
                         Weight::NORMAL,
                         Style::Normal,
                         None,
-                        t.dim.alpha(0.65),
+                        t.dim,
                         inner_x + 7.0,
                         ly + 0.5,
                         gutter_w - 4.0,
                         false,
                     );
                     let (elided_line, _) =
-                        self.elide_text(line, &mono, 10.5, Weight::NORMAL, code_w);
+                        self.elide_text(scale, line, &mono, 10.5, Weight::NORMAL, code_w);
                     self.draw_text(
                         pm,
                         scale,
@@ -159,8 +187,9 @@ impl Renderer {
                 entries,
                 total_count,
             }) => {
-                let line_h = 17.0_f32;
-                let max_lines = ((box_h - 14.0) / line_h).floor().max(1.0) as usize;
+                let line_h = DIR_LINE;
+                let max_lines = area.file_rows(line_h);
+                let start = start.min(entries.len().saturating_sub(max_lines));
                 let mut ly = cy + 7.0;
                 if entries.is_empty() {
                     self.draw_text(
@@ -184,7 +213,7 @@ impl Renderer {
                         let icon_col = if *sub_dir {
                             t.accent
                         } else {
-                            t.dim.alpha(0.85)
+                            t.dim
                         };
                         self.draw_icon_centered(
                             pm,
@@ -201,6 +230,7 @@ impl Renderer {
                             ename.clone()
                         };
                         let (elided_e, _) = self.elide_text(
+                            scale,
                             &label,
                             &mono,
                             11.0,
@@ -262,7 +292,7 @@ impl Renderer {
                 );
                 let sz = crate::sources::human_bytes(*total_bytes);
                 let info = format!("{kind} · {sz}");
-                let iw = self.measure_text(&info, &mono, 11.0, Weight::NORMAL, None);
+                let iw = self.measure_text(scale, &info, &mono, 11.0, Weight::NORMAL, None);
                 self.draw_text(
                     pm,
                     scale,
@@ -279,6 +309,12 @@ impl Renderer {
                     true,
                 );
                 footer_meta = format!("{sz} · ↵ open · Ctrl+Y copy");
+            }
+            Some(crate::sources::FilePreviewContent::Unavailable) => {
+                self.draw_wrapped_text(
+                    pm, scale, "Can't read this file. Toggle preview off and on to retry.",
+                    &mono, 11., t.dim, inner_x + 10., cy + 7., inner_w - 20., 3,
+                );
             }
             None => {
                 self.draw_text(

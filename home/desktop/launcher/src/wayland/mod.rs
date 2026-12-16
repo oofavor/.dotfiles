@@ -66,7 +66,7 @@ struct DaemonApp {
     subcompositor: Option<WlSubcompositor>,
     viewporter: Option<WpViewporter>,
     effects: Option<ExtBackgroundEffectManagerV1>,
-    access_tx: calloop::channel::Sender<accessibility::Event>,
+    access: accessibility::Surface,
     reduced: bool,
     qh: QueueHandle<Self>,
     loop_handle: LoopHandle<'static, Self>,
@@ -85,6 +85,7 @@ struct DaemonApp {
     scale: i32,
     dirty: bool,
     bench: bool,
+    last_theme_check: Instant,
     pointer_on_sheet: bool,
     scroll_accum: f64,
     dragging_level: Option<(LevelKind, f32, f32)>,
@@ -124,13 +125,17 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     let loop_handle = event_loop.handle();
 
     let (access_tx, access_rx) = calloop::channel::channel();
+    let access = accessibility::Surface::new(access_tx);
     loop_handle.insert_source(access_rx, |event, _, app: &mut DaemonApp| {
         if !app.state.open { return; }
         if let calloop::channel::Event::Msg(event) = event {
             match event {
-                accessibility::Event::Refresh => app.redraw(),
+                accessibility::Event::Refresh => {
+                    app.mark_content_dirty();
+                    app.redraw();
+                }
                 accessibility::Event::Click(id) => {
-                    if let Some(target) = app.window.as_ref().and_then(|w| w.access.target(id)) {
+                    if let Some(target) = app.access.target(id) {
                         app.activate_target(target);
                     }
                 }
@@ -167,6 +172,8 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         ping,
         refresh_ping,
     );
+    // Pre-warm file index in the background so `?` file search is immediately populated.
+    let _ = worker_tx.send(AsyncRequest::Files);
 
     loop_handle.insert_source(ping_source, |_, _, app: &mut DaemonApp| {
         app.drain_worker_results();
@@ -175,7 +182,7 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     loop_handle.insert_source(refresh_source, |_, _, app: &mut DaemonApp| {
         if app.state.open {
             app.state.rebuild_items();
-            app.dirty = true;
+            app.mark_content_dirty();
             app.redraw();
         }
     })?;
@@ -225,7 +232,7 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         subcompositor,
         viewporter,
         effects: globals.bind(&qh, 1..=1, ()).ok(),
-        access_tx,
+        access,
         reduced: env::var("FOLIO_REDUCED_MOTION").is_ok_and(|v| matches!(v.as_str(), "1" | "true")),
         qh,
         loop_handle,
@@ -242,6 +249,7 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         scale: 2,
         dirty: false,
         bench,
+        last_theme_check: Instant::now(),
         pointer_on_sheet: false,
         scroll_accum: 0.0,
         dragging_level: None,
@@ -271,8 +279,11 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|w| w.wake)
             .is_some_and(|t| t <= Instant::now())
         {
-            if app.state.open {
-                app.state.theme.reload_if_changed(&app.state.cfg.theme_file);
+            if app.state.open && app.last_theme_check.elapsed() >= Duration::from_millis(500) {
+                app.last_theme_check = Instant::now();
+                if app.state.theme.reload_if_changed(&app.state.cfg.theme_file) {
+                    app.mark_content_dirty();
+                }
             }
             app.redraw();
         }

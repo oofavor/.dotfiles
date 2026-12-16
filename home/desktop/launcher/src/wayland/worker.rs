@@ -57,11 +57,13 @@ impl DaemonApp {
                     changed = true;
                 }
                 WorkerResult::Cliphist(lines) => {
-                    self.state.loading_clip = false;
-                    self.state.clip_entries = lines;
-                    if self.state.mode() == Mode::Clip {
-                        self.state.rebuild_items();
-                        changed = true;
+                    let was_loading = std::mem::replace(&mut self.state.loading_clip, false);
+                    if self.state.clip_entries != lines || was_loading {
+                        self.state.clip_entries = lines;
+                        if self.state.mode() == Mode::Clip {
+                            self.state.rebuild_items();
+                            changed = true;
+                        }
                     }
                 }
                 WorkerResult::ClipThumb { clip_id, img } => {
@@ -73,59 +75,69 @@ impl DaemonApp {
                     }
                 }
                 WorkerResult::Files(entries) => {
-                    self.state.loading_files = false;
+                    let was_loading = std::mem::replace(&mut self.state.loading_files, false);
                     self.state.files_loaded_at = Some(Instant::now());
-                    self.state.file_entries = entries;
-                    if self.state.open && self.state.mode() == Mode::Files {
-                        self.state.rebuild_items();
-                        changed = true;
-                    }
-                }
-                WorkerResult::FilePreview { path, content } => {
-                    if let Some(c) = content {
-                        if self.state.file_previews.len() >= 64 {
-                            self.state.file_previews.clear();
-                            self.state.file_preview_requested.clear();
-                        }
-                        self.state.file_previews.insert(path, c);
+                    if self.state.file_entries != entries || was_loading {
+                        self.state.file_entries = entries;
                         if self.state.open && self.state.mode() == Mode::Files {
+                            self.state.rebuild_items();
                             changed = true;
                         }
                     }
                 }
-                WorkerResult::Tmux(entries) => {
-                    self.state.loading_tmux = false;
-                    self.state.tmux_entries = entries;
-                    if self.state.open
-                        && (self.state.mode() == Mode::Search || self.state.locked_section == "tms")
-                    {
-                        self.state.rebuild_items();
+                WorkerResult::FilePreview { path, content } => {
+                    self.state.file_preview_requested.remove(&path);
+                    if self.state.file_previews.len() >= 64 {
+                        self.state.file_previews.clear();
+                    }
+                    self.state.file_previews.insert(path, content.unwrap_or(FilePreviewContent::Unavailable));
+                    if self.state.open && self.state.mode() == Mode::Files {
+                        // Eviction may have removed the current row's preview.
+                        self.state.queue_selected_file_preview();
                         changed = true;
+                    }
+                }
+                WorkerResult::Tmux(entries) => {
+                    let was_loading = std::mem::replace(&mut self.state.loading_tmux, false);
+                    if self.state.tmux_entries != entries || was_loading {
+                        self.state.tmux_entries = entries;
+                        if self.state.open
+                            && (self.state.mode() == Mode::Search
+                                || self.state.locked_section == "tms")
+                        {
+                            self.state.rebuild_items();
+                            changed = true;
+                        }
                     }
                 }
                 WorkerResult::Ssh(entries) => {
-                    self.state.loading_ssh = false;
-                    self.state.ssh_entries = entries;
-                    if self.state.open
-                        && (self.state.locked_section == "ssh" || self.state.mode() == Mode::Search)
-                    {
-                        self.state.rebuild_items();
-                        changed = true;
+                    let was_loading = std::mem::replace(&mut self.state.loading_ssh, false);
+                    if self.state.ssh_entries != entries || was_loading {
+                        self.state.ssh_entries = entries;
+                        if self.state.open
+                            && (self.state.locked_section == "ssh"
+                                || self.state.mode() == Mode::Search)
+                        {
+                            self.state.rebuild_items();
+                            changed = true;
+                        }
                     }
                 }
                 WorkerResult::QsState(qs) => {
-                    let bar_changed = self.state.qs.bar_hidden != qs.bar_hidden;
-                    self.state.qs = qs;
-                    if self.state.open {
-                        self.state.rebuild_items();
-                        if bar_changed && let Some(ref mut win) = self.window {
-                            let new_bar = self.state.bar_offset();
-                            if win.bar_offset != new_bar {
-                                win.bar_offset = new_bar;
-                                win.layer.set_margin(new_bar, 0, 0, 0);
+                    if self.state.qs != qs {
+                        let bar_changed = self.state.qs.bar_hidden != qs.bar_hidden;
+                        self.state.qs = qs;
+                        if self.state.open {
+                            self.state.rebuild_items();
+                            if bar_changed && let Some(ref mut win) = self.window {
+                                let new_bar = self.state.bar_offset();
+                                if win.bar_offset != new_bar {
+                                    win.bar_offset = new_bar;
+                                    win.layer.set_margin(new_bar, 0, 0, 0);
+                                }
                             }
+                            changed = true;
                         }
-                        changed = true;
                     }
                 }
                 WorkerResult::WifiResult { ssid, ok, wifi } => {
@@ -167,21 +179,23 @@ impl DaemonApp {
         }
         self.flush_async_requests();
         if changed && self.state.open {
-            self.dirty = true;
+            self.mark_content_dirty();
             self.redraw();
         }
     }
 
     fn rebuild_preserving_selected(&mut self) {
-        let keep_key = self
-            .state
-            .items
-            .get(self.state.selected)
-            .map(|i| i.key.clone());
+        let previous = self.state.items.get(self.state.selected)
+            .map(|i| (i.key.clone(), i.action.clone()));
         self.state.rebuild_items();
-        if let Some(key) = keep_key
+        // Multiple windows can share an app key. Prefer the actual window,
+        // falling back to the key for controls whose action changes with state.
+        if self.state.panel.is_none()
+            && let Some((key, action)) = previous
             && !key.is_empty()
-            && let Some(pos) = self.state.items.iter().position(|i| i.key == key)
+            && let Some(pos) = self.state.items.iter()
+                .position(|i| i.key == key && i.action == action)
+                .or_else(|| self.state.items.iter().position(|i| i.key == key))
         {
             self.state.selected = pos;
         }

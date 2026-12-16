@@ -19,6 +19,28 @@ pub(super) struct PreviewArea {
     pub max_y: f32,
 }
 
+impl PreviewArea {
+    pub(super) fn new(layout: &SheetLayout) -> Self {
+        let px = SHADOW_PAD_X as f32 + layout.list_w() as f32;
+        let py = SHADOW_PAD_TOP as f32 + (INPUT_H + 1) as f32;
+        let pw = layout.preview_w as f32;
+        let ph = (layout.footer_y - INPUT_H - 2) as f32;
+        let pad = 14.0;
+        let inner_x = px + pad;
+        let inner_w = (pw - pad * 2.0).max(40.0);
+        let max_y = py + ph - 12.0;
+
+        PreviewArea {
+            px,
+            pw,
+            inner_x,
+            inner_w,
+            cy: py + pad,
+            max_y,
+        }
+    }
+}
+
 impl Renderer {
     /// Telescope-style split preview pane on the right side of the body.
     pub(super) fn draw_preview_pane(
@@ -34,57 +56,7 @@ impl Renderer {
         if item.kind == ItemKind::Hint {
             return;
         }
-        let t = &state.theme;
-        let mono = self.mono_code_family.clone();
-
-        let px = SHADOW_PAD_X as f32 + layout.list_w() as f32;
-        let py = SHADOW_PAD_TOP as f32 + (INPUT_H + 1) as f32;
-        let pw = layout.preview_w as f32;
-        let ph = (layout.footer_y - INPUT_H - 2) as f32;
-        let pad = 14.0;
-        let inner_x = px + pad;
-        let inner_w = (pw - pad * 2.0).max(40.0);
-        let max_y = py + ph - 12.0;
-
-        // Preview header label + hairline
-        let kind_hdr = format!("PREVIEW · {}", item.kind_label().to_uppercase());
-        let hw = self.draw_text(
-            pm,
-            scale,
-            &kind_hdr,
-            &mono,
-            10.0,
-            Weight::SEMIBOLD,
-            Style::Normal,
-            Some(0.75),
-            t.dim.alpha(0.85),
-            inner_x,
-            py + 8.0,
-            inner_w,
-            true,
-        );
-        let hl_x = inner_x + hw + 8.0;
-        let hl_w = (px + pw - pad) - hl_x;
-        if hl_w > 10.0 {
-            fill_rect(
-                pm,
-                scale,
-                hl_x,
-                py + 14.5,
-                hl_w,
-                1.0,
-                t.fg.alpha(if t.is_light { 0.08 } else { 0.065 }),
-            );
-        }
-
-        let area = PreviewArea {
-            px,
-            pw,
-            inner_x,
-            inner_w,
-            cy: py + 30.0,
-            max_y,
-        };
+        let area = PreviewArea::new(layout);
 
         match item.kind {
             ItemKind::Scheme => self.draw_preview_scheme(pm, state, item, area, scale),
@@ -575,7 +547,7 @@ impl Renderer {
             t.accent.alpha(0.28),
         );
         let (res_elided, _) =
-            self.elide_text(&item.name, &mono, 22.0, Weight::SEMIBOLD, inner_w - 20.0);
+            self.elide_text(scale, &item.name, &mono, 22.0, Weight::SEMIBOLD, inner_w - 20.0);
         self.draw_text(
             pm,
             scale,

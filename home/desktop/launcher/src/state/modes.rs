@@ -1,47 +1,58 @@
 use super::items::{simple_setting, ssh_to_item, tmux_to_item};
 use super::{ItemAction, ItemKind, LauncherItem, LauncherState, NoticeOp};
 use crate::config::Rgba;
-use crate::fuzzy::fuzzy_score;
+use crate::fuzzy::PreparedQuery;
 use crate::sources::FileEntry;
 
 impl LauncherState {
     pub(super) fn build_file_items(&self, q: &str) -> Vec<LauncherItem> {
-        let mut scored: Vec<(f64, usize, &FileEntry)> = Vec::new();
+        let pq = PreparedQuery::new(q);
+        let mut scored: Vec<(f64, usize, &FileEntry)> = Vec::with_capacity(if q.is_empty() {
+            self.file_entries.len()
+        } else {
+            256
+        });
         for (idx, entry) in self.file_entries.iter().enumerate() {
             let score = if q.is_empty() {
-                let depth_pen = entry.rel_path.matches('/').count() as f64 * 4.0;
+                let depth_pen = entry.depth as f64 * 4.0;
                 let dir_bias = if entry.is_dir { 1.5 } else { 0.0 };
                 let recent = self.recent_dirs.iter().position(|p| *p == entry.abs_path);
                 Some(recent.map_or(depth_pen + dir_bias, |i| i as f64 - 10.))
             } else {
-                fuzzy_score(q, &[&entry.name, &entry.rel_path]).map(|s| {
-                    let name_bonus = if entry.name.to_lowercase().contains(q) {
-                        -8.0
-                    } else {
-                        0.0
-                    };
-                    let depth_pen = entry.rel_path.matches('/').count() as f64 * 0.6;
-                    s + name_bonus + depth_pen
-                })
+                pq.score_lower(&[&entry.name_lower, &entry.rel_path_lower])
+                    .map(|s| {
+                        let name_bonus = if entry.name_lower.contains(q) {
+                            -8.0
+                        } else {
+                            0.0
+                        };
+                        let depth_pen = entry.depth as f64 * 0.6;
+                        s + name_bonus + depth_pen
+                    })
             };
             if let Some(sc) = score {
                 scored.push((sc, idx, entry));
             }
         }
-        scored.sort_by(|a, b| {
+        let cmp = |a: &(f64, usize, &FileEntry), b: &(f64, usize, &FileEntry)| {
             a.0.total_cmp(&b.0)
                 .then_with(|| a.2.rel_path.len().cmp(&b.2.rel_path.len()))
                 .then_with(|| a.1.cmp(&b.1))
-        });
+        };
+        const MAX_FILE_RESULTS: usize = 80;
+        if scored.len() > MAX_FILE_RESULTS {
+            scored.select_nth_unstable_by(MAX_FILE_RESULTS, cmp);
+            scored.truncate(MAX_FILE_RESULTS);
+        }
+        scored.sort_by(cmp);
 
         scored
             .into_iter()
-            .take(80)
             .map(|(_, _, e)| {
                 let icon = if e.is_dir {
                     "folder"
                 } else if matches!(
-                    e.ext.to_ascii_lowercase().as_str(),
+                    e.ext_lower.as_str(),
                     "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg"
                 ) {
                     "image"
@@ -52,8 +63,8 @@ impl LauncherState {
                 };
                 let badge = if e.is_dir {
                     "Dir".to_string()
-                } else if !e.ext.is_empty() && e.ext.len() <= 5 {
-                    e.ext.to_lowercase()
+                } else if !e.ext_lower.is_empty() && e.ext_lower.len() <= 5 {
+                    e.ext_lower.clone()
                 } else {
                     String::new()
                 };
@@ -95,9 +106,11 @@ impl LauncherState {
         let mut out = Vec::new();
         for line in &self.clip_entries {
             let (clip_id, raw_preview) = line.split_once('\t').unwrap_or(("", line.as_str()));
-            let lower = raw_preview.to_lowercase();
-            if !words.iter().all(|w| lower.contains(w)) {
-                continue;
+            if !words.is_empty() {
+                let lower = raw_preview.to_lowercase();
+                if !words.iter().all(|w| lower.contains(w)) {
+                    continue;
+                }
             }
             let preview = raw_preview.split_whitespace().collect::<Vec<_>>().join(" ");
             let image_info = parse_clip_image(&preview);
@@ -312,7 +325,7 @@ impl LauncherState {
                 name: "Copy text".into(),
                 body: String::new(),
                 detail: String::new(),
-                badge: "^Y".into(),
+                badge: "Ctrl+Y".into(),
                 icon: "content_copy".into(),
                 app_icon: String::new(),
                 emoji: String::new(),
@@ -426,12 +439,13 @@ impl LauncherState {
     }
 
     pub(super) fn build_directory_items(&self, q: &str) -> Vec<LauncherItem> {
+        let pq = PreparedQuery::new(q);
         if self.locked_section == "tms" {
             let mut scored: Vec<(f64, LauncherItem)> = self
                 .tmux_entries
                 .iter()
                 .filter_map(|e| {
-                    let s = fuzzy_score(q, &[&e.name, &e.detail, &e.path])?;
+                    let s = pq.score_raw(&[&e.name, &e.detail, &e.path])?;
                     Some((s, tmux_to_item(e)))
                 })
                 .collect();
@@ -444,7 +458,7 @@ impl LauncherState {
             .ssh_entries
             .iter()
             .filter_map(|e| {
-                let s = fuzzy_score(q, &[&e.name, &e.detail, &e.copy_value])?;
+                let s = pq.score_raw(&[&e.name, &e.detail, &e.copy_value])?;
                 Some((s, ssh_to_item(e)))
             })
             .collect();
