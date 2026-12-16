@@ -4,6 +4,8 @@ use calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, RepeatInfo};
 use std::time::Duration;
 
+use crate::state::shortcuts::{Navigation, navigation};
+
 impl DaemonApp {
     pub(super) fn handle_key_action(&mut self, keysym: Keysym, utf8: Option<&str>) {
         if !self.state.open {
@@ -46,11 +48,12 @@ impl DaemonApp {
             self.state.toggle_help();
             return;
         }
+        let nav = navigation(cmd_key, ctrl, alt, shift);
         if self.state.show_help {
-            if ctrl && matches!(cmd_key, Keysym::h | Keysym::o) {
+            if matches!(nav, Some(Navigation::Back | Navigation::History)) {
                 self.state.show_help = false;
             } else {
-                match keysym {
+                match Navigation::translated(nav, keysym) {
                     Keysym::Up => self.state.scroll_help(-1),
                     Keysym::Down => self.state.scroll_help(1),
                     Keysym::Page_Up | Keysym::Page_Down => {
@@ -80,7 +83,7 @@ impl DaemonApp {
             }
             return;
         }
-        if ctrl && !alt && cmd_key == Keysym::h {
+        if nav == Some(Navigation::Back) {
             if self.state.panel.is_some() {
                 self.state.panel_back();
             } else {
@@ -88,11 +91,23 @@ impl DaemonApp {
             }
             return;
         }
-        if self.state.dashboard() {
+        if nav == Some(Navigation::Actions) {
+            self.state.toggle_panel();
+            return;
+        }
+        if nav == Some(Navigation::History) {
+            if self.state.pending_network.is_none() {
+                self.state.jump_back();
+            }
+            return;
+        }
+        if self.state.dashboard() && self.state.panel.is_none() {
             let i = self.state.selected;
             let count = self.state.items.len();
             match keysym {
-                Keysym::o if ctrl => { self.state.jump_back(); }
+                _ if nav == Some(Navigation::Next) => self.state.selected = (i + 1) % count,
+                _ if nav == Some(Navigation::Previous) => self.state.selected = (i + count - 1) % count,
+                _ if nav == Some(Navigation::Open) => self.state.activate(i, false),
                 _ if ctrl || alt => {}
                 Keysym::Return | Keysym::KP_Enter => self.state.activate(i, false),
                 Keysym::space => self.state.dashboard_toggle(),
@@ -139,10 +154,6 @@ impl DaemonApp {
             }
             if ctrl && !alt {
                 match cmd_key {
-                    Keysym::o => {
-                        self.state.jump_back();
-                        return;
-                    }
                     Keysym::u | Keysym::d => {
                         let rows = if self.state.panel.is_some() {
                             self.window.as_ref().and_then(|w| w.last_layout.as_ref())
@@ -158,18 +169,11 @@ impl DaemonApp {
                 }
             }
         }
-        let keysym = if ctrl && !alt {
-            match keysym {
-                Keysym::l => Keysym::Return,
-                Keysym::p | Keysym::k => Keysym::Up,
-                Keysym::j | Keysym::n => Keysym::Down,
-                _ => keysym,
-            }
-        } else {
-            keysym
-        };
-        if alt && !ctrl && matches!(keysym, Keysym::Return | Keysym::KP_Enter) {
-            self.state.toggle_panel();
+        let keysym = Navigation::translated(nav, keysym);
+        if keysym == Keysym::BackSpace && !ctrl && !alt
+            && self.state.panel.as_ref().is_some_and(|p| p.query.is_empty() || p.confirming)
+        {
+            self.state.panel_back();
         } else if let Some(panel) = &mut self.state.panel {
             match keysym {
                 Keysym::Return | Keysym::KP_Enter => {
@@ -538,6 +542,22 @@ mod tests {
         assert!(closes_launcher(Keysym::Cyrillic_es, true, false, false));
         assert!(!closes_launcher(Keysym::c, false, false, false));
         assert!(!closes_launcher(Keysym::C, true, false, true));
+    }
+
+    #[test]
+    fn navigation_chords_do_not_capture_plain_typing() {
+        use Navigation::*;
+        for (key, action) in [
+            (Keysym::o, Actions), (Keysym::Cyrillic_shcha, Actions),
+            (Keysym::h, Back), (Keysym::j, Next), (Keysym::k, Previous), (Keysym::l, Open),
+        ] {
+            let key = normalize_command_keysym(key);
+            assert_eq!(navigation(key, true, false, false), Some(action));
+            assert_eq!(navigation(key, false, false, false), None);
+            assert_eq!(navigation(key, true, true, false), None);
+        }
+        assert_eq!(navigation(Keysym::O, true, false, true), Some(History));
+        assert_eq!(navigation(Keysym::Return, false, true, false), Some(Actions));
     }
 
     #[test]

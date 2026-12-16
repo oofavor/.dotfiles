@@ -255,6 +255,7 @@ impl KeyboardHandler for DaemonApp {
                     | Keysym::bracketleft
                     | Keysym::l
                     | Keysym::o
+                    | Keysym::O
                     | Keysym::r
                     | Keysym::h
                     | Keysym::y

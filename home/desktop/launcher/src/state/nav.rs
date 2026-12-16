@@ -24,7 +24,13 @@ impl LauncherState {
         self.pending_requests.push(AsyncRequest::DisplayInfo {
             prev_choice: self.display.choice,
         });
-        self.start_inner(prefix, was_open);
+        // An explicit switch to Home isn't a search launched from Dashboard.
+        if was_open && self.dashboard() && prefix.is_empty() {
+            self.nav_history.clear();
+            self.start_inner(prefix, false);
+        } else {
+            self.start_inner(prefix, was_open);
+        }
     }
 
     pub fn toggle(&mut self, prefix: &str) {
@@ -99,6 +105,10 @@ impl LauncherState {
                 cursor: self.cursor,
                 destination: self.items.get(self.selected).and_then(|row| row.destination()).map(|c| c.id),
                 selected: self.selected,
+                scroll_offset: self.scroll_offset,
+                preview_override: self.preview_override,
+                preview_line: self.preview_line,
+                preview_path: self.preview_path.clone(),
             })
         } else {
             None
@@ -167,6 +177,9 @@ impl LauncherState {
             return true;
         }
         if let Some(prev) = self.nav_history.pop() {
+            self.preview_override = prev.preview_override;
+            self.preview_path = prev.preview_path;
+            self.preview_line = prev.preview_line;
             self.start_inner(&prev.prefix_sig, false);
             self.input = prev.input;
             self.cursor = prev.cursor;
@@ -174,6 +187,8 @@ impl LauncherState {
             self.rebuild_items();
             self.selected = prev.destination.and_then(|id| self.items.iter().position(|row| row.key == id))
                 .unwrap_or_else(|| prev.selected.min(self.items.len().saturating_sub(1)));
+            self.scroll_offset = prev.scroll_offset.min(self.selected);
+            self.queue_selected_file_preview();
             return true;
         }
         if self.can_step_back() {
@@ -220,7 +235,11 @@ impl LauncherState {
                 self.jump_back();
             } else {
                 let parent = self.parent_controls_query();
-                self.start(&parent);
+                if self.nav_history.last().is_some_and(|prev| prev.prefix_sig == parent) {
+                    self.jump_back();
+                } else {
+                    self.start_inner(&parent, false);
+                }
             }
         } else if !self.active_prefix.is_empty() {
             self.start("");
@@ -298,18 +317,7 @@ impl LauncherState {
         }
         if self.dashboard() { return; }
         if self.input.is_empty() && !self.active_prefix.is_empty() {
-            if self.locked_action.is_empty() && self.nav_history.last().is_some_and(|p| p.prefix_sig == "dashboard") {
-                self.jump_back();
-                return;
-            }
-            if !self.locked_action.is_empty() {
-                let sec = self.locked_section.clone();
-                self.start(&format!("@{sec} "));
-            } else if !self.locked_section.is_empty() {
-                self.step_back();
-            } else {
-                self.start("");
-            }
+            self.step_back();
             return;
         }
         if self.cursor > 0 {

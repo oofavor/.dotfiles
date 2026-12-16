@@ -265,7 +265,7 @@ impl PointerHandler for DaemonApp {
                         let max_rows = self.max_visible_rows();
                         if self.state.show_help {
                             self.state.scroll_help(steps);
-                        } else if self.state.dashboard() {
+                        } else if self.state.dashboard() && self.state.panel.is_none() {
                             if let Some(HitTarget::Row(row) | HitTarget::LevelBar {row, ..}) = self.window.as_ref()
                                 .and_then(|w| w.hit_map.hit(ev.position.0 as f32, ev.position.1 as f32)) {
                                 self.state.dashboard_step(row, -3 * steps.clamp(-10,10) as i32);

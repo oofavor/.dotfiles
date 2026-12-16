@@ -9,6 +9,7 @@ mod modes;
 mod nav;
 mod search;
 mod ui;
+pub mod shortcuts;
 
 pub use items::{ItemAction, ItemKind, LauncherItem, Mode, NoticeOp};
 
@@ -67,6 +68,10 @@ pub struct NavEntry {
     pub cursor: usize,
     pub destination: Option<&'static str>,
     pub selected: usize,
+    pub scroll_offset: usize,
+    pub preview_override: Option<bool>,
+    pub preview_line: usize,
+    pub preview_path: String,
 }
 
 pub struct LauncherState {
@@ -295,7 +300,9 @@ impl LauncherState {
     }
 
     pub fn can_preview(&self) -> bool {
-        self.pending_network.is_none() && self.items.get(self.selected).is_some_and(|i| i.kind != ItemKind::Hint)
+        self.pending_network.is_none()
+            && !(self.qs.privacy && self.mode() == Mode::Files)
+            && self.items.get(self.selected).is_some_and(|i| i.kind != ItemKind::Hint)
     }
 
     pub fn preview_visible(&self) -> bool {
@@ -399,12 +406,6 @@ impl LauncherState {
     }
 
     pub fn rebuild_items(&mut self) {
-        if self.dashboard() {
-            self.items = self.dashboard_items();
-            // Do not redirect a playback key to the Keep awake switch if the player exits.
-            if self.selected >= self.items.len() { self.selected = dashboard::VOLUME; }
-            return;
-        }
         if self.pending_network.is_some() {
             self.items.clear();
             self.selected = 0;
@@ -418,6 +419,21 @@ impl LauncherState {
             self.undo_hidden = None;
             self.recent_dirs.clear();
             self.marked_clips.clear();
+        }
+        if self.dashboard() {
+            let next = self.dashboard_items();
+            // Never run an open menu against a different player or control. Keep
+            // focus in the panel until the user explicitly dismisses it.
+            if self.panel.is_some() && (!self.items.get(self.selected)
+                .zip(next.get(self.selected))
+                .is_some_and(|(old, new)| old.action == new.action && old.name == new.name && old.detail == new.detail))
+            {
+                self.panel = Some(crate::actions::ActionPanel::unavailable());
+            }
+            self.items = next;
+            // Do not redirect a playback key to the Keep awake switch if the player exits.
+            if self.selected >= self.items.len() { self.selected = dashboard::VOLUME; }
+            return;
         }
         let q = self.arg().to_lowercase();
         let niri = self.niri.snapshot();

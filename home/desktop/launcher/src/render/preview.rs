@@ -786,7 +786,7 @@ impl Renderer {
         }
 
         let hint = if state.has_actions() {
-            "↵ run · Alt+Enter actions · Ctrl+Y copy"
+            &format!("↵ run · {} actions · Ctrl+Y copy", crate::state::shortcuts::ACTIONS)
         } else {
             "↵ open · Ctrl+Y copy"
         };

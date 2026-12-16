@@ -52,7 +52,7 @@ for the current shortcuts, Controls aliases and development commands.
   - `render/footer.rs`: compact utility icons, contextual hints and action labels.
   - `render/preview.rs`: split preview pane (`PreviewArea`) for themes, clipboard, calc, notices and general items.
   - `render/preview_file.rs`: file/directory/image/text split preview.
-  - `render/overlays.rs`: `Ctrl+/` help overlay, `Alt+Enter` action menu panel and `draw_keycap_mono`.
+  - `render/overlays.rs`: `Ctrl+/` help overlay, `Ctrl+O` action menu panel and `draw_keycap_mono`.
   - `render/text.rs`: cosmic-text shaping/caching, elision, wrapped text, input caret/scrolling and font discovery.
   - `render/primitives.rs`: icon tiles, vector glyphs, rounded rect/circle/blit helpers, `copy_pixmap_to_wl_argb8888`, `render_full_preview`.
   Headers take space but are never selectable. Keep scrolling and hit tests
@@ -97,9 +97,9 @@ be older. Inspect screenshots for private window titles before sharing.
 - Compare `120`, `120 Hz`, `@d 120` and `@display 120hz`. Verify they select
   the same rate and learned suggestions never include Bluetooth addresses.
 - Open connectors with Super+P. Try `@t`, Enter, then Ctrl+H. Verify Themes
-  stays selected. Check Ctrl+O history, Alt+P preview and Ctrl+/ help.
+  stays selected. Check Ctrl+Shift+O history, Alt+P preview and Ctrl+/ help.
 - Use Ctrl+J/K, Ctrl+N/P and Ctrl+D/U, then keep typing into the same query.
-- Open Actions with Alt+Enter. Filter to zero results. Cancel a confirmation
+- Open Actions with Ctrl+O. Filter to zero results. Cancel a confirmation
   with Ctrl+H. Holding activation must never confirm by repeat. Verify Escape
   and Ctrl+C close immediately even in menus and password prompts.
 - Open Super+N, test Tab, Ctrl+Y and Delete. Check the unread count on exit

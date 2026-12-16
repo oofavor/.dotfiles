@@ -84,17 +84,13 @@ impl Renderer {
         let mut buttons = Vec::with_capacity(2);
         if state.show_help {
             buttons.push(("Close", "Ctrl+/", HitTarget::ToggleHelp));
-        } else if state.dashboard() {
-            if !primary.is_empty() {
-                buttons.push((primary.as_str(), "↵", HitTarget::ActivateSelected));
-            }
         } else if let Some(menu) = panel {
             if menu.confirming {
                 buttons.push(("Cancel", "Ctrl+H", HitTarget::PanelBack));
             } else if menu.has_parent() {
                 buttons.push(("Back", "Ctrl+H", HitTarget::PanelBack));
             }
-            buttons.push(("Close menu", "Alt+↵", HitTarget::TogglePanel));
+            buttons.push(("Close menu", crate::state::shortcuts::ACTIONS, HitTarget::TogglePanel));
         } else {
             if state.armed == "Delete" {
                 buttons.push(("Confirm delete", "Shift+↵", HitTarget::ConfirmDelete));
@@ -104,8 +100,8 @@ impl Renderer {
             if armed || prompt {
                 buttons.push(("Cancel", "Ctrl+H", HitTarget::Back));
             } else if state.has_actions() {
-                buttons.push(("Actions", "Alt+↵", HitTarget::TogglePanel));
-            } else if (layout.sheet_w < 520 || !state.input.is_empty())
+                buttons.push(("Actions", crate::state::shortcuts::ACTIONS, HitTarget::TogglePanel));
+            } else if !state.dashboard() && (layout.sheet_w < 520 || !state.input.is_empty())
                 && (state.mode() == Mode::Search || state.controls_root())
             {
                 let label = if state.controls_root() {

@@ -21,7 +21,7 @@ and commands. `@` and Super+P are alternative entries to Tab. A path such as
 `@wifi off` is **already inside Wi-Fi**; it is not the same as searching for
 `wifi off`. Enter opens a destination. Space completes a connector name or
 shortcut, not an arbitrary matching task. Back returns to the originating query
-when opened from its result. Ctrl+O walks the recorded navigation history.
+when opened from its result. Ctrl+Shift+O walks the recorded navigation history.
 
 ## Why the same functions kept appearing
 

@@ -585,7 +585,7 @@ impl Renderer {
             .data_mut()
             .copy_from_slice(self.ensure_chrome(state, layout, scale).data());
 
-        // Cheap dynamic chrome layers (split preview recess + armed rim) kept outside ChromeKey
+        // Keep the split preview recess outside ChromeKey
         // so toggling preview or arming confirmation never regenerates the drop shadow.
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
@@ -614,20 +614,6 @@ impl Renderer {
             );
             fill_rect(&mut pixmap, scale, split_x, body_top, 1.0, body_h, input_div);
         }
-        if !state.armed.is_empty() {
-            stroke_rounded_rect(
-                &mut pixmap,
-                scale,
-                ox + 0.5,
-                oy + 0.5,
-                sw - 1.0,
-                sh - 1.0,
-                CORNER_RADIUS - 0.5,
-                1.0,
-                t.bar_alert,
-            );
-        }
-
         let mut hits = HitMap::default();
         hits.sheet_rect = Some(LogicalRect {
             x: ox,
