@@ -1,5 +1,4 @@
 mod actions;
-mod appearance;
 mod apps;
 mod config;
 mod fuzzy;

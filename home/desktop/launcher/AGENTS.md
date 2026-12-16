@@ -109,4 +109,7 @@ be older. Inspect screenshots for private window titles before sharing.
   Check `Ctrl+R` recall, `Alt+H` restore and Reset Ranking. Verify that
   switching to privacy mode closes access to history.
 - Check that password input treats `j`, `q`, spaces and slashes literally.
-  Never log the password. Check light and dark themes and reduced motion.
+  Never log the password. Check light and dark desktop previews and reduced motion.
+  The launcher keeps its own Obsidian surface across desktop palette changes.
+  Search and Dashboard share a 760 × 492 sheet when space allows. The Commands
+  directory reserves extra height for nine controls; do not resize per result.

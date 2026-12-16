@@ -181,7 +181,7 @@ impl DaemonApp {
                 }
                 WorkerResult::Done(ticket, ok) => {
                     if ok && ticket.lane == Lane::Theme {
-                        self.state.reload_theme();
+                        self.state.theme.reload_if_changed(&self.state.cfg.theme_file);
                     }
                     if !self.state.effects.current(ticket) { continue; }
                     if self.state.effects.finish(ticket, ok) && self.state.open {

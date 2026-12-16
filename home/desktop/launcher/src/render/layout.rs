@@ -5,6 +5,7 @@ pub const SHADOW_PAD_X: i32 = 28;
 pub const SHADOW_PAD_TOP: i32 = 16;
 const SHADOW_PAD_BOTTOM: i32 = 36;
 
+pub const CORNER_RADIUS: f32 = 20.;
 pub const MIN_PREVIEW_WIDTH: i32 = 560;
 pub(super) const INPUT_H: i32 = 66;
 pub(super) const FOOTER_H: i32 = 48;
@@ -173,8 +174,13 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
     if state.pending_network.is_some() {
         return 60;
     }
-    // Allow all nine controls to fit even when a fourth group scrolls into view.
-    let max_body = state.appearance.metrics().body;
+    // Keep Home, results and Dashboard stationary. The Commands directory
+    // reserves nine compact rows plus four group headers even while filtering.
+    let max_body = if state.controls_root() {
+        LIST_TOP_PAD + FIRST_HEADER_H + 3 * SUB_HEADER_H + 9 * 36 + LIST_BOTTOM_PAD
+    } else {
+        LIST_TOP_PAD + FIRST_HEADER_H + 8 * 42 + LIST_BOTTOM_PAD
+    };
     (screen_h - sheet_top(state, screen_h) - INPUT_H - FOOTER_H - 2 - 20).clamp(140, max_body)
 }
 
@@ -198,7 +204,7 @@ pub fn max_rows(state: &LauncherState, screen_h: i32) -> usize {
 pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> SheetLayout {
     let preview = state.preview_visible() && !state.show_help;
     // A preview divides the existing sheet; it never resizes the surface.
-    let sheet_w = (screen_w - 32).clamp(320, state.appearance.metrics().width);
+    let sheet_w = (screen_w - 32).clamp(320, 760);
     let preview_w = if preview && sheet_w >= MIN_PREVIEW_WIDTH {
         (sheet_w as f32 * 0.41).round() as i32
     } else {

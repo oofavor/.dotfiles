@@ -1,5 +1,5 @@
 use super::layout::{FOOTER_H, INPUT_H};
-use super::primitives::{draw_icon_tile, fill_circle, fill_rounded_rect, semantic_icon_tile};
+use super::primitives::{fill_circle, fill_rounded_rect};
 use super::{HitMap, HitTarget, LogicalRect, Renderer, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout};
 use crate::state::{
     LauncherState,
@@ -52,37 +52,24 @@ impl Renderer {
         let row = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect| {
             let selected = state.selected == i;
             if selected || state.hovered_row == Some(i) {
-                let a = if !selected {
-                    0.05
-                } else if t.is_light {
-                    0.09
-                } else {
-                    0.11
-                };
-                let fill = if selected { state.appearance.selection(t) } else { t.fg.alpha(a) };
-                fill_rounded_rect(pm, s, r.x, r.y, r.w, r.h, state.appearance.metrics().selection, fill);
+                let fill = if selected { t.selection() } else { t.fg.alpha(0.05) };
+                fill_rounded_rect(pm, s, r.x, r.y, r.w, r.h, 10., fill);
             }
             hits.targets.push((r, HitTarget::Row(i)));
         };
         let icon = |renderer: &mut Self, pm: &mut Pixmap, i: usize, left: f32, cy: f32| {
             let item = &state.items[i];
-            if state.appearance.trial() {
-                renderer.draw_icon_centered(pm, s, item.fallback_icon(), 19., left + 11., cy, t.fg);
-                return;
-            }
-            let (bg, border, color) = semantic_icon_tile(item, t.is_light, false);
-            draw_icon_tile(pm, s, left, cy - 11., 22., bg, border);
-            renderer.draw_icon_centered(pm, s, item.fallback_icon(), 16., left + 11., cy, color);
+            let color = if state.selected == i { t.accent } else { t.fg };
+            renderer.draw_icon_centered(pm, s, item.fallback_icon(), 19., left + 11., cy, color);
         };
-        let header = y + 28. * k;
+        let header = y + 35. * k;
         let stats = &state.stats;
         let clock = if stats.time.is_empty() {
             "Folio"
         } else {
             &stats.time
         };
-        self.draw_icon_centered(pm, s, "schedule", 17., x + 21., header, t.dim);
-        text!(clock, x + 45., header, 70., 14.5, Weight::MEDIUM, t.fg);
+        text!(clock, x + 10., header, 78., 22., Weight::MEDIUM, t.text_strong);
         let mut edge = right;
         if !narrow {
             for (symbol, value, space) in [
@@ -108,9 +95,9 @@ impl Renderer {
         }
         text!(
             &stats.date,
-            x + 101.,
+            x + 90.,
             header,
-            edge - x - 107.,
+            edge - x - 96.,
             13.,
             Weight::NORMAL,
             t.dim
@@ -188,11 +175,7 @@ impl Renderer {
                         left + 3.,
                         cy + 10.,
                         2.6,
-                        crate::config::Rgba::from_hex(if t.is_light {
-                            "#138047"
-                        } else {
-                            "#55d995"
-                        }),
+                        t.secondary,
                     );
                     left += 12.;
                     width -= 12.;

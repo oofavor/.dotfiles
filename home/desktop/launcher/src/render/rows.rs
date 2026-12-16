@@ -85,6 +85,7 @@ impl Renderer {
             let body_start_y = y;
             let row_h = state.active_row_height() as f32;
             let is_answer = state.calculator_answer();
+            let uniform_kind = state.items.iter().all(|row| row.kind == state.items[0].kind);
             let has_scroll = state.items.len() > layout.max_rows;
             let pill_x = ox + 8.0;
             let pill_w = if has_scroll {
@@ -105,7 +106,7 @@ impl Renderer {
                     hy,
                     pill_w,
                     row_h,
-                    state.appearance.metrics().selection,
+                    10.,
                     t.fg.alpha(0.05 * frame.hover),
                 );
             }
@@ -119,9 +120,9 @@ impl Renderer {
                 let bg = if armed {
                     t.bar_alert.alpha(0.20)
                 } else {
-                    state.appearance.selection(t)
+                    t.selection()
                 };
-                fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, state.appearance.metrics().selection, bg);
+                fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 10., bg);
             }
 
             for entry in &layout.entries {
@@ -179,7 +180,7 @@ impl Renderer {
                         }
 
                         let lx = self.draw_row_leading_icon(
-                            pixmap, state, item, ox, ry, row_h, is_danger, scale,
+                            pixmap, state, item, ox, ry, row_h, is_selected, is_danger, scale,
                         );
                         let rx = self.draw_row_right_meta(
                             pixmap,
@@ -187,6 +188,7 @@ impl Renderer {
                             state,
                             item,
                             item_idx,
+                            uniform_kind,
                             pill_x,
                             pill_w,
                             ry,
@@ -365,6 +367,7 @@ impl Renderer {
         ox: f32,
         ry: f32,
         row_h: f32,
+        is_selected: bool,
         is_danger: bool,
         scale: f32,
     ) -> f32 {
@@ -452,10 +455,10 @@ impl Renderer {
         } else if let Some(img) = state.apps.get_icon(&item.app_icon) {
             blit_image_fit(pixmap, scale, &img, icon_x, icon_y, icon_sz, icon_sz);
         } else {
-            if state.appearance.trial() && !is_danger && !item.confirm {
+            if !is_danger && !item.confirm {
                 self.draw_icon_centered(pixmap, scale, item.fallback_icon(), 20.,
                     icon_x + icon_sz * 0.5, icon_y + icon_sz * 0.5,
-                    if item.active { t.accent } else { t.fg });
+                    if item.active || is_selected { t.accent } else { t.fg });
                 return lx;
             }
             let (bg, border, color) = semantic_icon_tile(item, t.is_light, is_danger);
@@ -481,6 +484,7 @@ impl Renderer {
         state: &LauncherState,
         item: &LauncherItem,
         item_idx: usize,
+        uniform_kind: bool,
         pill_x: f32,
         pill_w: f32,
         ry: f32,
@@ -521,8 +525,7 @@ impl Renderer {
         } else {
             let sans = self.sans_family.clone();
             let metadata: &str = match item.kind {
-                ItemKind::App | ItemKind::Command if state.appearance.trial()
-                    && state.items.iter().all(|other| other.kind == item.kind) => "",
+                ItemKind::App | ItemKind::Command if uniform_kind => "",
                 ItemKind::App | ItemKind::Command | ItemKind::Run => item.kind_label(),
                 ItemKind::Mode if state.mode() == Mode::Search && item.destination().is_some() => "Control",
                 ItemKind::Mode if state.mode() == Mode::Search => "Command",
@@ -684,7 +687,7 @@ impl Renderer {
             {
                 (&mono, 12.5, Weight::MEDIUM)
             } else {
-                (&sans, if state.appearance.trial() { 15. } else { 14. }, Weight::MEDIUM)
+                (&sans, 15., Weight::MEDIUM)
             };
             let t_col = if item.kind == ItemKind::Hint {
                 t.dim
@@ -829,8 +832,8 @@ impl Renderer {
             };
             fill_rounded_rect(pixmap, scale, bar_x, bar_y, fill_w, bar_h, 1.5, fill_col);
         }
-        let thumb_w = 2.0;
-        let thumb_h = 10.0;
+        let thumb_w = if is_selected { 12. } else { 9. };
+        let thumb_h = thumb_w;
         let thumb_x =
             (bar_x + fill_w - thumb_w * 0.5).clamp(bar_x, bar_x + bar_w - thumb_w);
         let thumb_y = ry + (row_h - thumb_h) * 0.5;
@@ -841,13 +844,13 @@ impl Renderer {
             thumb_y,
             thumb_w,
             thumb_h,
-            1.0,
+            thumb_w * 0.5,
             if dimmed {
                 t.dim
             } else if is_selected {
                 t.text_strong
             } else {
-                t.fg.alpha(0.75)
+                t.fg.alpha(0.92)
             },
         );
     }

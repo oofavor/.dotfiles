@@ -10,7 +10,7 @@ mod rows;
 mod text;
 
 pub use layout::{
-    MIN_PREVIEW_WIDTH, DisplayEntry, HitMap, HitTarget, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X,
+    CORNER_RADIUS, MIN_PREVIEW_WIDTH, DisplayEntry, HitMap, HitTarget, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X,
     SheetLayout, compute_layout, max_rows, sheet_top,
 };
 pub use primitives::{copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888, render_full_preview};
@@ -196,7 +196,6 @@ pub struct Renderer {
     scratch: Option<Pixmap>,
     caret_backup: Option<CaretBackup>,
     sans_family: String,
-    editorial_family: String,
     mono_code_family: String,
     icon_family: String,
     emoji_family: String,
@@ -254,7 +253,6 @@ impl Renderer {
                     "MaterialSymbolsSharp",
                 ][..],
             ),
-            ("FOLIO_SERIF_FONT", &["NotoSerif.ttf", "NotoSerif-Regular"][..]),
             ("FOLIO_EMOJI_FONT", &["NotoColorEmoji"][..]),
         ] {
             if let Ok(raw) = env::var(env_var)
@@ -316,7 +314,6 @@ impl Renderer {
             ],
             "sans-serif",
         );
-        let editorial_family = pick_family(&["Noto Serif"], &sans_family);
         let mono_code_family = pick_family(
             &[
                 "Geist Mono",
@@ -351,7 +348,6 @@ impl Renderer {
             scratch: None,
             caret_backup: None,
             sans_family,
-            editorial_family,
             mono_code_family,
             icon_family,
             emoji_family,
@@ -400,9 +396,8 @@ impl Renderer {
         let sh = layout.sheet_h as f32;
 
         // 1. Multi-layer smooth rounded macOS window drop shadow (single-pass analytic SDF + 1D edges).
-        let radius = state.appearance.metrics().radius;
-        let cut_inset = radius + 2.0;
-        let shadow_alpha_scale: f32 = if t.is_light { 0.22 } else { 0.92 };
+        let cut_inset = CORNER_RADIUS + 2.0;
+        let shadow_alpha_scale = 0.78;
         draw_chrome_shadow(
             &mut pm,
             scale,
@@ -410,7 +405,7 @@ impl Renderer {
             oy,
             sw,
             sh,
-            radius,
+            CORNER_RADIUS,
             cut_inset,
             shadow_alpha_scale,
             &[
@@ -433,7 +428,7 @@ impl Renderer {
         let outer_halo = if t.is_light {
             Rgba::new(0, 0, 0, 36)
         } else {
-            Rgba::new(0, 0, 0, 196)
+            Rgba::new(0, 0, 0, 140)
         };
         stroke_rounded_rect(
             &mut pm,
@@ -442,22 +437,16 @@ impl Renderer {
             oy - 0.5,
             sw + 1.0,
             sh + 1.0,
-            radius + 0.5,
+            CORNER_RADIUS + 0.5,
             1.0,
             outer_halo,
         );
 
         // Replace the shadow inside the panel so it cannot darken the glass.
-        use crate::appearance::Appearance;
-        let opacity = match state.appearance {
-            Appearance::Obsidian => 0.98,
-            Appearance::Crystal if self.glass => 0.86,
-            Appearance::Crystal => 0.96,
-            Appearance::Atelier => 1.0,
-            Appearance::Original if self.glass => {
-                if t.is_light { 0.90 } else { 0.80 }
-            }
-            Appearance::Original => 0.97,
+        let opacity = if self.glass {
+            0.94
+        } else {
+            0.99
         };
         let top = t.panel_bg.alpha(opacity);
         let bottom = t.panel_bg.mix(t.bg, 0.55).alpha(opacity + 0.03);
@@ -468,7 +457,7 @@ impl Renderer {
             oy,
             sw,
             sh,
-            radius,
+            CORNER_RADIUS,
             top,
             bottom,
         );
@@ -480,10 +469,13 @@ impl Renderer {
             oy + 0.5,
             sw - 1.0,
             sh - 1.0,
-            radius - 0.5,
+            CORNER_RADIUS - 0.5,
             1.0,
             t.outline,
         );
+
+        // A narrow top reflection catches the rim without outlining every edge.
+        fill_rect(&mut pm, scale, ox + CORNER_RADIUS, oy, sw - CORNER_RADIUS * 2., 1., t.fg.alpha(0.075));
 
         if self.chrome_cache.len() >= 4 {
             self.chrome_cache.pop();

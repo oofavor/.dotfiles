@@ -216,12 +216,8 @@ impl Renderer {
 
         // Keep placeholder, query and ghost completion on the same baseline.
         let input_w = (input_right - cx).max(40.0);
-        let editorial = self.editorial_family.clone();
-        let in_family = if state.appearance == crate::appearance::Appearance::Atelier
-            && state.mode() == Mode::Search && state.pending_network.is_none() {
-            editorial.as_str()
-        } else { sans.as_str() };
-        let in_size = state.appearance.metrics().search;
+        let in_family: &str = &sans;
+        let in_size: f32 = 21.0;
         let in_line_h = (in_size * 1.25).round();
         let in_y = oy + (input_h - in_line_h) * 0.5;
 
@@ -267,7 +263,6 @@ impl Renderer {
                     pixmap,
                     scale,
                     &shown,
-                    in_family,
                     if state.show_password {
                         state.password_cursor
                     } else {
@@ -348,7 +343,6 @@ impl Renderer {
                 pixmap,
                 scale,
                 &state.input,
-                in_family,
                 state.cursor,
                 in_size,
                 t.text_strong,

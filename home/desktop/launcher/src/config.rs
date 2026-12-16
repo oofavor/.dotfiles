@@ -82,10 +82,6 @@ pub struct Theme {
 struct LiveThemeJson {
     id: String,
     name: Option<String>,
-    mode: Option<String>,
-    accent: Option<String>,
-    secondary: Option<String>,
-    base08: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -143,82 +139,32 @@ pub fn swatch_for(id: &str) -> Option<ThemeSwatch> {
 
 impl Theme {
     pub fn preset(id: &str) -> Self {
-        match id {
-            "paper" => {
-                let bg = Rgba::from_hex("#f4f3f0");
-                let fg = Rgba::from_hex("#1a1a1a");
-                let signal = Rgba::from_hex("#a72c1a");
-                let dim = Rgba::from_hex("#504e4a");
-                Self {
-                    id: "paper".into(),
-                    name: "Paper".into(),
-                    is_light: true,
-                    bg,
-                    bg_alt: Rgba::from_hex("#eae8e3"),
-                    panel_bg: bg,
-                    surface: Rgba::from_hex("#dfddd7"),
-                    fg,
-                    text_strong: Rgba::from_hex("#0d0d0d"),
-                    dim,
-                    outline: Rgba::from_hex("#c6c4be"),
-                    hairline: Rgba::new(0, 0, 0, 24),
-                    accent: signal,
-                    secondary: Rgba::from_hex("#229954"),
-                    bar_alert: signal,
-                    scrim: Rgba::new(0, 0, 0, 18),
-                    last_mtime: None,
-                }
-            }
-            "ember" => Self::raycast_dark(
-                "ember",
-                "Ember & Mint",
-                Rgba::from_hex("#ff8066"),
-                Rgba::from_hex("#92d8c0"),
-                Rgba::from_hex("#ff6363"),
-            ),
-            "iris" => Self::raycast_dark(
-                "iris",
-                "Iris & Apricot",
-                Rgba::from_hex("#b6a0ff"),
-                Rgba::from_hex("#ffbd85"),
-                Rgba::from_hex("#ff6363"),
-            ),
-            _ => Self::raycast_dark(
-                "mono",
-                "Mono",
-                Rgba::from_hex("#ff6363"),
-                Rgba::from_hex("#38c97a"),
-                Rgba::from_hex("#ff6363"),
-            ),
+        // The desktop palette identifies the current choice in @theme. Folio's
+        // own surface stays Obsidian, including when previewing a light desktop.
+        let swatch = swatch_for(id).unwrap_or_else(|| swatch_for("mono").unwrap());
+        Self {
+            id: swatch.id.into(),
+            name: swatch.name.into(),
+            is_light: false,
+            bg: Rgba::from_hex("#0d0d11"),
+            bg_alt: Rgba::from_hex("#25252c"),
+            panel_bg: Rgba::from_hex("#1c1c22"),
+            surface: Rgba::from_hex("#303038"),
+            fg: Rgba::from_hex("#efeff2"),
+            text_strong: Rgba::from_hex("#ffffff"),
+            dim: Rgba::from_hex("#b0afb9"),
+            outline: Rgba::new(230, 228, 255, 39),
+            hairline: Rgba::new(230, 228, 255, 22),
+            accent: Rgba::from_hex("#c2b9f5"),
+            secondary: Rgba::from_hex("#76dcaf"),
+            bar_alert: Rgba::from_hex("#ff9389"),
+            scrim: Rgba::new(8, 9, 14, 38),
+            last_mtime: None,
         }
     }
 
-    fn raycast_dark(
-        id: &str,
-        name: &str,
-        accent: Rgba,
-        secondary: Rgba,
-        bar_alert: Rgba,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            name: name.into(),
-            is_light: false,
-            bg: Rgba::from_hex("#0a0a0a"),
-            bg_alt: Rgba::from_hex("#29292d"),
-            panel_bg: Rgba::from_hex("#19191c"),
-            surface: Rgba::from_hex("#37373c"),
-            fg: Rgba::from_hex("#ffffff"),
-            text_strong: Rgba::from_hex("#ffffff"),
-            dim: Rgba::from_hex("#bfbfc6"),
-            outline: Rgba::from_hex("#505058"),
-            hairline: Rgba::from_hex("#2c2c2c"),
-            accent,
-            secondary,
-            bar_alert,
-            scrim: Rgba::new(0, 0, 0, 30),
-            last_mtime: None,
-        }
+    pub fn selection(&self) -> Rgba {
+        self.accent.mix(self.fg, 0.38).alpha(0.14)
     }
 
     pub fn load(path: &Path) -> Self {
@@ -241,25 +187,10 @@ impl Theme {
         let Ok(obj) = serde_json::from_str::<LiveThemeJson>(&raw) else {
             return false;
         };
-        let is_paper = obj.id == "paper" || obj.mode.as_deref() == Some("light");
-        let mut next = if is_paper {
-            Self::preset("paper")
-        } else {
-            let mut base = Self::preset(&obj.id);
-            if let Some(n) = obj.name {
-                base.name = n;
-            }
-            if let Some(c) = obj.accent.as_deref().map(Rgba::from_hex) {
-                base.accent = c;
-            }
-            if let Some(c) = obj.secondary.as_deref().map(Rgba::from_hex) {
-                base.secondary = c;
-            }
-            if let Some(c) = obj.base08.as_deref().map(Rgba::from_hex) {
-                base.bar_alert = c;
-            }
-            base
-        };
+        let mut next = Self::preset(&obj.id);
+        if let Some(name) = obj.name {
+            next.name = name;
+        }
         next.last_mtime = mtime;
         *self = next;
         true

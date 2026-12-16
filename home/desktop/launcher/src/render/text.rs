@@ -420,7 +420,6 @@ impl Renderer {
         pm: &mut Pixmap,
         scale: f32,
         text: &str,
-        font: &str,
         cursor: usize,
         size: f32,
         color: Rgba,
@@ -428,15 +427,16 @@ impl Renderer {
         y: f32,
         width: f32,
     ) -> f32 {
+        let font = self.sans_family.clone();
         let px = size * scale;
         let lh = (size * 1.25).round() * scale;
-        let run = self.shape_cached(text, font, px, lh, Weight::NORMAL, Style::Normal);
+        let run = self.shape_cached(text, &font, px, lh, Weight::NORMAL, Style::Normal);
         let advance = if cursor == text.len() {
             run.line_w
         } else {
             self.shape_cached(
                 text.get(..cursor).unwrap_or(""),
-                font,
+                &font,
                 px,
                 lh,
                 Weight::NORMAL,

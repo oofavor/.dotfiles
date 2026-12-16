@@ -93,8 +93,6 @@ pub struct LauncherState {
     pub nav_history: Vec<NavEntry>,
     pub cfg: AppConfig,
     pub theme: Theme,
-    pub appearance: crate::appearance::Appearance,
-    desktop_theme: Option<Theme>,
     pub apps: AppStore,
     pub niri: NiriClient,
     pub stats: dashboard::Stats,
@@ -204,8 +202,6 @@ impl LauncherState {
             prefs: crate::preferences::Preferences::load(&cfg.usage_file, &cfg.search_file),
             cfg,
             theme,
-            appearance: Default::default(),
-            desktop_theme: None,
             apps,
             niri,
             stats: Default::default(),
@@ -320,24 +316,6 @@ impl LauncherState {
             && matches!(self.items.as_slice(), [item] if item.kind == ItemKind::Sum)
     }
 
-    pub fn set_appearance(&mut self, style: crate::appearance::Appearance) {
-        if let Some(base) = self.desktop_theme.take() {
-            self.theme = base;
-        }
-        if style.trial() {
-            self.desktop_theme = Some(self.theme.clone());
-            style.apply(&mut self.theme);
-        }
-        self.appearance = style;
-    }
-
-    pub fn reload_theme(&mut self) -> bool {
-        let base = self.desktop_theme.as_mut().unwrap_or(&mut self.theme);
-        if !base.reload_if_changed(&self.cfg.theme_file) { return false; }
-        self.set_appearance(self.appearance);
-        true
-    }
-
     pub fn active_row_height(&self) -> i32 {
         if self.calculator_answer() {
             116
@@ -346,7 +324,7 @@ impl LauncherState {
         } else if self.controls_root() {
             36
         } else {
-            self.appearance.metrics().row
+            42
         }
     }
 

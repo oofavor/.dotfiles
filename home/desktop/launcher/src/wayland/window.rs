@@ -2,7 +2,7 @@ use super::DaemonApp;
 use crate::motion::Motion;
 use crate::qs_ipc;
 use crate::render::{
-    HitMap, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout, compute_layout,
+    CORNER_RADIUS, HitMap, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout, compute_layout,
     copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888, max_rows, sheet_top,
 };
 use smithay_client_toolkit::compositor::Region;
@@ -94,7 +94,7 @@ impl DaemonApp {
                 self.state.open_with(prefix);
                 if self.state.open {
                     self.last_theme_check = Instant::now();
-                    self.state.reload_theme();
+                    self.state.theme.reload_if_changed(&self.state.cfg.theme_file);
                     self.ensure_window(received_at);
                 } else {
                     self.close_window();
@@ -104,7 +104,7 @@ impl DaemonApp {
                 self.state.toggle(prefix);
                 if self.state.open {
                     self.last_theme_check = Instant::now();
-                    self.state.reload_theme();
+                    self.state.theme.reload_if_changed(&self.state.cfg.theme_file);
                     self.ensure_window(received_at);
                 } else {
                     self.close_window();
@@ -444,7 +444,7 @@ impl DaemonApp {
                 && let Ok(region) = Region::new(&self.compositor_state)
             {
                 let (x, y, w, h) = bounds;
-                let r = self.state.appearance.metrics().radius as i32 - 1;
+                let r = CORNER_RADIUS as i32 - 1;
                 region.add(x, y + r, w, h - 2 * r);
                 for i in 0..r {
                     let dy = (r - i) as f32 - 0.5;

@@ -3,7 +3,7 @@ use super::layout::{
     FOOTER_H, HitMap, HitTarget, LogicalRect, MIN_PREVIEW_WIDTH, SHADOW_PAD_TOP, SHADOW_PAD_X,
     SheetLayout,
 };
-use super::primitives::{fill_rounded_rect, stroke_rounded_rect};
+use super::primitives::fill_rect;
 use crate::state::{LauncherState, Mode};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
@@ -31,21 +31,8 @@ impl Renderer {
         let panel = state.panel.as_ref();
         let normal = !armed && !prompt && !state.show_help && panel.is_none();
 
-        let pill = |pm: &mut Pixmap, x: f32, width: f32| {
-            if state.appearance.trial() { return; }
-            fill_rounded_rect(pm, scale, x, cy - 19., width, 38., 19., t.fg.alpha(0.045));
-            stroke_rounded_rect(
-                pm,
-                scale,
-                x + 0.5,
-                cy - 18.5,
-                width - 1.,
-                37.,
-                18.5,
-                1.,
-                t.fg.alpha(0.20),
-            );
-        };
+        // Retain full-size hit areas without separate floating button shells.
+        fill_rect(pixmap, scale, SHADOW_PAD_X as f32 + 18., y, layout.sheet_w as f32 - 36., 1., t.fg.alpha(0.06));
         if normal {
             for (icon, target) in [
                 ("help", HitTarget::ToggleHelp),
@@ -55,7 +42,6 @@ impl Renderer {
                 if preview && (state.dashboard() || layout.sheet_w < MIN_PREVIEW_WIDTH || !state.can_preview()) {
                     continue;
                 }
-                pill(pixmap, left, 38.);
                 self.draw_icon_centered(
                     pixmap,
                     scale,
@@ -132,7 +118,6 @@ impl Renderer {
                 total = fitted.iter().map(|(_, _, _, w, _)| w + 24.).sum();
             }
             right -= total.min(available);
-            pill(pixmap, right, edge - right);
             let mut x = right;
             for (index, (label, key, target, mut width, cap)) in fitted.into_iter().enumerate() {
                 let shortened;
@@ -173,8 +158,8 @@ impl Renderer {
                         cap,
                         20.,
                         6.,
-                        t.fg.alpha(0.02),
-                        t.fg.alpha(0.24),
+                        t.fg.alpha(0.065),
+                        t.fg.alpha(0.10),
                         key,
                         11.,
                         t.dim,

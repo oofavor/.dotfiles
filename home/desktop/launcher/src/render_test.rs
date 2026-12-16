@@ -301,26 +301,6 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.pending_requests.clear();
     state.qs = mock_qs_state();
 
-    // Exercise live changes without re-opening Search or losing its selection.
-    use crate::appearance::Appearance;
-    for (name, query) in [("dashboard", "dashboard"), ("home", ""), ("search", "gty")] {
-        state.start(query);
-        let original = state.theme.panel_bg;
-        let selected = state.selected;
-        let input = state.input.clone();
-        for style in [Appearance::Obsidian, Appearance::Crystal, Appearance::Atelier] {
-            state.set_appearance(style);
-            let layout = compute_layout(&state, 1280, 800);
-            assert_eq!(layout.sheet_w, style.metrics().width);
-            assert_eq!(state.selected, selected);
-            assert_eq!(state.input, input);
-            let pm = render_full_preview(&mut renderer, &state, 1280, 800, 1., Rgba::from_hex("56575e"));
-            save_png(&out_dir.join(format!("trial-{style:?}-{name}.png")), &pm)?;
-        }
-        state.set_appearance(Appearance::Original);
-        assert_eq!(state.theme.panel_bg, original);
-    }
-
     // 2. Render suite across themes and modes.
     let scenarios: Vec<(&str, &str, Box<dyn Fn(&mut LauncherState)>)> = vec![
         (
@@ -844,6 +824,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.insert_text("no-such-result-493821");
     assert!(!state.show_help);
     let empty = compute_layout(&state, 1280, 800);
+    assert_eq!((home.sheet_w, home.sheet_h), (760, 492));
     assert_eq!(home.sheet_w, empty.sheet_w);
     assert!(empty.entries.is_empty());
     assert_eq!(empty.sheet_h, home.sheet_h);
@@ -1271,8 +1252,8 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         caret_p50, abgr_p50, argb_p50
     );
 
-    // 3c. Cold chrome generation @2x (different theme preset)
-    state.theme = Theme::preset("ember");
+    // 3c. Switch opacity to force cold chrome @2x; desktop palettes now share it.
+    renderer.glass = true;
     let t_chrome = Instant::now();
     renderer.prewarm_chrome(&state, &layout, 2.0);
     println!(
@@ -1283,7 +1264,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     );
 
     // 3d. Warm render_sheet Mode::Files with code preview @2x
-    state.theme = Theme::preset("iris");
+    renderer.glass = false;
     state.start("?flake");
     let file_layout = compute_layout(&state, 1280, 800);
     let _ = renderer.render_sheet(&state, &file_layout, 2.0);
