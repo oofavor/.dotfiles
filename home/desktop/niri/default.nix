@@ -9,13 +9,13 @@ let
   inherit (config.ofavor.desktop) lockCommand;
   niriMsg = "${lib.getExe config.programs.niri.package} msg";
 
-  # Quickshell IPC, e.g. `qs "panels" "toggle" "control"`.
+  # Fast Quickshell IPC via folio-launcher's Unix-socket bridge (<1ms vs ~112ms
+  # for `quickshell ipc call`, with automatic fallback to `quickshell ipc call`).
   qs =
     target: fn: args:
     [
-      "quickshell"
-      "ipc"
-      "call"
+      "folio-launcher"
+      "qs"
       target
       fn
     ]
@@ -26,12 +26,22 @@ let
   brightness = shellArgs: fallback: [
     "sh"
     "-c"
-    "quickshell ipc call brightness ${shellArgs} || brightnessctl set ${fallback}"
+    "folio-launcher qs brightness ${shellArgs} || brightnessctl set ${fallback}"
   ];
 
-  # Login layout: terminal with Throne to its right on "terminal", Zen on
-  # "browser". Throne starts only once the terminal's window exists so the
-  # columns come out in that order; the window rules below pick the workspace.
+  # Auto-suspend when idle on battery only (leave AC sessions awake).
+  suspendOnBattery = pkgs.writeShellApplication {
+    name = "suspend-on-battery";
+    runtimeInputs = [ pkgs.systemd ];
+    text = ''
+      read -r status < /sys/class/power_supply/BAT0/status 2>/dev/null || exit 0
+      [ "$status" = "Discharging" ] || exit 0
+      exec systemctl suspend-then-hibernate
+    '';
+  };
+
+  # Login layout: Ghostty on "code", Zen on "web", Throne on "misc". Window rules
+  # place each app on its slot; focus returns to Ghostty once Throne has opened.
   startupApps = pkgs.writeShellApplication {
     name = "niri-startup-apps";
     runtimeInputs = [
@@ -53,16 +63,44 @@ let
       }
 
       ghostty &
-      wait_for com.mitchellh.ghostty >/dev/null || true
-
-      Throne &
       zen-twilight &
+      Throne &
 
       # Throne takes focus when it opens; hand it back to the terminal.
+      wait_for com.mitchellh.ghostty >/dev/null || true
       wait_for Throne >/dev/null || true
       if term=$(window_id com.mitchellh.ghostty); then
         niri msg action focus-window --id "$term"
       fi
+    '';
+  };
+
+  # Jump-or-spawn with toggle-back: focus matching window, bounce back to previous
+  # window if already focused, or spawn the app if not running.
+  niriJump = pkgs.writeShellApplication {
+    name = "niri-jump";
+    runtimeInputs = [
+      config.programs.niri.package
+      pkgs.gnugrep
+      pkgs.jq
+    ];
+    text = ''
+      pattern="$1"
+      shift
+
+      focused_app=$(niri msg --json focused-window 2>/dev/null | jq -r '.app_id // empty')
+      if [ -n "$focused_app" ] && printf '%s' "$focused_app" | grep -Eq "$pattern"; then
+        exec niri msg action focus-window-previous
+      fi
+
+      target_id=$(niri msg --json windows 2>/dev/null | jq -r --arg re "$pattern" '
+        first(.[] | select((.app_id // "") | test($re)) | .id) // empty
+      ')
+      if [ -n "$target_id" ]; then
+        exec niri msg action focus-window --id "$target_id"
+      fi
+
+      exec "$@"
     '';
   };
 in
@@ -73,6 +111,26 @@ in
       brightnessctl
       xwayland-satellite # niri starts it on demand for X11 apps
     ];
+
+    # Append optional live theme include to niri's generated config so `theme-switch`
+    # updates border and tab-indicator colors on the fly without a rebuild.
+    xdg.configFile.niri-config.source = lib.mkForce (
+      pkgs.runCommand "niri-config.kdl" { } ''
+        cat ${pkgs.writeText "niri-base.kdl" config.programs.niri.finalConfig} > $out
+        # Blur the windows under Folio. The client supplies the rounded region.
+        cat >> "$out" <<'KDL'
+
+        layer-rule {
+            match namespace="^folio-launcher$"
+            background-effect {
+                xray false
+            }
+        }
+        KDL
+        printf '\ninclude optional=true "%s/theme/niri.kdl"\n' "${config.xdg.configHome}" >> $out
+        ${lib.getExe config.programs.niri.package} validate -c $out
+      ''
+    );
 
     services.swayidle = {
       enable = true;
@@ -91,11 +149,15 @@ in
           command = "${niriMsg} action power-off-monitors";
           resumeCommand = "${niriMsg} action power-on-monitors";
         }
+        {
+          timeout = 720;
+          command = lib.getExe suspendOnBattery;
+        }
       ];
       events = {
-        before-sleep = lockCommand;
+        before-sleep = "${lockCommand} --before-sleep";
         # Rearm the fingerprint reader for the lock screen.
-        after-resume = "${lib.getExe config.programs.quickshell.package} ipc call lock wake";
+        after-resume = "${lib.getExe config.programs.quickshell.package} ipc call lock resume";
         lock = lockCommand;
       };
     };
@@ -106,18 +168,19 @@ in
         image = "${../../../assets/background.jpg}";
         scaling = "fill";
         show-failed-attempts = true;
+        # Override Stylix's base0B green highlights with crisp monochrome off-white.
+        key-hl-color = lib.mkForce config.lib.stylix.colors.base06;
+        ring-ver-color = lib.mkForce config.lib.stylix.colors.base06;
       };
     };
 
     programs.niri.settings = {
-      outputs."PNP(AOC) 24G1WG4 0x00000E96".mode = {
-        width = 1920;
-        height = 1080;
-        refresh = 144.001;
-      };
-
       outputs."BOE 0x0AF2 Unknown" = {
         scale = 2;
+        position = {
+          x = 0;
+          y = 0;
+        };
         mode = {
           width = 2560;
           height = 1600;
@@ -125,9 +188,46 @@ in
         };
       };
 
-      workspaces."01".name = "terminal";
-      workspaces."02".name = "browser";
-      workspaces."03".name = "misc";
+      outputs."PNP(AOC) 24G1WG4 0x00000E96" = {
+        # 16px gap after eDP-1 (1280) creates a velocity-based sticky edge:
+        # normal movement stops at the left edge for Zen's compact sidebar,
+        # while a brisk swipe jumps across to the laptop.
+        position = {
+          x = 1296;
+          y = 0;
+        };
+        mode = {
+          width = 1920;
+          height = 1080;
+          refresh = 144.001;
+        };
+      };
+
+      # Dual-monitor role split: main focus (code, web) lives on the external
+      # 24" display; companion slots (chat, notes, misc) stay on the laptop.
+      # When HDMI-A-1 is unplugged, niri automatically moves code & web to eDP-1.
+      workspaces = {
+        "01" = {
+          name = "code";
+          open-on-output = "HDMI-A-1";
+        };
+        "02" = {
+          name = "web";
+          open-on-output = "HDMI-A-1";
+        };
+        "03" = {
+          name = "chat";
+          open-on-output = "eDP-1";
+        };
+        "04" = {
+          name = "notes";
+          open-on-output = "eDP-1";
+        };
+        "05" = {
+          name = "misc";
+          open-on-output = "eDP-1";
+        };
+      };
 
       spawn-at-startup = [ { argv = [ (lib.getExe startupApps) ]; } ];
 
@@ -138,8 +238,8 @@ in
       cursor.hide-when-typing = true;
 
       layout = {
-        gaps = 10;
-        center-focused-column = "never";
+        gaps = 8;
+        center-focused-column = "on-overflow";
         always-center-single-column = true;
         background-color = "transparent";
 
@@ -148,34 +248,21 @@ in
           { proportion = 1.0 / 3.0; }
           { proportion = 0.5; }
           { proportion = 2.0 / 3.0; }
+          { proportion = 0.85; }
           { proportion = 1.0; }
         ];
 
-        # Sky-to-horizon gradient ring on the focused window, nothing on the rest.
-        border.enable = false;
-        focus-ring = {
+        # Match Folio before the live palette is generated.
+        focus-ring.enable = false;
+        border = {
           enable = true;
-          width = 2;
-          active.gradient = {
-            from = colors.base0C;
-            to = colors.base09;
-            angle = 135;
-            relative-to = "workspace-view";
-          };
-          inactive.color = "transparent";
+          width = 1;
+          active.color = colors.base02;
+          inactive.color = colors.base01;
           urgent.color = colors.base08;
         };
 
-        shadow = {
-          enable = true;
-          softness = 28;
-          spread = 4;
-          offset = {
-            x = 0;
-            y = 6;
-          };
-          color = "#00000080";
-        };
+        shadow.enable = false;
 
         tab-indicator = {
           hide-when-single-tab = true;
@@ -183,7 +270,7 @@ in
           width = 4;
           gap = 4;
           corner-radius = 2;
-          active.color = colors.base09;
+          active.color = colors.base06;
           inactive.color = colors.base03;
         };
       };
@@ -224,30 +311,50 @@ in
           open-floating = true;
         }
         {
+          # Slot 1 (code): login terminal + IDEs always land on "code".
+          # Ad-hoc terminals (Mod+Return) still open on the active workspace.
           matches = [
             {
               app-id = "^com\\.mitchellh\\.ghostty$";
               at-startup = true;
             }
-            {
-              app-id = "^Throne$";
-              at-startup = true;
-            }
+            { app-id = "^com\\.t3tools\\.T3Code$"; }
+            { app-id = "^(code|Code)$"; }
+            { app-id = "^[Aa]ntigravity"; }
           ];
-          open-on-workspace = "terminal";
+          open-on-workspace = "code";
         }
         {
+          # Slot 2 (web): browsers.
           matches = [
-            {
-              app-id = "^zen-twilight$";
-              at-startup = true;
-            }
+            { app-id = "^zen-twilight$"; }
+            { app-id = "^(chromium|chromium-browser)$"; }
           ];
-          open-on-workspace = "browser";
+          open-on-workspace = "web";
         }
         {
-          matches = [ { is-active = false; } ];
-          opacity = 0.96;
+          # Slot 3 (chat): messengers.
+          matches = [
+            { app-id = "^(org\\.telegram\\.desktop|TelegramDesktop)$"; }
+            { app-id = "^[Vv]esktop$"; }
+          ];
+          open-on-workspace = "chat";
+        }
+        {
+          # Slot 4 (notes): knowledge base & document reader.
+          matches = [
+            { app-id = "^(obsidian|md\\.obsidian\\.Obsidian)$"; }
+            { app-id = "^org\\.pwmt\\.zathura$"; }
+          ];
+          open-on-workspace = "notes";
+        }
+        {
+          # Slot 5 (misc): background utilities.
+          matches = [
+            { app-id = "^Throne$"; }
+            { app-id = "^(org\\.qbittorrent\\.qBittorrent|qbittorrent)$"; }
+          ];
+          open-on-workspace = "misc";
         }
       ];
 
@@ -284,18 +391,17 @@ in
 
       binds = with config.lib.niri.actions; {
         # ── Workspaces ──
-        "Mod+1".action = focus-workspace "terminal";
-        "Mod+2".action = focus-workspace "browser";
-        "Mod+3".action = focus-workspace "misc";
+        "Mod+1".action = focus-workspace "code";
+        "Mod+2".action = focus-workspace "web";
+        "Mod+3".action = focus-workspace "chat";
+        "Mod+4".action = focus-workspace "notes";
+        "Mod+5".action = focus-workspace "misc";
 
-        # TODO: uncomment when niri flake fixes this
-        # "Mod+Shift+1".action = move-column-to-workspace 1;
-        # "Mod+Shift+2".action = move-column-to-workspace 2;
-        # "Mod+Shift+3".action = move-column-to-workspace 3;
-
-        "Mod+Shift+1".action = spawn "niri" "msg" "action" "move-column-to-workspace" "terminal";
-        "Mod+Shift+2".action = spawn "niri" "msg" "action" "move-column-to-workspace" "browser";
-        "Mod+Shift+3".action = spawn "niri" "msg" "action" "move-column-to-workspace" "misc";
+        "Mod+Shift+1".action = spawn "niri" "msg" "action" "move-column-to-workspace" "code";
+        "Mod+Shift+2".action = spawn "niri" "msg" "action" "move-column-to-workspace" "web";
+        "Mod+Shift+3".action = spawn "niri" "msg" "action" "move-column-to-workspace" "chat";
+        "Mod+Shift+4".action = spawn "niri" "msg" "action" "move-column-to-workspace" "notes";
+        "Mod+Shift+5".action = spawn "niri" "msg" "action" "move-column-to-workspace" "misc";
 
         "Mod+o".action.toggle-overview = [ ];
         "Mod+WheelScrollDown" = {
@@ -320,6 +426,17 @@ in
         "Mod+comma".action.consume-or-expel-window-left = [ ];
         "Mod+period".action.consume-or-expel-window-right = [ ];
 
+        # ── Monitors ──
+        "Mod+Ctrl+h".action.focus-monitor-left = [ ];
+        "Mod+Ctrl+l".action.focus-monitor-right = [ ];
+        "Mod+Ctrl+j".action.focus-monitor-down = [ ];
+        "Mod+Ctrl+k".action.focus-monitor-up = [ ];
+        "Mod+Ctrl+Shift+h".action.move-column-to-monitor-left = [ ];
+        "Mod+Ctrl+Shift+l".action.move-column-to-monitor-right = [ ];
+        "Mod+Ctrl+Shift+j".action.move-column-to-monitor-down = [ ];
+        "Mod+Ctrl+Shift+k".action.move-column-to-monitor-up = [ ];
+        "Mod+Ctrl+m".action.move-workspace-to-monitor-next = [ ];
+
         # ── Sizing ──
         "Mod+minus".action = set-column-width "-10%";
         "Mod+equal".action = set-column-width "+10%";
@@ -332,17 +449,72 @@ in
         "Mod+Shift+v".action.switch-focus-between-floating-and-tiling = [ ];
 
         # ── Apps & shell ──
+        "Mod+Tab".action.focus-window-previous = [ ];
+        "Mod+Shift+Tab".action.focus-workspace-previous = [ ];
+        "Mod+Shift+g".action.spawn = [
+          (lib.getExe niriJump)
+          "^com\\.mitchellh\\.ghostty$"
+          "ghostty"
+        ];
+        "Mod+Shift+b".action.spawn = [
+          (lib.getExe niriJump)
+          "^zen-twilight$"
+          "zen-twilight"
+        ];
+        "Mod+Shift+e".action.spawn = [
+          (lib.getExe niriJump)
+          "^com\\.t3tools\\.T3Code$"
+          "t3code-desktop"
+        ];
+        "Mod+Shift+d".action.spawn = [
+          (lib.getExe niriJump)
+          "^(org\\.telegram\\.desktop|TelegramDesktop)$"
+          "Telegram"
+        ];
+
         "Mod+q".action = spawn "ghostty";
         "Mod+Return".action = spawn "ghostty";
-        "Mod+r".action.spawn = qs "panels" "toggle" [ "launcher" ];
-        "Mod+Space".action.spawn = qs "panels" "toggle" [ "launcher" ];
-        "Mod+Ctrl+v".action.spawn = qs "panels" "launcher" [ ";" ];
-        "Mod+Ctrl+period".action.spawn = qs "panels" "launcher" [ ":" ];
+        "Mod+e".action = spawn "strata";
+        "Mod+r".action.spawn = [
+          "folio-launcher"
+          "toggle"
+        ];
+        "Mod+Space".action.spawn = [
+          "folio-launcher"
+          "toggle"
+        ];
+        "Mod+Ctrl+v".action.spawn = [
+          "folio-launcher"
+          "toggle"
+          ";"
+        ];
+        "Mod+Ctrl+period".action.spawn = [
+          "folio-launcher"
+          "toggle"
+          ":"
+        ];
+        "Mod+Ctrl+t".action.spawn = [
+          "folio-launcher"
+          "toggle"
+          "@theme "
+        ];
+        "Mod+Ctrl+o".action.spawn = [
+          "folio-launcher"
+          "toggle"
+          "@tms "
+        ];
+        "Mod+Ctrl+s".action.spawn = [
+          "folio-launcher"
+          "toggle"
+          "@ssh "
+        ];
+        "Mod+Ctrl+b".action.spawn = qs "bar" "toggle" [ ];
         "Mod+a".action.spawn = qs "panels" "toggle" [ "control" ];
-        "Mod+b".action.spawn = qs "panels" "toggle" [ "dashboard" ];
-        "Mod+n".action.spawn = qs "panels" "toggle" [ "dashboard" ];
+        "Mod+b".action.spawn = qs "panels" "toggle" [ "calendar" ];
+        "Mod+n".action.spawn = qs "panels" "toggle" [ "notices" ];
+        "Mod+slash".action.spawn = qs "panels" "toggle" [ "keys" ];
         "Mod+Shift+n".action.spawn = qs "notifications" "toggleDnd" [ ];
-        "Mod+Escape".action.spawn = qs "panels" "toggle" [ "power" ];
+        "Mod+Escape".action.spawn = qs "panels" "toggle" [ "powermenu" ];
         "Mod+Alt+l".action.spawn = [
           "sh"
           "-c"

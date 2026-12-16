@@ -23,8 +23,11 @@
     };
   };
 
-  # Fresher claude-code than nixpkgs.
-  nixpkgs.overlays = [ inputs.claude-code.overlays.default ];
+  # Fresher claude-code and codex than nixpkgs.
+  nixpkgs.overlays = [
+    inputs.claude-code.overlays.default
+    inputs.codex.overlays.default
+  ];
 
   # Allow unfree packages
   nixpkgs.config.allowUnfree = true;

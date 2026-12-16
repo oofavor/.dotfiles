@@ -5,6 +5,14 @@ default:
 switch host=`hostname`:
     nh os switch . -H {{host}}
 
+# Incrementally build Folio and restart only its user service
+launcher:
+    bash scripts/launcher-dev.sh
+
+# Switch back to the currently installed Home Manager launcher
+launcher-reset:
+    systemctl --user restart folio-launcher.service
+
 # Build and set as next boot without switching
 boot host=`hostname`:
     nh os boot . -H {{host}}
@@ -15,6 +23,19 @@ dry host=`hostname`:
 
 # Update all flake inputs and packages pinned outside the lock (scripts/update-*.sh)
 update:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    token="${GITHUB_TOKEN:-}"
+    if [ -z "$token" ] && command -v gh >/dev/null 2>&1; then
+      token=$(gh auth token 2>/dev/null || true)
+    fi
+    if [ -n "$token" ]; then
+      export GITHUB_TOKEN="$token"
+      if [ -n "${NIX_CONFIG:-}" ]; then
+        NIX_CONFIG+=$'\n'
+      fi
+      export NIX_CONFIG="${NIX_CONFIG:-}extra-access-tokens = github.com=$token"
+    fi
     nix flake update
     scripts/update-learnharness.sh
 
@@ -38,3 +59,7 @@ gc:
 # Measure battery draw, wakeups and interrupts (run on battery, mostly idle)
 power seconds="30":
     python3 scripts/powerstat.py {{seconds}}
+
+# Summarize background battery & usage telemetry collected by powerlog.timer
+power-report days="7":
+    python3 scripts/powerlog.py report --days {{days}}

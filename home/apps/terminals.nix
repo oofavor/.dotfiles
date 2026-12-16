@@ -1,4 +1,5 @@
 {
+  pkgs,
   lib,
   config,
   ...
@@ -9,10 +10,18 @@
       TERMINAL = "ghostty";
     };
 
+    # Reload single-instance Ghostty when config/Stylix theme changes on switch.
+    # On NixOS the wrapped binary's comm is truncated to `.ghostty-wrappe`.
+    home.activation.reloadGhostty = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      ${pkgs.procps}/bin/pkill -USR2 -x .ghostty-wrappe 2>/dev/null || true
+      ${pkgs.procps}/bin/pkill -USR2 -x ghostty 2>/dev/null || true
+    '';
+
     programs.ghostty = {
       enable = true;
-      # Colors, font and opacity come from Stylix.
+      # Font and opacity come from Stylix; live colors come from `theme-switch`.
       settings = {
+        theme = lib.mkForce "${config.xdg.configHome}/theme/ghostty.conf";
         # no ligatures!!!
         font-feature = "-calt, -liga, -dlig";
         gtk-single-instance = true;
@@ -21,8 +30,8 @@
         # Fill the whole window: no padding; leftover pixels use the plain background.
         window-padding-y = 0;
         window-padding-color = "background";
-        # niri blurs the wallpaper behind the translucent background.
-        background-blur = true;
+        # Avoid compositor blur passes on every streamed line to save GPU power.
+        background-blur = false;
 
         # Solid block everywhere; stop shell integration switching it to a bar at the prompt.
         cursor-style = "block";

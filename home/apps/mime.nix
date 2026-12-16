@@ -9,7 +9,7 @@ let
 in
 {
   config = lib.mkIf config.ofavor.desktop.enable {
-    # Lets GLib (Thunar, browsers) open Terminal=true entries such as nvim in ghostty.
+    # Lets GLib (Strata, browsers) open Terminal=true entries such as nvim in ghostty.
     home.packages = [ pkgs.xdg-terminal-exec ];
     xdg.configFile."xdg-terminals.list".text = "com.mitchellh.ghostty.desktop\n";
 
@@ -72,7 +72,7 @@ in
           "application/x-shellscript"
         ]
         // {
-          "inode/directory" = "thunar.desktop";
+          "inode/directory" = "io.github.lgse.Strata.desktop";
           "x-scheme-handler/tg" = "org.telegram.desktop.desktop";
           "x-scheme-handler/tonsite" = "org.telegram.desktop.desktop";
           "x-scheme-handler/discord" = "vesktop.desktop";

@@ -1,0 +1,519 @@
+//! Contextual actions are a separate search, never part of the launcher's input.
+use crate::fuzzy::fuzzy_score;
+use crate::state::{ItemAction, ItemKind, LauncherState, NoticeOp};
+
+#[derive(Clone)]
+enum Operation {
+    Primary,
+    Navigate(&'static str),
+    Alternate,
+    Copy(String),
+    Spawn(Vec<String>),
+    Notice(NoticeOp),
+    Fullscreen(u64),
+    Close(u64),
+    Workspaces(u64),
+    Move(u64, u64),
+}
+
+pub struct Choice {
+    pub label: String,
+    pub icon: &'static str,
+    pub shortcut: &'static str,
+    pub danger: bool,
+    op: Operation,
+}
+
+impl Choice {
+    fn new(label: impl Into<String>, icon: &'static str, op: Operation) -> Self {
+        Self {
+            label: label.into(),
+            icon,
+            shortcut: "",
+            danger: false,
+            op,
+        }
+    }
+
+    fn shortcut(mut self, key: &'static str) -> Self {
+        self.shortcut = key;
+        self
+    }
+
+    fn destructive(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    fn copy(label: &str, value: &str) -> Self {
+        Self::new(label, "content_copy", Operation::Copy(value.into()))
+    }
+}
+
+pub struct ActionPanel {
+    pub title: String,
+    pub query: String,
+    pub selected: usize,
+    pub confirming: bool,
+    choices: Vec<Choice>,
+    matches: Vec<usize>,
+    parent: Option<Box<ActionPanel>>,
+}
+
+impl ActionPanel {
+    fn new(title: String, choices: Vec<Choice>) -> Self {
+        let matches = (0..choices.len()).collect();
+        Self {
+            title,
+            choices,
+            matches,
+            query: String::new(),
+            selected: 0,
+            confirming: false,
+            parent: None,
+        }
+    }
+
+    pub fn unavailable() -> Self {
+        Self::new("Actions".into(), Vec::new())
+    }
+
+    pub fn empty_message(&self) -> &'static str {
+        if !self.choices.is_empty() {
+            "No matching actions"
+        } else if self.parent.is_some() {
+            "No other workspaces available"
+        } else {
+            "Result no longer available"
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.matches.len()
+    }
+
+    pub fn choice(&self, index: usize) -> Option<&Choice> {
+        self.matches.get(index).map(|&i| &self.choices[i])
+    }
+
+    pub fn select_alternate(&mut self) {
+        if let Some(i) = self
+            .matches
+            .iter()
+            .position(|&i| matches!(self.choices[i].op, Operation::Alternate))
+        {
+            self.select(i);
+        }
+    }
+
+    pub fn edit(&mut self, text: &str) {
+        self.query.push_str(text);
+        let query = self.query.to_lowercase();
+        let mut ranked: Vec<_> = self
+            .choices
+            .iter()
+            .enumerate()
+            .filter_map(|(i, choice)| fuzzy_score(&query, &[&choice.label]).map(|s| (s, i)))
+            .collect();
+        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.matches = ranked.into_iter().map(|(_, i)| i).collect();
+        self.selected = 0;
+        self.confirming = false;
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if index < self.len() && index != self.selected {
+            self.selected = index;
+            self.confirming = false;
+        }
+    }
+
+    pub fn step(&mut self, delta: isize) {
+        if self.len() > 0 {
+            self.select((self.selected as isize + delta).rem_euclid(self.len() as isize) as usize);
+        }
+    }
+}
+
+fn app_actions(rows: &mut Vec<Choice>, app: &crate::apps::DesktopApp, terminal: &str) {
+    for action in app.actions.iter() {
+        let mut cmd = Vec::new();
+        if app.terminal {
+            cmd.extend([terminal.to_string(), "-e".into()]);
+        }
+        cmd.extend(action.command.iter().cloned());
+        rows.push(Choice::new(
+            action.name.as_str(),
+            "open_in_new",
+            Operation::Spawn(cmd),
+        ));
+    }
+}
+
+impl LauncherState {
+    pub fn has_actions(&self) -> bool {
+        !self.show_help
+            && self.pending_network.is_none()
+            && self.action_notice.is_none()
+            && self.armed.is_empty()
+            && self.items.get(self.selected).is_some_and(|item| {
+                !matches!(&item.action, ItemAction::None)
+                    && !(self.qs.privacy && matches!(item.kind, ItemKind::Clip | ItemKind::Notice))
+            })
+    }
+
+    pub fn toggle_panel(&mut self) {
+        if self.panel.take().is_some() || !self.has_actions() {
+            return;
+        }
+        let item = &self.items[self.selected];
+        let mut primary = Choice::new(
+            self.primary_action_label(),
+            "keyboard_return",
+            Operation::Primary,
+        );
+        primary.danger = item.confirm;
+        let mut rows = vec![primary];
+        let alternate = |label: &str, icon: &'static str| {
+            Choice::new(label, icon, Operation::Alternate).shortcut("Shift ↵")
+        };
+        match &item.action {
+            ItemAction::LaunchApp(app) => {
+                app_actions(&mut rows, app, &self.cfg.terminal_bin);
+                if let Some(bin) = app.command.first() {
+                    rows.push(Choice::copy("Copy Executable", bin));
+                }
+                rows.push(Choice::copy("Copy Desktop ID", &app.id));
+            }
+            ItemAction::FocusWindow { win_id, app } => {
+                if let Some(app) = app {
+                    app_actions(&mut rows, app, &self.cfg.terminal_bin);
+                    if !app.actions.iter().any(|action| action.id == "new-window") {
+                        rows.push(alternate("Launch Application Again", "open_in_new"));
+                    }
+                }
+                rows.push(Choice::new(
+                    "Move to Workspace…",
+                    "move_up",
+                    Operation::Workspaces(*win_id),
+                ));
+                rows.push(Choice::new(
+                    "Toggle Fullscreen",
+                    "fullscreen",
+                    Operation::Fullscreen(*win_id),
+                ));
+                if !self.qs.privacy
+                    && let Some(title) = self
+                        .niri
+                        .snapshot()
+                        .windows
+                        .get(win_id)
+                        .and_then(|w| w.title.clone())
+                {
+                    rows.push(Choice::copy("Copy Window Title", &title));
+                }
+                rows.push(
+                    Choice::new("Close Window", "close", Operation::Close(*win_id)).destructive(),
+                );
+            }
+            ItemAction::OpenProject(entry) => {
+                rows.push(alternate("Open on This Workspace", "open_in_new"));
+                if !entry.path.is_empty() {
+                    rows.push(Choice::new(
+                        "Open in File Manager",
+                        "folder_open",
+                        Operation::Spawn(vec!["xdg-open".into(), entry.path.clone()]),
+                    ));
+                    rows.push(Choice::new(
+                        "Open Terminal Here",
+                        "terminal",
+                        Operation::Spawn(vec![
+                            self.cfg.terminal_bin.clone(),
+                            format!("--working-directory={}", entry.path),
+                        ]),
+                    ));
+                    rows.push(Choice::copy("Copy Path", &entry.path));
+                }
+                if entry.is_session {
+                    rows.push(Choice::copy("Copy Session Name", &entry.name));
+                }
+            }
+            ItemAction::SshConnect { host, copy_value } => {
+                rows.push(alternate("Copy Address", "content_copy"));
+                if host != copy_value {
+                    rows.push(Choice::copy("Copy Host", host));
+                }
+            }
+            ItemAction::CopyValue(value) if item.kind == ItemKind::Sum => {
+                rows.push(Choice::copy("Copy Expression", self.arg()));
+                rows.push(Choice::copy(
+                    "Copy Equation",
+                    &format!("{} = {value}", self.arg()),
+                ));
+            }
+            ItemAction::ClipEntry { .. } => {
+                rows.push(alternate("Delete from History", "delete").destructive());
+            }
+            ItemAction::OpenFile {
+                path,
+                rel_path,
+                is_dir,
+                is_text,
+            } => {
+                let parent_dir = if *is_dir {
+                    path.clone()
+                } else {
+                    std::path::Path::new(path)
+                        .parent()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.clone())
+                };
+                if *is_dir {
+                    rows.push(alternate("Open in File Manager", "folder_open"));
+                } else if *is_text {
+                    rows.push(alternate("Open with Default App", "open_in_new"));
+                    rows.push(Choice::new(
+                        "Open Folder in Terminal",
+                        "terminal",
+                        Operation::Spawn(vec![
+                            self.cfg.terminal_bin.clone(),
+                            format!("--working-directory={parent_dir}"),
+                        ]),
+                    ));
+                    rows.push(Choice::new(
+                        "Reveal in File Manager",
+                        "folder_open",
+                        Operation::Spawn(vec!["xdg-open".into(), parent_dir]),
+                    ));
+                } else {
+                    rows.push(alternate("Open Folder in Terminal", "terminal"));
+                    rows.push(Choice::new(
+                        "Open in Neovim",
+                        "edit_note",
+                        Operation::Spawn(vec![
+                            self.cfg.terminal_bin.clone(),
+                            "-e".into(),
+                            self.cfg.editor_bin.clone(),
+                            path.clone(),
+                        ]),
+                    ));
+                    rows.push(Choice::new(
+                        "Reveal in File Manager",
+                        "folder_open",
+                        Operation::Spawn(vec!["xdg-open".into(), parent_dir]),
+                    ));
+                }
+                rows.push(Choice::copy("Copy Path", path));
+                if rel_path != path {
+                    rows.push(Choice::copy("Copy Relative Path", rel_path));
+                }
+            }
+            ItemAction::NoticeOp { notice, .. } => {
+                for action in &notice.actions {
+                    rows.push(Choice::new(
+                        action.text.as_str(),
+                        "bolt",
+                        Operation::Notice(NoticeOp::Invoke(action.id.clone())),
+                    ));
+                }
+                rows.push(Choice::new(
+                    "Copy Text",
+                    "content_copy",
+                    Operation::Notice(NoticeOp::Copy),
+                ));
+                rows.push(Choice::new(
+                    "Dismiss",
+                    "notifications_off",
+                    Operation::Notice(NoticeOp::Dismiss),
+                ));
+            }
+            ItemAction::RunShell(cmd) => {
+                rows.push(alternate("Run in Background", "play_arrow"));
+                rows.push(Choice::copy("Copy Command", cmd));
+            }
+            ItemAction::AppendNote(note) => rows.push(Choice::copy("Copy Note", note)),
+            ItemAction::EnterPrefix(prefix) => {
+                // Use the same Control paths as the keyboard, including the password
+                // prompt and device discovery lifecycle.
+                let go = |label: &str, icon: &'static str, path: &'static str| {
+                    Choice::new(label, icon, Operation::Navigate(path))
+                };
+                match prefix.as_str() {
+                    "@wifi " => {
+                        rows.push(go("Browse Nearby Networks", "wifi", "@wifi connect "));
+                        if !self.qs.wifi.active.is_empty() && !self.qs.privacy {
+                            rows.push(Choice::copy("Copy Network Name", &self.qs.wifi.active));
+                        }
+                    }
+                    "@bluetooth " => {
+                        rows.push(go(
+                            "Connect Paired Device",
+                            "bluetooth_connected",
+                            "@bluetooth connect ",
+                        ));
+                        rows.push(go(
+                            "Pair New Device",
+                            "bluetooth_searching",
+                            "@bluetooth pair ",
+                        ));
+                        if self.qs.bluetooth.devices.iter().any(|d| d.connected) {
+                            rows.push(go(
+                                "Choose Device to Disconnect",
+                                "link_off",
+                                "@bluetooth disconnect ",
+                            ));
+                        }
+                    }
+                    "@power " => rows.push(go("Choose Power Profile", "speed", "@power profile ")),
+                    "@notifications " => rows.push(go(
+                        "Show Unread",
+                        "mark_email_unread",
+                        "@notifications unread",
+                    )),
+                    "@theme " => {
+                        let c = self.theme.accent;
+                        rows.push(Choice::copy(
+                            "Copy Current Accent Color",
+                            &format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b),
+                        ));
+                    }
+                    _ => {}
+                }
+                rows.push(Choice::copy("Copy Search Prefix", prefix));
+            }
+            ItemAction::SetTheme(_) => {
+                if let Some(swatch) = item.swatch {
+                    let c = swatch.accent;
+                    rows.push(Choice::copy(
+                        "Copy Accent Color",
+                        &format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b),
+                    ));
+                }
+                rows.push(Choice::copy("Copy Theme Name", &item.name));
+            }
+            ItemAction::WifiConnect { name, .. } => {
+                rows.push(Choice::copy("Copy Network Name", name))
+            }
+            ItemAction::QsCall { .. } if !item.prefix.is_empty() => {
+                rows.push(Choice::copy("Copy Search Prefix", &item.prefix))
+            }
+            _ => rows.push(Choice::copy("Copy Name", &item.name)),
+        }
+        self.hovered_row = None;
+        self.panel = Some(ActionPanel::new(item.display_title(), rows));
+    }
+
+    pub fn panel_back(&mut self) {
+        if let Some(mut panel) = self.panel.take() {
+            if panel.confirming {
+                panel.confirming = false;
+                self.panel = Some(panel);
+            } else {
+                self.panel = panel.parent.map(|p| *p);
+            }
+        }
+    }
+
+    pub fn run_panel_action(&mut self) {
+        let Some(mut panel) = self.panel.take() else {
+            return;
+        };
+        let Some(choice) = panel.choice(panel.selected) else {
+            self.panel = Some(panel);
+            return;
+        };
+        let op = choice.op.clone();
+        // Primary actions already use the launcher's confirmation flow.
+        if choice.danger && !matches!(&op, Operation::Primary) && !panel.confirming {
+            panel.confirming = true;
+            self.panel = Some(panel);
+            return;
+        }
+        match op {
+            Operation::Primary => self.activate(self.selected, false),
+            Operation::Navigate(path) => self.start(path),
+            Operation::Alternate => {
+                if self.items[self.selected].kind == ItemKind::Clip {
+                    // The panel has just confirmed this exact clipboard entry.
+                    self.armed = "Delete".into();
+                }
+                self.activate(self.selected, true);
+            }
+            Operation::Copy(value) => {
+                self.wl_copy(&value);
+                self.close();
+            }
+            Operation::Spawn(cmd) => {
+                self.niri.spawn(&cmd);
+                self.close();
+            }
+            Operation::Notice(op) => {
+                if let ItemAction::NoticeOp { notice, .. } =
+                    self.items[self.selected].action.clone()
+                {
+                    self.perform_notice(&notice, op);
+                }
+            }
+            Operation::Workspaces(id) => {
+                let snapshot = self.niri.snapshot();
+                let current = snapshot.windows.get(&id).and_then(|w| w.workspace_id);
+                let choices = snapshot
+                    .workspaces
+                    .iter()
+                    .filter(|w| Some(w.id) != current)
+                    .map(|w| {
+                        let label = w
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| format!("Workspace {}", w.idx));
+                        Choice::new(label, "desktop_windows", Operation::Move(id, w.id))
+                    })
+                    .collect();
+                let mut next = ActionPanel::new("Move to Workspace".into(), choices);
+                next.parent = Some(Box::new(panel));
+                self.panel = Some(next);
+            }
+            Operation::Move(id, ws) => {
+                self.niri.move_window_to_workspace(id, ws);
+                self.close();
+            }
+            Operation::Fullscreen(id) => {
+                self.niri
+                    .send_request(serde_json::json!({"Action":{"FullscreenWindow":{"id":id}}}));
+                self.close();
+            }
+            Operation::Close(id) => {
+                self.niri
+                    .send_request(serde_json::json!({"Action":{"CloseWindow":{"id":id}}}));
+                self.close();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_wrap_and_cancel_confirmation() {
+        let mut panel = ActionPanel::new(
+            "Example".into(),
+            vec![
+                Choice::new("Open", "open_in_new", Operation::Primary),
+                Choice::new("Close Window", "close", Operation::Close(1)).destructive(),
+            ],
+        );
+        panel.step(-1);
+        assert_eq!(panel.selected, 1);
+        panel.confirming = true;
+        panel.step(1);
+        assert!(!panel.confirming);
+        panel.edit("WINDOW");
+        assert_eq!(panel.len(), 1);
+        assert!(panel.choice(0).unwrap().danger);
+        panel.edit("xyz");
+        panel.step(1);
+        assert!(panel.choice(panel.selected).is_none());
+    }
+}

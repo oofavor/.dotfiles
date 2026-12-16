@@ -1,0 +1,133 @@
+diff --git a/src/repos.rs b/src/repos.rs
+index 1111111..2222222 100644
+--- a/src/repos.rs
++++ b/src/repos.rs
+@@ -21,7 +21,7 @@ use std::{
+ use crate::{
+     configs::{Config, SearchDirectory, VcsProviders, DEFAULT_VCS_PROVIDERS},
+     dirty_paths::DirtyUtf8Path,
+-    session::{Session, SessionContainer, SessionType},
++    session::{session_name_for_path, Session, SessionContainer, SessionType},
+     Result, TmsError,
+ };
+ 
+@@ -357,19 +357,19 @@ impl RepoProvider {
+ 
+ pub fn find_repos(config: &Config) -> Result<HashMap<String, Vec<Session>>> {
+     let mut repos: HashMap<String, Vec<Session>> = HashMap::new();
++    let search_roots: Vec<PathBuf> = config
++        .search_dirs()
++        .change_context(TmsError::ConfigError)?
++        .into_iter()
++        .map(|dir| dir.path)
++        .collect();
+ 
+     search_dirs(config, |file, repo| {
+         if repo.is_worktree().unwrap_or(true) {
+             return Ok(());
+         }
+ 
+-        let session_name = file
+-            .path
+-            .file_name()
+-            .ok_or_else(|| {
+-                Report::new(TmsError::GitError).attach_printable("Not a valid repository name")
+-            })?
+-            .to_string()?;
++        let session_name = session_name_for_path(&file.path, &search_roots)?;
+ 
+         let session = Session::new(session_name, SessionType::Git(repo));
+         if let Some(list) = repos.get_mut(&session.name) {
+diff --git a/src/session.rs b/src/session.rs
+index 1111111..2222222 100644
+--- a/src/session.rs
++++ b/src/session.rs
+@@ -3,7 +3,7 @@ use std::{
+     path::{Path, PathBuf},
+ };
+ 
+-use error_stack::ResultExt;
++use error_stack::{Report, ResultExt};
+ 
+ use crate::{
+     configs::{Config, VcsProviders},
+@@ -217,17 +217,36 @@ fn deduplicate_sessions(duplicate_sessions: &mut Vec<Session>) -> Vec<Session> {
+     deduplicated
+ }
+ 
++pub(crate) fn session_name_for_path(path: &Path, search_roots: &[PathBuf]) -> Result<String> {
++    let best_rel = search_roots
++        .iter()
++        .filter_map(|root| path.strip_prefix(root).ok())
++        .filter(|rel| !rel.as_os_str().is_empty())
++        .min_by_key(|rel| rel.components().count());
++
++    if let Some(rel) = best_rel {
++        return rel.to_string();
++    }
++
++    path.file_name()
++        .ok_or_else(|| {
++            Report::new(TmsError::GitError).attach_printable("Not a valid repository name")
++        })?
++        .to_string()
++}
++
+ fn append_bookmarks(
+     config: &Config,
+     mut sessions: HashMap<String, Vec<Session>>,
+ ) -> Result<HashMap<String, Vec<Session>>> {
+     let bookmarks = config.bookmark_paths();
++    let search_roots: Vec<PathBuf> = config
++        .search_dirs()
++        .map(|dirs| dirs.into_iter().map(|dir| dir.path).collect())
++        .unwrap_or_default();
+ 
+     for path in bookmarks {
+-        let session_name = path
+-            .file_name()
+-            .expect("The file name doesn't end in `..`")
+-            .to_string()?;
++        let session_name = session_name_for_path(&path, &search_roots)?;
+         let session = Session::new(session_name, SessionType::Bookmark(path));
+         if let Some(list) = sessions.get_mut(&session.name) {
+             list.push(session);
+@@ -266,4 +285,38 @@ mod tests {
+         assert_eq!(deduplicated[1].name, "to/proj2/test");
+         assert_eq!(deduplicated[2].name, "to/proj1/test");
+     }
++
++    #[test]
++    fn verify_relative_session_names() {
++        let roots = vec![
++            PathBuf::from("/home/user/obsidian"),
++            PathBuf::from("/home/user/.dotfiles"),
++            PathBuf::from("/home/user/projects"),
++        ];
++
++        assert_eq!(
++            session_name_for_path(Path::new("/home/user/obsidian"), &roots).unwrap(),
++            "obsidian"
++        );
++        assert_eq!(
++            session_name_for_path(Path::new("/home/user/.dotfiles"), &roots).unwrap(),
++            ".dotfiles"
++        );
++        assert_eq!(
++            session_name_for_path(Path::new("/home/user/projects/app"), &roots).unwrap(),
++            "app"
++        );
++        assert_eq!(
++            session_name_for_path(Path::new("/home/user/projects/ui-ux/name"), &roots).unwrap(),
++            "ui-ux/name"
++        );
++        assert_eq!(
++            session_name_for_path(Path::new("/home/user/projects/a/b/c"), &roots).unwrap(),
++            "a/b/c"
++        );
++        assert_eq!(
++            session_name_for_path(Path::new("/other/standalone"), &roots).unwrap(),
++            "standalone"
++        );
++    }
+ }

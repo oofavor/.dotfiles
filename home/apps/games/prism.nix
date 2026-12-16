@@ -5,9 +5,8 @@
   ...
 }:
 {
-  config = lib.mkIf config.ofavor.games.enable {
+  config = lib.mkIf (config.ofavor.games.enable || config.ofavor.games.prism.enable) {
     home.packages = with pkgs; [
-      graalvmPackages.graalvm-ce
       (prismlauncher.override {
         # Add binary required by some mod
         additionalPrograms = [
@@ -17,10 +16,10 @@
 
         # Change Java runtimes available to Prism Launcher
         jdks = [
-          graalvmPackages.graalvm-ce
-          zulu8
-          zulu17
-          zulu
+          jdk25
+          jdk21
+          jdk17
+          jdk8
         ];
       })
     ];

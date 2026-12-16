@@ -4,3 +4,5 @@ result-*
 .direnv/
 .claude/settings.local.json
 __pycache__/
+.antigravitycli/
+scripts/sysstats-agent/target/

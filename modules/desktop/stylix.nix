@@ -1,29 +1,31 @@
 { pkgs, ... }:
 {
   stylix.enable = true;
+  # nixos-unstable and home-manager master bump release versions before stylix does.
+  stylix.enableReleaseChecks = false;
   stylix.polarity = "dark";
 
-  # "Dusk" — hand-tuned from assets/background.jpg: deep navy night, teal sky,
-  # peach/rose horizon glow and amber city lights.
+  # Default fallback scheme ("Soft Graphite") — eye-friendly matte dark base.
+  # Live theme switching is handled on the fly by `theme-switch` (`Mod+Ctrl+T`).
   stylix.base16Scheme = {
-    scheme = "Dusk";
+    scheme = "Soft Graphite";
     author = "ofavor";
-    base00 = "0c1019"; # background
-    base01 = "121823"; # panels, status bars
-    base02 = "1b2331"; # selection
-    base03 = "364256"; # comments, borders
-    base04 = "7b879b"; # muted foreground
-    base05 = "cad3df"; # foreground
-    base06 = "dfe6ee";
-    base07 = "f2f5f9";
-    base08 = "e27d84"; # rose
-    base09 = "eda587"; # peach — primary accent
-    base0A = "e8c38c"; # amber
-    base0B = "9fcba0"; # sage
-    base0C = "78c2c6"; # teal — secondary accent
-    base0D = "7ea6d8"; # dusk blue
-    base0E = "b49fdb"; # lavender
-    base0F = "c48c7c"; # clay
+    base00 = "121214"; # background
+    base01 = "19191c"; # panels, status bars
+    base02 = "232327"; # selection, cards
+    base03 = "3b3b42"; # borders, dim, gutter
+    base04 = "7f7f88"; # muted foreground
+    base05 = "c0c0c6"; # foreground
+    base06 = "d2d2da"; # primary UI accent (soft silver)
+    base07 = "e2e2e8"; # strong foreground
+    base08 = "cf6d72"; # muted crimson — errors, urgent, destructive
+    base09 = "b0b0b8"; # silver — constants, numbers
+    base0A = "bdb7a8"; # pale ash — subtle warnings
+    base0B = "9ea6a2"; # mineral silver — monochrome green slot
+    base0C = "9aa5ad"; # mist silver — cyan slot
+    base0D = "b6bec8"; # platinum silver — links, functions
+    base0E = "aba6b8"; # pewter silver — keywords
+    base0F = "74747c"; # neutral graphite — misc
   };
 
   stylix.cursor = {
@@ -62,7 +64,7 @@
   };
 
   stylix.opacity = {
-    terminal = 0.9;
+    terminal = 1.0;
     popups = 0.97;
   };
 

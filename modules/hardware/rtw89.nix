@@ -1,8 +1,7 @@
 { lib, ... }:
 let
-  # Realtek RTL8852BE used to drop connections with power saving on older kernels.
-  # Power saving is back on (big battery win); flip this if drops come back.
-  disablePowerSave = false;
+  # Realtek RTL8852BE drops 5 GHz / times out flushing queues on 7.3.x with power saving on.
+  disablePowerSave = true;
 in
 {
   config = lib.mkIf disablePowerSave {

@@ -46,6 +46,13 @@ let
       patch -p1 -d libfprint/drivers/goodix_gm168 < ${./gm168-background.patch}
       # Full init instead of reusing the sensor session after a system suspend.
       patch -p1 -d libfprint/drivers/goodix_gm168 < ${./gm168-suspend.patch}
+      # Verify used to hand each scan over only after re-arming the sensor and
+      # waiting for the finger to lift, ~0.9 s per try. Match right away and
+      # re-arm when the next verify starts.
+      patch -p1 -d libfprint/drivers/goodix_gm168 < ${./gm168-verify-latency.patch}
+      # The touch fires as the finger lands; the first frame then caught only part
+      # of it. Wait GM168_SETTLE_MS (below) before the first capture of a touch.
+      patch -p1 -d libfprint/drivers/goodix_gm168 < ${./gm168-settle.patch}
     '';
     # The shipped hwdb still lists 589a as unsupported; regenerate it from the drivers.
     # (Not via the sync-udev-hwdb target: that first downloads the list from the wiki.)
@@ -86,6 +93,9 @@ in
     # the unit's own StateDirectory=fprint and is 0700 like it.
     systemd.services.fprintd.environment.GM168_STATE_DIR = "/var/lib/goodix-gm168";
     systemd.services.fprintd.serviceConfig.StateDirectory = "goodix-gm168";
+    # Wait between a touch and its first capture (0-1000 ms, 0 = none). Retuning it
+    # only restarts fprintd, libfprint is not rebuilt.
+    systemd.services.fprintd.environment.GM168_SETTLE_MS = "200";
     systemd.tmpfiles.rules = [
       "d /etc/goodix-gm168 0700 root root -"
       "d /run/goodix-gm168 0700 root root -"

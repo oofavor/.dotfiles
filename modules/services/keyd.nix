@@ -7,9 +7,22 @@
         ids = [ "*" ];
         settings = {
           main = {
-            capslock = "layer(control)";
+            # Tap CapsLock for Esc, hold for Ctrl.
+            capslock = "overload(control, esc)";
+            # Hold RightAlt for universal home-row navigation everywhere.
+            rightalt = "layer(nav)";
           };
-          otherlayer = { };
+          nav = {
+            h = "left";
+            j = "down";
+            k = "up";
+            l = "right";
+            u = "pageup";
+            d = "pagedown";
+            i = "home";
+            o = "end";
+            backspace = "delete";
+          };
         };
       };
     };

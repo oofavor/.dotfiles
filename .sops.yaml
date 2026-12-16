@@ -1,0 +1,9 @@
+# Who can decrypt what. The age key lives in ~/.config/sops/age/keys.txt
+# (back it up in Bitwarden); sops and sops-nix both read it from there.
+keys:
+  - &wawa age15mepwxjlwzljnhx0qr2zxettrgsmu3qc8l7g72e2lyl7gkrxx4csxawtuv
+creation_rules:
+  - path_regex: secrets/[^/]+\.yaml$
+    key_groups:
+      - age:
+          - *wawa

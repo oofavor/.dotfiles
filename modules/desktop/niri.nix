@@ -8,17 +8,23 @@
 
   xdg.portal = {
     enable = true;
-    extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
+    extraPortals = [
+      pkgs.xdg-desktop-portal-gtk
+      pkgs.strata.fileChooserPortal
+    ];
     config = {
       common.default = [ "gtk" ];
       # gnome is the only portal with ScreenCast for niri (screen sharing, OBS).
-      # File pickers stay gtk: gnome's would need Nautilus.
+      # File pickers use Strata with GTK as fallback.
       niri = {
         default = [
           "gnome"
           "gtk"
         ];
-        "org.freedesktop.impl.portal.FileChooser" = [ "gtk" ];
+        "org.freedesktop.impl.portal.FileChooser" = [
+          "strata"
+          "gtk"
+        ];
         "org.freedesktop.impl.portal.Access" = [ "gtk" ];
         "org.freedesktop.impl.portal.Notification" = [ "gtk" ];
         "org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];

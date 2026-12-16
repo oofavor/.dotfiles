@@ -1,7 +1,11 @@
-{ inputs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 {
   imports = [
-    inputs.ucodenix.nixosModules.default
     ./hardware-configuration.nix
     ./../../modules/core
     ./../../modules/services/docker.nix
@@ -17,24 +21,64 @@
     ./../../modules/hardware/fingerprint.nix
     ./../../modules/programs/greeter.nix
     ./../../modules/programs/office.nix
+    ./../../modules/programs/steam.nix
     ./../../private/vpn.nix
   ];
 
   networking.hostName = "wawa"; # Define your hostname.
-  system.stateVersion = "24.11"; # Did you read the comment?
-  services.ucodenix.enable = true;
+  services.tailscale = {
+    enable = true;
+    openFirewall = true;
+  };
+  networking.hosts."100.111.137.65" = [ "wawa.taila93728.ts.net" ];
 
-  # Bootloader.
+  # Forward tailnet HTTPS port 7297 to ofavor's personal Rex server (home/dev/rex.nix).
+  # Port 443 is already used by another Tailscale Serve mapping; Rex clients support 7297.
+  systemd.services.rex-tailscale-serve = {
+    description = "Rex Tailscale Serve";
+    after = [ "tailscaled.service" ];
+    requires = [ "tailscaled.service" ];
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStartPre = "${lib.getExe config.services.tailscale.package} wait";
+      ExecStart = "${lib.getExe config.services.tailscale.package} serve --bg --https=7297 unix:/run/user/1000/rex/serve.sock";
+      ExecStop = "${lib.getExe config.services.tailscale.package} serve --https=7297 off";
+      Restart = "on-failure";
+      RestartSec = 5;
+    };
+  };
+
+  # shortcut: Keep Wi-Fi Direct group creation from restarting the supplicant, remove when NixOS limits the restart rule to standalone use.
+  services.udev.extraRules = lib.mkMerge [
+    (lib.mkOrder 999 ''
+      ACTION=="add|remove", SUBSYSTEM=="net", KERNEL=="p2p-*", ENV{DEVTYPE}=="wlan", GOTO="wawa-wpa-restart-end"
+    '')
+    (lib.mkOrder 1001 ''
+      LABEL="wawa-wpa-restart-end"
+    '')
+  ];
+  system.stateVersion = "24.11"; # Did you read the comment?
+
+  # Bootloader & kernel.
+  boot.kernelPackages = pkgs.linuxPackages_latest;
   boot.loader.grub.enable = true;
   boot.loader.grub.device = "nodev";
   boot.loader.efi.canTouchEfiVariables = true;
   boot.loader.grub.efiSupport = true;
-  boot.loader.grub.configurationLimit = 10;
+  boot.loader.grub.configurationLimit = 3;
 
-  # Closing the lid suspends, then hibernates to the disk swap after an hour.
+  # Reduce NVMe writes/wakeups (DRAM-less Phison E19 stays in deeper APST states).
+  fileSystems."/".options = [
+    "noatime"
+    "commit=60"
+  ];
+
+  # Closing the lid suspends, then hibernates to the disk swap after 30 minutes.
   boot.resumeDevice = "/dev/disk/by-uuid/0c10a0bf-8f14-4150-a889-e033ff0a0b6c";
   services.logind.settings.Login.HandleLidSwitch = "suspend-then-hibernate";
   systemd.sleep.settings.Sleep = {
-    HibernateDelaySec = "1h";
+    HibernateDelaySec = "30m";
   };
 }

@@ -7,8 +7,12 @@ set -euo pipefail
 repo=amosblomqvist/learnharness
 file="$(dirname "$0")/../home/apps/learnharness.nix"
 
+token="${GITHUB_TOKEN:-}"
+if [ -z "$token" ] && command -v gh >/dev/null 2>&1; then
+  token=$(gh auth token 2>/dev/null || true)
+fi
 auth=()
-[ -n "${GITHUB_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+[ -n "$token" ] && auth=(-H "Authorization: Bearer $token")
 release=$(curl -fsSL "${auth[@]}" "https://api.github.com/repos/$repo/releases/latest")
 
 version=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release")

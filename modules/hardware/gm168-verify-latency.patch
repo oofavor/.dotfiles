@@ -1,0 +1,127 @@
+diff --git a/goodix_gm168.c b/goodix_gm168.c
+index 214209d..f1f6ed3 100644
+--- a/goodix_gm168.c
++++ b/goodix_gm168.c
+@@ -165,6 +165,9 @@ struct _FpDeviceGoodixGm168 {
+     gboolean bg_pending;
+     /* gm168_suspended_us() at that moment. */
+     gint64   armed_suspended_us;
++    /* A verify scan was handed to libfprint without re-arming finger
++     * detection afterwards; the next AWAIT_FINGER_ON re-arms it first. */
++    gboolean fdt_arm_pending;
+ 
+     /* PSK bootstrap state, used only when psk.bin was missing at activate. */
+     gboolean psk_loaded;
+@@ -2547,7 +2550,22 @@ capture_completed (FpiSsm *ssm, FpDevice *dev, GError *error)
+                      submit_q);
+             self->log.last_quality = submit_q;
+             GM168_LOG_CAP (&self->log, "q=%.2f  → SUBMIT", submit_q);
+-            start_rearm_ssm (self, NULL, to_submit);
++            if (fpi_device_get_current_action (dev) == FPI_DEVICE_ACTION_ENROLL) {
++                start_rearm_ssm (self, NULL, to_submit);
++            } else {
++                /* Verify: match now instead of after the re-arm and its wait for
++                 * the finger to lift (~0.9 s with the finger still down). The
++                 * result reaches fprintd, and its VerifyStop and Release return,
++                 * without waiting on the sensor. Finger detection is re-armed
++                 * on the next verify, with the bounded lift wait so a held
++                 * finger does not immediately consume another attempt. */
++                self->fdt_arm_pending = TRUE;
++                self->log_stage_count++;
++                GM168_LOG_STAGE (&self->log, "#%d  q=%.2f  ✓ (re-arm deferred)",
++                                 self->log_stage_count, submit_q);
++                fpi_image_device_report_finger_status (img_dev, FALSE);
++                fpi_image_device_image_captured (img_dev, to_submit);
++            }
+         } else {
+             /* Should not happen — first attempt always saves the frame as
+              * best (initial best_quality is 0 and q is at least 0). Keep
+@@ -2761,6 +2779,9 @@ struct RearmData {
+     /* Set when cap is reached: re-arm FDT in REARM_32 then skip the
+      * wait_lift loop entirely.  Ensures polling starts with FDT armed. */
+     gboolean fdt_rearm_only;
++    /* Deferred re-arm (start_arm_ssm): no finger-off or image to report,
++     * start listening for a touch once finger detection is armed.      */
++    gboolean then_poll;
+ };
+ 
+ 
+@@ -2973,6 +2994,16 @@ rearm_completed (FpiSsm *ssm, FpDevice *dev, GError *error)
+          * also fails, recover_completed will surface the error properly.
+          * In the meantime report finger-off so libfprint isn't holding
+          * the "finger on" state through recovery.                          */
++        if (self->deactivating) {
++            /* Cancelled by the deactivation. Recovering would race with it;
++             * arm finger detection on the next activation instead.     */
++            fp_dbg ("Rearm stopped by deactivation: %s", error->message);
++            g_error_free (error);
++            if (rd->err) { g_error_free (rd->err); rd->err = NULL; }
++            if (rd->img) { g_object_unref (rd->img); rd->img = NULL; }
++            self->fdt_arm_pending = TRUE;
++            return;
++        }
+         fp_warn ("Rearm failed: %s — escalating to RECOVER", error->message);
+         GM168_LOG_ERR (&self->log, "REARM failed: %s — escalating to RECOVER", error->message);
+         g_error_free (error);
+@@ -2996,6 +3027,14 @@ rearm_completed (FpiSsm *ssm, FpDevice *dev, GError *error)
+         return;
+     }
+ 
++    if (rd->then_poll) {
++        GM168_LOG_REARM (&self->log, "✓ armed (deferred, %.0f ms)",
++                         (g_get_monotonic_time () - self->log.rearm_start_us) / 1000.0);
++        if (!self->deactivating && self->active_state)
++            start_polling (self);
++        return;
++    }
++
+     /* Normal submit path — log REARM completion and stage result. */
+     {
+         double ms = (self->log.rearm_start_us > 0)
+@@ -3044,6 +3083,22 @@ start_rearm_ssm(FpDeviceGoodixGm168 *self, GError *enroll_err, FpImage *img)
+     fpi_ssm_start (ssm, rearm_completed);
+ }
+ 
++/* The re-arm a verify scan skipped (see capture_completed), including
++ * the bounded lift wait before listening for a fresh touch. */
++static void
++start_arm_ssm (FpDeviceGoodixGm168 *self)
++{
++    self->fdt_arm_pending = FALSE;
++    self->log.rearm_start_us = g_get_monotonic_time ();
++    GM168_LOG_REARM (&self->log, "▶ (deferred)");
++    gm168_ssm_deadline_set (self, GM168_REARM_DEADLINE_MS);
++    FpiSsm *ssm = fpi_ssm_new (FP_DEVICE (self), rearm_run_state, REARM_NUM_STATES);
++    struct RearmData *rd = g_malloc0 (sizeof (struct RearmData));
++    rd->then_poll = TRUE;
++    fpi_ssm_set_data (ssm, rd, g_free);
++    fpi_ssm_start (ssm, rearm_completed);
++}
++
+ /* Like start_rearm_ssm but keeps the touch session alive: no finger-off
+  * report, no image submission, capture SSM is relaunched in
+  * rearm_completed. Used by the quality-gate retry loop in
+@@ -3271,6 +3326,7 @@ static void dev_activate (FpImageDevice *dev)
+     self->bg_frames_captured = 0;
+     self->psk_loaded         = gm168_load_psk_from_file ();
+     self->bg_pending         = FALSE;
++    self->fdt_arm_pending    = FALSE; /* init arms it */
+     g_clear_pointer (&self->background_sum, g_free);
+     g_clear_pointer (&self->background, g_free);
+ 
+@@ -3368,8 +3424,13 @@ static void dev_change_state (FpImageDevice *dev, FpiImageDeviceState state)
+ 
+     if (state == FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_ON) {
+         self->active_state = TRUE;
+-        fp_dbg ("change_state: AWAIT_FINGER_ON -> starting polling");
+-        start_polling (self);
++        if (self->fdt_arm_pending) {
++            fp_dbg ("change_state: AWAIT_FINGER_ON -> re-arming, then polling");
++            start_arm_ssm (self);
++        } else {
++            fp_dbg ("change_state: AWAIT_FINGER_ON -> starting polling");
++            start_polling (self);
++        }
+     } else if (state == FPI_IMAGE_DEVICE_STATE_AWAIT_FINGER_OFF) {
+         /* REARM SSM already reset the sensor (0x34×2 + 1500ms + 0x32). The
+          * second report_finger_status(FALSE) unblocks FPI_DEVICE_ACTION_CAPTURE. */

@@ -22,7 +22,11 @@
   options.ofavor = {
     desktop.enable = lib.mkEnableOption "desktop environment";
 
-    games.enable = lib.mkEnableOption "gaming packages";
+    games = {
+      enable = lib.mkEnableOption "gaming packages";
+      osu.enable = lib.mkEnableOption "osu!lazer";
+      prism.enable = lib.mkEnableOption "Prism Launcher";
+    };
 
     dev.android.enable = lib.mkEnableOption "Android SDK, NDK, emulator and JDK";
 

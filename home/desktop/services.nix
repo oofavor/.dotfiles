@@ -4,6 +4,19 @@ let
 in
 {
   config = lib.mkIf config.ofavor.desktop.enable {
+    # Standard folders, created if missing; Screenshots and Recordings match
+    # where niri and screen-record save.
+    xdg.userDirs = {
+      enable = true;
+      createDirectories = true;
+      setSessionVariables = true;
+      projects = "${config.home.homeDirectory}/projects";
+      extraConfig = {
+        SCREENSHOTS = "${config.home.homeDirectory}/Pictures/Screenshots";
+        RECORDINGS = "${config.home.homeDirectory}/Videos/Recordings";
+      };
+    };
+
     # Clipboard history, browsed from the launcher (";" prefix, Mod+Ctrl+V).
     services.cliphist.enable = true;
     # Keep copied text after the app it came from closes.

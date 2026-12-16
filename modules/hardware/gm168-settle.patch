@@ -1,0 +1,102 @@
+diff --git a/goodix_gm168.c b/goodix_gm168.c
+index f1f6ed3..6b7a840 100644
+--- a/goodix_gm168.c
++++ b/goodix_gm168.c
+@@ -168,6 +168,11 @@ struct _FpDeviceGoodixGm168 {
+     /* A verify scan was handed to libfprint without re-arming finger
+      * detection afterwards; the next AWAIT_FINGER_ON re-arms it first. */
+     gboolean fdt_arm_pending;
++    /* First capture of a fresh touch waits settle_ms for the finger to land
++     * flat (GM168_SETTLE_MS overrides the default). settle_source is the
++     * pending wait. */
++    guint    settle_ms;
++    GSource *settle_source;
+ 
+     /* PSK bootstrap state, used only when psk.bin was missing at activate. */
+     gboolean psk_loaded;
+@@ -2598,6 +2603,23 @@ start_capture_ssm(FpDeviceGoodixGm168 *self)
+ 
+ // --- POLLING LOOP ---
+ 
++#define GM168_SETTLE_DEFAULT_MS  200
++
++static void
++settle_done_cb (FpDevice *dev, gpointer user_data)
++{
++    FpDeviceGoodixGm168 *self = FPI_DEVICE_GOODIX_GM168 (dev);
++
++    self->settle_source = NULL;
++    self->capture_start_us = g_get_monotonic_time ();
++    /* Not active_state: the touch report moved libfprint to CAPTURE, which
++     * clears it. dev_deactivate removes this timeout. */
++    if (!self->deactivating)
++        start_capture_ssm (self);
++    else
++        self->active_capture = FALSE;
++}
++
+ static void
+ poll_cb (FpiUsbTransfer *transfer, FpDevice *dev, gpointer user_data, GError *error)
+ {
+@@ -2671,7 +2693,16 @@ poll_cb (FpiUsbTransfer *transfer, FpDevice *dev, gpointer user_data, GError *er
+             self->capture_start_us     = g_get_monotonic_time ();
+ 
+             fpi_image_device_report_finger_status (img_dev, TRUE);
+-            start_capture_ssm (self);
++            /* The touch fires as the finger lands, and a frame taken then
++             * holds only part of it. */
++            if (self->settle_ms > 0) {
++                fp_dbg ("touch: settling %u ms before the first capture", self->settle_ms);
++                self->active_capture = TRUE; /* keeps poll_cb paths from re-polling */
++                self->settle_source = fpi_device_add_timeout (dev, self->settle_ms,
++                                                              settle_done_cb, NULL, NULL);
++            } else {
++                start_capture_ssm (self);
++            }
+             return;
+         }
+         /* B0 packets seen during polling are not touch events — ignore. */
+@@ -3022,8 +3053,11 @@ rearm_completed (FpiSsm *ssm, FpDevice *dev, GError *error)
+     if (rd->retry) {
+         fp_dbg ("quality-gate: retry capture (attempt %d)",
+                 self->capture_attempt);
+-        if (!self->deactivating && self->active_state)
++        /* Not active_state, which CAPTURE clears (see settle_done_cb). */
++        if (!self->deactivating)
+             start_capture_ssm (self);
++        else
++            self->active_capture = FALSE;
+         return;
+     }
+ 
+@@ -3374,6 +3408,12 @@ static void dev_deactivate (FpImageDevice *dev)
+ {
+     FpDeviceGoodixGm168 *self = FPI_DEVICE_GOODIX_GM168 (dev);
+     self->deactivating = TRUE;
++    if (self->settle_source) {
++        g_source_destroy (self->settle_source);
++        self->active_capture = FALSE;
++        self->fdt_arm_pending = TRUE;
++        self->settle_source = NULL;
++    }
+     gm168_background_judge (self, FALSE);
+ 
+     /* Free any quality-gate state that survived the session — prevents
+@@ -3447,6 +3487,17 @@ static void dev_open (FpImageDevice *dev)
+     FpDeviceGoodixGm168 *self = FPI_DEVICE_GOODIX_GM168 (dev);
+     gm168_log_open (&self->log);
+ 
++    {
++        const gchar *settle = g_getenv ("GM168_SETTLE_MS");
++        guint64 ms = GM168_SETTLE_DEFAULT_MS;
++
++        if (settle && *settle && !g_ascii_string_to_unsigned (settle, 10, 0, 1000, &ms, NULL)) {
++            fp_warn ("GM168_SETTLE_MS=%s is not 0-1000, using %u", settle, GM168_SETTLE_DEFAULT_MS);
++            ms = GM168_SETTLE_DEFAULT_MS;
++        }
++        self->settle_ms = ms;
++    }
++
+     GError *error = NULL;
+     g_usb_device_claim_interface (fpi_device_get_usb_device (FP_DEVICE (dev)), 0, 0, &error);
+     /* Since dev_close keeps the interface claimed, a re-open may see

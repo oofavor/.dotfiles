@@ -157,7 +157,13 @@ return {
       cssls = {},
       jsonls = {},
       tailwindcss = {},
-      nil_ls = {},
+      nil_ls = {
+        settings = {
+          -- Fetch missing flake inputs without prompting (the prompt hijacks the
+          -- window via telescope-ui-select every time a flake's .nix file opens).
+          ['nil'] = { nix = { flake = { autoArchive = true } } },
+        },
+      },
       gopls = {}, -- go.nvim leaves gopls alone (lsp_cfg defaults to false)
       pyright = {},
       clangd = {},

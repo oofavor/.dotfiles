@@ -1,0 +1,190 @@
+//! Time-based transitions. Input always updates the model and hit map immediately.
+use crate::state::LauncherState;
+use std::time::Instant;
+
+fn ease(elapsed: f32, duration: f32) -> f32 {
+    1. - (1. - (elapsed / duration).clamp(0., 1.)).powi(3)
+}
+
+#[derive(Default)]
+struct Slide {
+    from: f32,
+    to: f32,
+    start: f32,
+}
+
+impl Slide {
+    fn sample(&self, ms: f32, duration: f32) -> f32 {
+        self.from + (self.to - self.from) * ease(ms - self.start, duration)
+    }
+
+    fn update(&mut self, ms: f32, target: f32, duration: f32, snap: bool) -> f32 {
+        if snap || self.to != target {
+            self.from = if snap {
+                target
+            } else {
+                self.sample(ms, duration)
+            };
+            self.to = target;
+            self.start = ms;
+        }
+        self.sample(ms, duration)
+    }
+}
+
+pub struct Frame {
+    pub selection: f32,
+    pub hover: f32,
+    pub clear: f32,
+    pub caret: f32,
+    pub opacity: f32,
+    pub lift: i32,
+    pub panel_offset: f32,
+    pub offset: f32,
+    pub moving: bool,
+    pub pulse: bool,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            selection: 0.,
+            hover: 1.,
+            clear: 1.,
+            caret: 1.,
+            opacity: 1.,
+            lift: 0,
+            panel_offset: 0.,
+            offset: 0.,
+            moving: false,
+            pulse: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Motion {
+    start: Option<Instant>,
+    selection: Slide,
+    hover: Slide,
+    clear: Slide,
+    hovered: Option<usize>,
+    view: String,
+    query: String,
+    cursor: usize,
+    changed: f32,
+    distance: f32,
+    caret_start: f32,
+    panel_start: Option<f32>,
+}
+
+impl Motion {
+    pub fn frame(
+        &mut self,
+        now: Instant,
+        state: &LauncherState,
+        position: f32,
+        reduced: bool,
+    ) -> Frame {
+        let first = self.start.is_none();
+        let ms = now
+            .duration_since(*self.start.get_or_insert(now))
+            .as_secs_f32()
+            * 1000.;
+        let mut view = state.current_prefix_sig();
+        if state.action_notice.is_some() {
+            view.push('!');
+        }
+        let nav = self.view != view;
+        let typing = self.query != state.input;
+        let mut f = Frame::default();
+        if nav || typing || reduced || !state.armed.is_empty() {
+            self.changed = ms;
+            self.distance = if first || !nav || reduced || state.pending_network.is_some() {
+                0.
+            } else if view.len() < self.view.len() {
+                -6.
+            } else {
+                6.
+            };
+            self.view = view;
+            self.query.clone_from(&state.input);
+        }
+        let cursor = if let Some(panel) = &state.panel {
+            let opened = *self.panel_start.get_or_insert(ms);
+            if !reduced {
+                f.panel_offset = (4. * (1. - ease(ms - opened, 100.))).round();
+            }
+            panel.query.len()
+        } else if state.pending_network.is_some() {
+            state.password.len()
+        } else {
+            state.cursor
+        };
+        if state.panel.is_none() {
+            self.panel_start = None;
+        }
+        if typing || nav || self.cursor != cursor || self.panel_start == Some(ms) {
+            self.cursor = cursor;
+            self.caret_start = ms;
+        }
+        // Only translate new content. Never resample glyphs or blend two result lists.
+        f.offset = (self.distance * (1. - ease(ms - self.changed, 100.))).round();
+        let open = ease(ms, 100.);
+        f.opacity = 0.42 + 0.58 * open;
+        if !reduced {
+            f.lift = (4. * (1. - open)).round() as i32;
+            // Stop waking a static Wayland surface after five idle cycles.
+            f.pulse = ms - self.caret_start < 5000.;
+            if f.pulse {
+                f.caret =
+                    0.62 + 0.38 * ((ms - self.caret_start) * std::f32::consts::TAU / 1000.).cos();
+            }
+        }
+        if state.normal_mode() || state.show_help {
+            f.caret = 0.;
+            f.pulse = false;
+        }
+        let snap = first
+            || nav
+            || typing
+            || reduced
+            || !state.armed.is_empty()
+            || (self.selection.to - position).abs() > 100.;
+        f.selection = self.selection.update(ms, position, 75., snap) - position;
+        if self.hovered != state.hovered_row {
+            self.hovered = state.hovered_row;
+            self.hover = Slide::default();
+        }
+        f.hover = self
+            .hover
+            .update(ms, 1., 60., first || self.hovered.is_none());
+        f.clear = self.clear.update(
+            ms,
+            if state.input.is_empty() { 0. } else { 1. },
+            100.,
+            first,
+        );
+        f.moving = open < 1.
+            || f.offset != 0.
+            || f.panel_offset != 0.
+            || f.selection.abs() > 0.01
+            || f.hover < 1.
+            || f.clear != self.clear.to;
+        f
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reverse_mid_flight() {
+        let mut slide = Slide::default();
+        slide.update(0., 40., 85., false);
+        let mid = slide.sample(30., 85.);
+        assert!(mid > 0. && mid < 40.);
+        assert_eq!(slide.update(30., 0., 85., false), mid);
+        assert_eq!(slide.sample(115., 85.), 0.);
+    }
+}

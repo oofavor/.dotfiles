@@ -14,7 +14,7 @@ in
 
   # The Lua config themes tokyonight with this palette (see plugins/theme.lua).
   stylix.targets.neovim.enable = false;
-  xdg.dataFile."nvim/dusk-palette.lua".text = ''
+  xdg.dataFile."nvim/palette.lua".text = ''
     return {
     ${lib.concatMapStrings (n: "  ${n} = '${c.${n}}',\n") slots}}
   '';

@@ -14,6 +14,9 @@
         adjust-open = "width";
         recolor-keephue = true;
       };
+      extraConfig = ''
+        include ${config.xdg.configHome}/theme/zathura
+      '';
     };
 
     programs.mpv = {
@@ -32,5 +35,7 @@
 
     programs.yt-dlp.enable = true;
     programs.obs-studio.enable = true;
+
+    home.packages = [ pkgs.gnome-network-displays ];
   };
 }

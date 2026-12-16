@@ -10,6 +10,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    crane.url = "github:ipetkov/crane";
 
     home-manager = {
       url = "github:nix-community/home-manager";
@@ -18,14 +19,9 @@
 
     nixos-hardware.url = "github:NixOS/nixos-hardware";
 
-    cpu-microcodes = {
-      url = "github:platomav/CPUMicrocodes/ec5200961ecdf78cf00e55d73902683e835edefd";
-      flake = false;
-    };
-
-    ucodenix = {
-      url = "github:e-tho/ucodenix";
-      inputs.cpu-microcodes.follows = "cpu-microcodes";
+    ardia = {
+      url = "github:Yucklys/ardia-flake";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
 
     zen-browser = {
@@ -58,6 +54,11 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    codex = {
+      url = "github:sadjow/codex-cli-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     nix-index-database = {
       url = "github:nix-community/nix-index-database";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -65,6 +66,19 @@
 
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    sops-nix = {
+      url = "github:Mic92/sops-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Prebuilt release binary; `nix flake update rex` moves to the newest snapshot.
+    rex.url = "https://pkgs.superlogical.com/rex/nix/snapshot.tar.gz";
+
+    strata = {
+      url = "github:lgse/strata";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -77,6 +91,7 @@
       niri,
       nixos-hardware,
       nix-index-database,
+      sops-nix,
       ...
     }@inputs:
     let
@@ -94,13 +109,17 @@
           modules = [
             stylix.nixosModules.stylix
             niri.nixosModules.niri
+            sops-nix.nixosModules.sops
             ./hosts/${hostname}/configuration.nix
             home-manager.nixosModules.home-manager
             {
               home-manager.useGlobalPkgs = true;
               home-manager.useUserPackages = true;
+              # A file an app already wrote is moved aside instead of failing the switch.
+              home-manager.backupFileExtension = "hm-bak";
               home-manager.sharedModules = [
                 nix-index-database.homeModules.nix-index
+                sops-nix.homeManagerModules.sops
               ];
               home-manager.users.${username} = import ./hosts/${hostname}/home.nix;
               home-manager.extraSpecialArgs = {
@@ -113,6 +132,19 @@
     in
     {
       formatter.x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.nixfmt-tree;
+
+      devShells.x86_64-linux.launcher =
+        let
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        in
+        pkgs.mkShell {
+          nativeBuildInputs = with pkgs; [
+            cargo
+            rustc
+            pkg-config
+          ];
+          buildInputs = [ pkgs.libxkbcommon ];
+        };
 
       nixosConfigurations = {
         # Xiaomi Redmi Book Pro 14 2022

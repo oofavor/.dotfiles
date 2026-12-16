@@ -13,7 +13,9 @@ let
       pkgs.coreutils
     ];
     text = ''
-      if quickshell ipc call lock lock >/dev/null 2>&1; then
+      action=lock
+      if [ "''${1:-}" = --before-sleep ]; then action=beforeSleep; fi
+      if quickshell ipc call lock "$action" >/dev/null 2>&1; then
         # Return once every output is covered (max 2 s), so suspend never shows the desktop.
         for _ in $(seq 40); do
           [ "$(quickshell ipc call lock isSecure 2>/dev/null)" = true ] && exit 0
