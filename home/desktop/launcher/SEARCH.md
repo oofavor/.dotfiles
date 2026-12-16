@@ -85,3 +85,11 @@ this is intentional. The catalog still builds child rows synchronously from
 cached data. Benchmark with many devices before adding more providers. A wired
 IPv4 action currently lives under Wi-Fi; a separate Network control would be a
 better owner if wired, VPN and interface selection grow into a larger workflow.
+
+## Everyday phrasing
+
+Search and filtered Commands share intent phrases. For example, `local ip`
+opens Wi-Fi, `pair new device` opens Bluetooth, `sign out` opens Power,
+`night shift` opens Display and `dark mode` opens Themes. These phrases do
+not create new path aliases or bypass confirmation. `quiet mode` and
+`focus timer` find the existing standalone notification switches.

@@ -620,6 +620,16 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             state.toggle_actions();
         }
     }
+    for (query, key) in [("night shift", "mode:@display"), ("sound settings", "cmd:Audio"),
+        ("pair new device", "cmd:Bluetooth"), ("sign out", "cmd:Power & display"),
+        ("local ip", "cmd:Wi-Fi"), ("dark mode", "mode:@theme")] {
+        state.start(query);
+        for _ in 0..2 {
+            assert_eq!(state.items[0].key, key, "{query}");
+            assert!(state.items[0].destination().is_some());
+            state.toggle_actions();
+        }
+    }
     state.start("@copy");
     assert!(state.completion().is_empty());
     state.start("disconnect");
@@ -707,6 +717,15 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         state.start(query);
         assert_eq!(state.items[0].key, key);
     }
+    state.tmux_entries.push(sources::TmuxEntry {
+        is_session: false, name: "Demo".into(), session_name: "demo-session".into(),
+        detail: String::new(), path: "/home/demo".into(), window_id: None,
+    });
+    state.prefs.managed.insert("workbench".into(), "project:demo-session".into());
+    state.start("workbench");
+    assert_eq!(state.items[0].key, "project:demo-session");
+    state.tmux_entries.pop();
+    state.prefs.managed.remove("workbench");
     state.prefs.managed.insert("blue".into(), "mode:~".into());
     state.start("blue");
     assert_eq!(state.items[0].key, "mode:~");
@@ -745,6 +764,11 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         assert_eq!(single.sheet_h, home.sheet_h);
         assert_eq!(single.footer_y, home.footer_y);
         let (_, hits) = renderer.render_sheet(&state, &single, 1.);
+        for scale in [1., 1.25, 1.5, 2.] {
+            let (_, map) = renderer.render_sheet(&state, &single, scale);
+            assert_eq!(map.hit(100., y + 110.), Some(render::HitTarget::Row(0)));
+            assert_ne!(map.hit(100., y + 120.), Some(render::HitTarget::Row(0)));
+        }
         assert!(matches!(hits.hit(100., y + 10.), Some(render::HitTarget::Row(0))));
         assert!(hits.targets.iter().any(|(_, target)| matches!(target, render::HitTarget::ActivateSelected)));
         assert_eq!(hits.targets.iter().any(|(_, target)| matches!(target, render::HitTarget::TogglePreview)), width == 1280);
@@ -976,6 +1000,37 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(state.marked_clips.is_empty());
     state.qs.privacy = false;
     state.start("@wifi connect ");
+    state.sys = mock_system_state();
+    state.rebuild_items();
+    assert!(state.primary_action_label().is_empty());
+    state.activate(2, false);
+    let attempt = state.wifi_epoch;
+    let wifi_layout = compute_layout(&state, 1280, 800);
+    let (progress, _) = renderer.render_sheet(&state, &wifi_layout, 1.5);
+    save_png(&out_dir.join("22_wifi_connecting.png"), &progress)?;
+    assert_eq!(state.items[2].badge, "Connecting…");
+    assert!(state.primary_action_label().is_empty());
+    let queued = state.pending_requests.len();
+    state.activate(2, false);
+    assert_eq!(queued, state.pending_requests.len());
+    assert!(!state.finish_wifi(attempt.wrapping_sub(1), true, WifiState::default()));
+    assert!(state.finish_wifi(attempt, false, mock_system_state().wifi));
+    state.rebuild_items();
+    let (failure, _) = renderer.render_sheet(&state, &wifi_layout, 1.5);
+    save_png(&out_dir.join("23_wifi_retry.png"), &failure)?;
+    assert_eq!(state.primary_action_label(), "Retry");
+    state.activate(2, false);
+    assert_eq!(state.pending_network.as_deref(), Some("iPhone Hotspot"));
+    state.insert_text("test only");
+    state.submit_password();
+    assert!(state.password.is_empty());
+    assert!(!state.finish_wifi(attempt, false, WifiState::default()));
+    let mut connected = mock_system_state().wifi;
+    connected.networks[2].connected = true;
+    assert!(state.finish_wifi(state.wifi_epoch, true, connected));
+    assert!(state.failed_wifi.is_none() && state.connecting_wifi.is_none());
+    state.pending_requests.clear();
+    state.sys = mock_system_state();
     state.pending_network = Some("Test".into());
     state.submit_password();
     assert!(state.pending_network.is_some() && state.wifi_error);
@@ -990,6 +1045,10 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(state.pending_network.is_none() && state.password.is_empty());
     assert_eq!(state.password_cursor, 0);
     assert!(!state.items.is_empty());
+    for (query, key) in [(";", "Ctrl+Space"), ("?", "Alt+↑ / ↓"), ("@n ", "Tab")] {
+        state.start(query);
+        assert_eq!(state.help_bindings()[0].1, key, "{query}");
+    }
     state.start("=12+3");
     let narrow = compute_layout(&state, 320, 340);
     let (_, hits) = renderer.render_sheet(&state, &narrow, 1.);
@@ -1016,6 +1075,8 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.help_query = "preview".into();
     assert!(state.help_bindings().iter().all(|(_, _, v)| v.contains("preview")));
     assert!(!state.help_bindings().is_empty());
+    state.help_query = "preview alt".into();
+    assert!(state.help_bindings().iter().any(|(_, key, _)| *key == "Alt+P"));
     state.help_query.clear();
     let small = compute_layout(&state, 320, 340);
     assert_eq!(small.help_grid().1, 1);

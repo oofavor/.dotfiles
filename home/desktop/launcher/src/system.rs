@@ -97,12 +97,21 @@ pub struct MediaState {
     pub player: String,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct WifiPassword(pub String);
+
+impl std::fmt::Debug for WifiPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SystemAction {
     WifiToggle,
     WifiEnable,
     WifiScan(bool),
-    WifiConnect { ssid: String, psk: Option<String> },
+    WifiConnect { ssid: String, psk: Option<WifiPassword> },
     WifiDisconnect,
     CopyIp,
     BtToggle,
@@ -126,7 +135,7 @@ pub fn probe_all() -> SystemState {
     }
 }
 
-pub fn execute(action: &SystemAction, cfg: &AppConfig, current: &SystemState) -> Result<Option<SystemState>, String> {
+pub fn execute(action: &SystemAction, cfg: &AppConfig, current: &SystemState) -> Result<Option<SystemState>, ()> {
     Ok(match action {
         SystemAction::WifiToggle => {
             let next = if current.wifi.enabled { "false" } else { "true" };
@@ -159,15 +168,19 @@ pub fn execute(action: &SystemAction, cfg: &AppConfig, current: &SystemState) ->
         }
         SystemAction::WifiConnect { ssid, psk } => {
             let mut cmd = Command::new("nmcli");
-            cmd.args(["device", "wifi", "connect", ssid]);
-            if let Some(secret) = psk
-                && !secret.is_empty()
-            {
-                cmd.args(["password", secret]);
+            cmd.args(["--wait", "30"]).stdout(Stdio::null()).stderr(Stdio::null());
+            if psk.is_some() {
+                // Keep secrets out of argv, diagnostics and the process environment.
+                cmd.arg("--ask").stdin(Stdio::piped());
+            } else {
+                cmd.stdin(Stdio::null());
             }
-            if !cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-                .status().is_ok_and(|status| status.success()) {
-                return Err(ssid.clone());
+            let mut child = cmd.args(["device", "wifi", "connect", ssid]).spawn().map_err(|_| ())?;
+            if let (Some(mut input), Some(secret)) = (child.stdin.take(), psk) {
+                let _ = writeln!(input, "{}", secret.0);
+            }
+            if !child.wait().is_ok_and(|status| status.success()) {
+                return Err(());
             }
             Some(probe_all())
         }
@@ -952,6 +965,15 @@ fn parse_playerctl(output: &str) -> MediaState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wifi_action_debug_redacts_password() {
+        let action = SystemAction::WifiConnect {
+            ssid: "Example".into(),
+            psk: Some(WifiPassword("synthetic-test-secret".into())),
+        };
+        assert!(!format!("{action:?}").contains("synthetic-test-secret"));
+    }
 
     #[test]
     fn parses_global_ipv4_skipping_tailscale_and_docker() {

@@ -118,6 +118,9 @@ impl LauncherState {
             ItemKind::Window => "Focus".into(),
             ItemKind::Command if item.verb == "Open" => "Open".into(),
             ItemKind::Command => "Run command".into(),
+            ItemKind::Setting if matches!(item.action, ItemAction::None) => String::new(),
+            ItemKind::Setting if matches!(&item.action, ItemAction::WifiConnect { name, .. }
+                if self.failed_wifi.as_ref() == Some(name)) => "Retry".into(),
             ItemKind::Setting if !item.verb.is_empty() => item.verb.clone(),
             ItemKind::Setting => match &item.action {
                 ItemAction::AdjustLevel { kind: LevelKind::Brightness, .. } => "+5% Brightness".into(),
@@ -388,7 +391,10 @@ impl LauncherState {
 
     pub fn help_bindings(&self) -> Vec<(&'static str, &'static str, &'static str)> {
         let q = self.help_query.to_lowercase();
-        let bindings = [
+        let mut bindings = [
+            ("MOTION", "↑ / ↓", "Previous / next result"),
+            ("MOTION", "PgUp / PgDn", "Previous / next page"),
+            ("MOTION", "Shift+Tab", "Back one level"),
             ("MOTION", "Ctrl+J / K", "Next / previous result"),
             ("MOTION", "Ctrl+N / P", "Next / previous result"),
             ("MOTION", "Ctrl+D / U", "Half page down / up"),
@@ -408,16 +414,29 @@ impl LauncherState {
             ("ACTIONS", "Alt+Enter", "Contextual actions"),
             ("ACTIONS", "Ctrl+Y", "Copy selection"),
             ("ACTIONS", "Alt+P", "Toggle preview"),
-            ("ACTIONS", "Ctrl+Space", "Mark clipboard text"),
-            ("ACTIONS", "Shift+Enter", "Delete clipboard entry"),
-            ("ACTIONS", "Delete", "Dismiss notification"),
+            ("CLIPBOARD", "Ctrl+Space", "Mark clipboard text"),
+            ("CLIPBOARD", "Shift+Enter", "Delete clipboard entry"),
+            ("NOTIFICATIONS", "Tab", "Notification actions"),
+            ("NOTIFICATIONS", "Delete", "Dismiss notification"),
             ("ACTIONS", "Ctrl+/", "Toggle shortcut help"),
-            ("ACTIONS", "Alt+↑ / ↓", "Scroll file preview"),
-            ("ACTIONS", "Alt+← / →", "Adjust level"),
+            ("FILES", "Alt+↑ / ↓", "Scroll file preview"),
+            ("LEVELS", "Alt+← / →", "Adjust level"),
             ("ACTIONS", "Esc / Ctrl+C", "Close launcher"),
         ];
+        let current = match self.mode() {
+            Mode::Clip => "CLIPBOARD",
+            Mode::Files => "FILES",
+            _ if self.inbox() => "NOTIFICATIONS",
+            _ if matches!(self.locked_section.as_str(), "audio" | "display") => "LEVELS",
+            _ => "",
+        };
+        if !current.is_empty() {
+            bindings.sort_by_key(|(group, _, _)| *group != current);
+        }
         bindings.into_iter().filter(|(group, key, label)| {
-            q.is_empty() || format!("{group} {key} {label}").to_lowercase().contains(&q)
+            if q.trim().is_empty() { return true; }
+            let searchable = format!("{group} {key} {label}").to_lowercase();
+            q.split_whitespace().all(|word| searchable.contains(word))
         }).collect()
     }
 }

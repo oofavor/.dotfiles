@@ -31,8 +31,8 @@ pub(super) enum WorkerResult {
     Tmux(Vec<TmuxEntry>),
     Ssh(Vec<SshEntry>),
     QsState(QsState),
-    SystemState(SystemState),
-    WifiResult { ssid: String, ok: bool, wifi: system::WifiState },
+    SystemState { wifi_epoch: u64, sys: SystemState },
+    WifiResult { wifi_epoch: u64, ok: bool, wifi: system::WifiState },
     SystemLevels(SystemLevels),
     DisplayInfo(DisplayInfo),
 }
@@ -140,15 +140,18 @@ impl DaemonApp {
                         }
                     }
                 }
-                WorkerResult::WifiResult { ssid, ok, wifi } => {
-                    self.state.sys.wifi = wifi;
-                    if self.state.open && self.state.locked_section == "wifi" {
-                        self.state.failed_wifi = (!ok).then_some(ssid);
+                WorkerResult::WifiResult { wifi_epoch, ok, wifi } => {
+                    if self.state.finish_wifi(wifi_epoch, ok, wifi) && self.state.open {
                         self.rebuild_preserving_selected();
                         changed = true;
                     }
                 }
-                WorkerResult::SystemState(sys) => {
+                WorkerResult::SystemState { wifi_epoch, mut sys } => {
+                    if wifi_epoch != self.state.wifi_epoch || self.state.connecting_wifi.is_some() {
+                        sys.wifi = self.state.sys.wifi.clone();
+                    } else if !sys.wifi.enabled || self.state.failed_wifi.as_deref() == Some(sys.wifi.active.as_str()) {
+                        self.state.failed_wifi = None;
+                    }
                     if self.state.sys != sys {
                         self.state.sys = sys;
                         if self.state.open {
@@ -185,9 +188,20 @@ impl DaemonApp {
     }
 
     fn rebuild_preserving_selected(&mut self) {
+        // Network names are transient, never preference keys. Follow the selected
+        // network when signal strength or connection status reorders the list.
+        let network = (self.state.locked_section == "wifi" && self.state.locked_action == "connect")
+            .then(|| self.state.items.get(self.state.selected).map(|i| i.name.clone())).flatten();
         let previous = self.state.items.get(self.state.selected)
             .map(|i| (i.key.clone(), i.action.clone()));
         self.state.rebuild_items();
+        if self.state.panel.is_none()
+            && let Some(name) = network
+            && let Some(pos) = self.state.items.iter().position(|i| i.name == name)
+        {
+            self.state.selected = pos;
+            return;
+        }
         // Multiple windows can share an app key. Prefer the actual window,
         // falling back to the key for controls whose action changes with state.
         if self.state.panel.is_none()
@@ -302,26 +316,26 @@ pub(super) fn spawn_worker(
                             ping.ping();
                         }
                     }
-                    AsyncRequest::SystemState => {
+                    AsyncRequest::SystemState { wifi_epoch } => {
                         let tx_c = tx.clone();
                         let ping_c = ping.clone();
                         thread::spawn(move || {
                             let sys = system::probe_all();
-                            let _ = tx_c.send(WorkerResult::SystemState(sys));
+                            let _ = tx_c.send(WorkerResult::SystemState { wifi_epoch, sys });
                             ping_c.ping();
                         });
                     }
-                    AsyncRequest::SystemAction { action, snapshot } => {
+                    AsyncRequest::SystemAction { wifi_epoch, action, snapshot } => {
                         let cfg_c = cfg.clone();
                         let tx_c = tx.clone();
                         let ping_c = ping.clone();
                         thread::spawn(move || {
                             let result = match system::execute(&action, &cfg_c, &snapshot) {
-                                Err(ssid) => WorkerResult::WifiResult { ssid, ok: false, wifi: system::probe_wifi() },
+                                Err(()) => WorkerResult::WifiResult { wifi_epoch, ok: false, wifi: system::probe_wifi() },
                                 Ok(Some(sys)) => match action {
-                                    system::SystemAction::WifiConnect { ssid, .. } =>
-                                        WorkerResult::WifiResult { ssid, ok: true, wifi: sys.wifi },
-                                    _ => WorkerResult::SystemState(sys),
+                                    system::SystemAction::WifiConnect { .. } =>
+                                        WorkerResult::WifiResult { wifi_epoch, ok: true, wifi: sys.wifi },
+                                    _ => WorkerResult::SystemState { wifi_epoch, sys },
                                 },
                                 Ok(None) => return,
                             };

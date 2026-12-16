@@ -31,8 +31,9 @@ pub enum AsyncRequest {
     Tmux,
     Ssh,
     QsState,
-    SystemState,
+    SystemState { wifi_epoch: u64 },
     SystemAction {
+        wifi_epoch: u64,
         action: SystemAction,
         snapshot: SystemState,
     },
@@ -61,6 +62,10 @@ pub struct LauncherState {
     pub password_cursor: usize,
     pub wifi_error: bool,
     pub failed_wifi: Option<String>,
+    pub(crate) connecting_wifi: Option<String>,
+    // Probes and effects run concurrently. Only accept Wi-Fi from this generation.
+    pub(crate) wifi_epoch: u64,
+    report_wifi_failure: bool,
     pub help_query: String,
     pub help_offset: usize,
     pub undo_hidden: Option<String>,
@@ -199,6 +204,9 @@ impl LauncherState {
             password_cursor: 0,
             wifi_error: false,
             failed_wifi: None,
+            connecting_wifi: None,
+            wifi_epoch: 0,
+            report_wifi_failure: false,
             help_query: String::new(),
             help_offset: 0,
             undo_hidden: None,
@@ -276,8 +284,15 @@ impl LauncherState {
             .unwrap_or_else(|| self.auto_preview_mode())
     }
 
+    pub fn calculator_answer(&self) -> bool {
+        self.mode() == Mode::Calc
+            && matches!(self.items.as_slice(), [item] if item.kind == ItemKind::Sum)
+    }
+
     pub fn active_row_height(&self) -> i32 {
-        if self.inbox() && self.action_notice.is_none() {
+        if self.calculator_answer() {
+            116
+        } else if self.inbox() && self.action_notice.is_none() {
             50
         } else if self.controls_root() {
             36

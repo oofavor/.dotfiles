@@ -11,27 +11,67 @@ use std::process::{Command, Stdio};
 impl LauncherState {
     pub fn submit_password(&mut self) {
         if self.password.is_empty() {
-            self.wifi_error = true;
+            self.wifi_error = self.pending_network.is_some();
             return;
         }
-        let Some(net) = self.pending_network.take() else {
-            return;
-        };
+        let Some(net) = self.pending_network.take() else { return };
         let psk = std::mem::take(&mut self.password);
         self.reset_password();
-        self.failed_wifi = None;
-        let snapshot = self.sys.clone();
-        if let Some(n) = self.sys.wifi.networks.iter_mut().find(|n| n.name == net) {
-            n.changing = true;
+        self.connect_wifi(net, Some(crate::system::WifiPassword(psk)));
+    }
+
+    fn connect_wifi(&mut self, ssid: String, psk: Option<crate::system::WifiPassword>) {
+        if self.connecting_wifi.is_some() || !self.sys.wifi.enabled
+            || !self.sys.wifi.networks.iter().any(|n| n.name == ssid && !n.connected && !n.changing)
+        {
+            self.rebuild_items();
+            return;
         }
+        self.wifi_epoch = self.wifi_epoch.wrapping_add(1);
+        self.failed_wifi = None;
+        self.connecting_wifi = Some(ssid.clone());
+        self.report_wifi_failure = true;
         self.pending_requests.push(AsyncRequest::SystemAction {
-            action: SystemAction::WifiConnect {
-                ssid: net,
-                psk: Some(psk),
-            },
-            snapshot,
+            wifi_epoch: self.wifi_epoch,
+            action: SystemAction::WifiConnect { ssid, psk },
+            snapshot: self.sys.clone(),
         });
         self.rebuild_items();
+        // The password editor temporarily empties the list and resets selection.
+        if let Some(idx) = self.items.iter().position(|row| self.connecting_wifi.as_ref() == Some(&row.name)) {
+            self.selected = idx;
+        }
+    }
+
+    pub(crate) fn finish_wifi(&mut self, epoch: u64, ok: bool, mut wifi: crate::system::WifiState) -> bool {
+        if epoch != self.wifi_epoch {
+            return false;
+        }
+        let Some(ssid) = self.connecting_wifi.take() else { return false };
+        self.wifi_epoch = self.wifi_epoch.wrapping_add(1);
+        if !wifi.available {
+            wifi = self.sys.wifi.clone();
+        }
+        if !ok && self.report_wifi_failure && wifi.enabled {
+            // A final probe can still show the failed association in progress.
+            if let Some(net) = wifi.networks.iter_mut().find(|n| n.name == ssid) {
+                if net.changing {
+                    net.changing = false;
+                    net.connected = false;
+                    if wifi.active == ssid {
+                        wifi.active.clear();
+                    }
+                }
+                if !net.connected {
+                    self.failed_wifi = Some(ssid);
+                }
+            } else if let Some(net) = self.sys.wifi.networks.iter().find(|n| n.name == ssid) {
+                wifi.networks.push(net.clone());
+                self.failed_wifi = Some(ssid);
+            }
+        }
+        self.sys.wifi = wifi;
+        true
     }
 
     pub fn open_notice_actions(&mut self) {
@@ -330,6 +370,11 @@ impl LauncherState {
             }
             ItemAction::System { action, keep_open } => {
                 let snapshot = self.sys.clone();
+                if matches!(action, SystemAction::WifiToggle | SystemAction::WifiEnable | SystemAction::WifiDisconnect) {
+                    self.wifi_epoch = self.wifi_epoch.wrapping_add(1);
+                    self.connecting_wifi = None;
+                    self.failed_wifi = None;
+                }
                 match &action {
                     SystemAction::WifiToggle => {
                         self.sys.wifi.enabled = !self.sys.wifi.enabled;
@@ -391,7 +436,7 @@ impl LauncherState {
                     _ => {}
                 }
                 self.pending_requests
-                    .push(AsyncRequest::SystemAction { action, snapshot });
+                    .push(AsyncRequest::SystemAction { wifi_epoch: self.wifi_epoch, action, snapshot });
                 if keep_open {
                     let keep_key = self.items.get(self.selected).map(|i| i.key.clone());
                     self.rebuild_items();
@@ -588,24 +633,15 @@ impl LauncherState {
                 self.close();
             }
             ItemAction::WifiConnect { name, needs_psk } => {
-                self.failed_wifi = None;
+                if self.connecting_wifi.is_some() {
+                    return;
+                }
                 if needs_psk {
                     self.pending_network = Some(name);
                     self.reset_password();
                     self.rebuild_items();
                 } else {
-                    let snapshot = self.sys.clone();
-                    if let Some(n) = self.sys.wifi.networks.iter_mut().find(|n| n.name == name) {
-                        n.changing = true;
-                    }
-                    self.pending_requests.push(AsyncRequest::SystemAction {
-                        action: SystemAction::WifiConnect {
-                            ssid: name,
-                            psk: None,
-                        },
-                        snapshot,
-                    });
-                    self.rebuild_items();
+                    self.connect_wifi(name, None);
                 }
             }
             ItemAction::NoticeOp { notice, op } => {

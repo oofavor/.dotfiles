@@ -185,13 +185,14 @@ impl LauncherState {
                 add(w, Some(score));
             }
         }
+        let project_alias = alias.and_then(|id| id.strip_prefix("project:"));
         for e in &self.tmux_entries {
             let score = if q.len() >= 2 {
                 pq.score_raw(&[&e.name, e.name.trim_start_matches('.')])
             } else {
                 None
             };
-            if score.is_some() || q.is_empty() {
+            if score.is_some() || q.is_empty() || project_alias == Some(e.session_name.as_str()) {
                 add(tmux_to_item(e), score.map(|s| s + 3.));
             }
         }

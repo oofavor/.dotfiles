@@ -153,6 +153,50 @@ pub struct LauncherItem {
     pub action: ItemAction,
 }
 
+// Discovery vocabulary only: these phrases never complete a path or authorize
+// a direct shortcut. Keep each phrase separate so e.g. “off” alone does not
+// promote every switch. Registry keywords remain searchable individually.
+fn intent_phrases(section: &str) -> &'static [&'static str] {
+    match section {
+        "wifi" => &[
+            "wi fi", "wi fi on", "wi fi off", "wlan", "network settings", "wifi settings", "wifi on", "wifi off",
+            "wi-fi on", "wi-fi off", "turn on wifi", "turn off wifi", "toggle wifi",
+            "connect to network", "copy ip", "ip address", "local ip", "ipv4", "my ip",
+            "enable wifi", "disable wifi", "turn wifi on", "turn wifi off",
+        ],
+        "bluetooth" => &[
+            "blue tooth", "bluetooth on", "bluetooth off", "bt on", "bt off",
+            "turn on bluetooth", "turn off bluetooth", "toggle bluetooth", "pair device",
+            "pair new device", "add device", "paired devices", "scan for devices",
+            "enable bluetooth", "disable bluetooth", "turn bluetooth on", "turn bluetooth off",
+        ],
+        "power" => &[
+            "lock", "lock screen", "suspend", "sleep", "restart", "reboot", "shutdown", "shut down",
+            "power off", "poweroff", "logout", "log out", "sign out", "signout",
+            "end session", "battery saver", "power saver", "power profile", "balanced",
+        ],
+        "display" => &[
+            "refresh rate", "hertz", "night light", "nightlight", "night shift",
+            "blue light", "blue light filter", "color temperature", "colour temperature", "screen brightness",
+        ],
+        "audio" => &[
+            "mic", "mute mic", "unmute mic", "mute microphone", "unmute microphone",
+            "mic mute", "mic off", "mute speakers", "unmute", "audio input", "sound settings",
+            "mixer", "volume mixer", "output device", "switch output", "headset", "earphones",
+        ],
+        "theme" => &[
+            "dark mode", "light mode", "dark theme", "light theme", "color scheme",
+            "colour scheme", "colours",
+        ],
+        "notifications" => &[
+            "alerts", "unread", "notification center", "notification centre", "notification history",
+        ],
+        "tms" => &["tmux sessions", "project folders"],
+        "ssh" => &["remote login", "remote hosts", "servers"],
+        _ => &[],
+    }
+}
+
 impl LauncherItem {
     pub fn level_bar(&self) -> Option<(LevelKind, u8, bool)> {
         match &self.action {
@@ -220,6 +264,36 @@ impl LauncherItem {
         }
     }
 
+    // Below connector prefixes and direct levels/rates, above incidental
+    // title matches. Only promote whole registry keywords, not substrings.
+    fn intent_score(&self, q: &str) -> Option<f64> {
+        let phrases: &[&str] = match self.action {
+            ItemAction::EnterPrefix(_) => {
+                let dest = self.destination()?;
+                if dest.keywords.split_ascii_whitespace().any(|term| term == q) {
+                    return Some(-12.);
+                }
+                intent_phrases(dest.key)
+            }
+            ItemAction::QsCall { target: "notifications", func: "toggleDnd", .. } => &[
+                "dnd", "do not disturb", "quiet mode", "silent mode", "mute notifications",
+                "silence notifications",
+            ],
+            ItemAction::QsCall { target: "notifications", func: "toggleFocus", .. } => &[
+                "focus", "focus mode", "focus timer", "pomodoro", "work timer",
+            ],
+            _ => return None,
+        };
+        if phrases.contains(&q) {
+            return Some(-12.);
+        }
+        // Avoid introducing Display for “blue” just because of “blue light”.
+        let partial = q.len() >= 3 && phrases.iter().any(|phrase| {
+            phrase.starts_with(q) && (q.contains(' ') || !phrase.contains(' '))
+        });
+        partial.then_some(3.)
+    }
+
     pub(super) fn command_score(&self, pq: &crate::fuzzy::PreparedQuery<'_>, words: &str) -> Option<f64> {
         let q = pq.raw();
         if let ItemAction::AdjustLevel { kind, .. } = self.action
@@ -253,6 +327,9 @@ impl LauncherItem {
             if matches!(q, "display" | "refresh" | "refresh rate" | "hz") {
                 return Some(0.);
             }
+        }
+        if let Some(score) = self.intent_score(q) {
+            return Some(score);
         }
         // Status strings (SSID, battery, device, song, etc.) are not search terms.
         if self.kind == ItemKind::Command {
@@ -514,5 +591,48 @@ pub(super) fn ssh_to_item(e: &SshEntry) -> LauncherItem {
             host: e.host.clone(),
             copy_value: e.copy_value.clone(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fuzzy::PreparedQuery;
+
+    fn destination(key: &str) -> LauncherItem {
+        let dest = section(key).unwrap();
+        ctrl_mode(dest.id, dest.alias, dest.title, "private status", "", &format!("@{key} "))
+    }
+
+    #[test]
+    fn root_intents_promote_destinations_not_operations() {
+        for (q, key) in [
+            ("wi-fi off", "wifi"), ("local ip", "wifi"), ("pair new device", "bluetooth"),
+            ("sign out", "power"), ("night shift", "display"), ("mic mute", "audio"),
+            ("dark mode", "theme"), ("notification history", "notifications"),
+            ("disconnect", "wifi"), ("disconnect", "bluetooth"),
+        ] {
+            let row = destination(key);
+            let words = row.destination().unwrap().keywords;
+            assert!(row.command_score(&PreparedQuery::new(q), words).unwrap() < 0., "{q}");
+            assert!(!row.direct_shortcut(q));
+            assert_eq!(row.command_score(&PreparedQuery::new("private status"), words), None);
+        }
+        assert_eq!(destination("display").intent_score("blue"), None);
+        assert!(destination("display").intent_score("blue li").is_some());
+        assert_eq!(destination("wifi").intent_score("off"), None);
+    }
+
+    #[test]
+    fn notification_switches_stay_standalone() {
+        for (q, func) in [("quiet mode", "toggleDnd"), ("focus timer", "toggleFocus")] {
+            let action = ItemAction::QsCall {
+                target: "notifications", func, args: vec![], keep_open: false,
+            };
+            let row = simple_setting("", "", "", "", false, action);
+            assert_eq!(row.connector(), None);
+            assert!(row.command_score(&PreparedQuery::new(q), "").is_some());
+            assert_eq!(destination("notifications").intent_score(q), None);
+        }
     }
 }

@@ -27,7 +27,8 @@ impl Renderer {
         let input_h = INPUT_H as f32;
         let cy = oy + input_h * 0.5;
         let mut input_right = ox + sw - 16.;
-        let cx = ox + 55.;
+        let mut cx = ox + 55.;
+        let mut icon = state.mode_icon();
         if state.can_step_back() {
             let leading = LogicalRect {
                 x: ox + 15.,
@@ -48,16 +49,29 @@ impl Renderer {
                 );
             }
             hits.targets.push((leading, HitTarget::Back));
+            // Make the navigation target explicit, even without hover. Keep the
+            // mode visible while typing, when the placeholder disappears.
+            self.draw_icon_centered(pixmap, scale, "arrow_back", 20., ox + 30., cy,
+                if state.hovered_back { t.fg } else { t.dim });
+            if sw >= 480. && !state.locked_section.is_empty() {
+                let label = state.mode_label();
+                let width = self.measure_text(scale, label, &sans, 13., Weight::MEDIUM, None);
+                self.draw_text(pixmap, scale, label, &sans, 13., Weight::MEDIUM, Style::Normal,
+                    None, t.dim, cx, cy - 8., width + 2., true);
+                cx += width + 17.;
+                icon = "chevron_right";
+            } else if sw < 400. {
+                icon = "";
+            }
+        } else {
+            cx = ox + 20.;
         }
-        self.draw_icon_centered(
-            pixmap,
-            scale,
-            state.mode_icon(),
-            24.,
-            ox + 30.,
-            cy,
-            if armed { t.bar_alert } else { t.dim },
-        );
+        if !icon.is_empty() {
+            let separator = icon == "chevron_right";
+            self.draw_icon_centered(pixmap, scale, icon, if separator { 16. } else { 22. },
+                cx + 10., cy, if armed { t.bar_alert } else { t.dim });
+            cx += if separator { 26. } else { 35. };
+        }
 
         if state.pending_network.is_some() {
             let eye_rect = LogicalRect {

@@ -84,6 +84,7 @@ impl Renderer {
             y += LIST_TOP_PAD as f32;
             let body_start_y = y;
             let row_h = state.active_row_height() as f32;
+            let is_answer = state.calculator_answer();
             let has_scroll = state.items.len() > layout.max_rows;
             let pill_x = ox + 8.0;
             let pill_w = if has_scroll {
@@ -167,6 +168,14 @@ impl Renderer {
                                 },
                                 HitTarget::Row(item_idx),
                             ));
+                        }
+
+                        if is_answer {
+                            self.draw_calculator_answer(
+                                pixmap, state, item, scale, ox + 26.0, ry, pill_w - 36.0,
+                            );
+                            y += row_h;
+                            continue;
                         }
 
                         let lx = self.draw_row_leading_icon(
@@ -277,6 +286,74 @@ impl Renderer {
                 true,
             );
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_calculator_answer(
+        &mut self,
+        pixmap: &mut Pixmap,
+        state: &LauncherState,
+        item: &LauncherItem,
+        scale: f32,
+        x: f32,
+        y: f32,
+        width: f32,
+    ) {
+        let t = &state.theme;
+        let mono = self.mono_code_family.clone();
+        // The expression is already in the input. Keep the full row as one Copy target.
+        self.draw_text(
+            pixmap,
+            scale,
+            &item.badge,
+            &self.sans_family.clone(),
+            13.0,
+            Weight::MEDIUM,
+            Style::Normal,
+            None,
+            t.dim,
+            x,
+            y + 15.0,
+            width - 28.0,
+            true,
+        );
+        self.draw_icon_centered(
+            pixmap,
+            scale,
+            "content_copy",
+            17.0,
+            x + width - 9.0,
+            y + 23.0,
+            t.dim,
+        );
+
+        // Prefer a complete single line, then wrap rather than shrinking to tiny digits.
+        let answer = item.name.as_str();
+        if answer.len() <= 512 && !answer.contains(['\n', '\r']) {
+            for size in [40.0, 30.0, 22.0] {
+                if self.measure_text(scale, answer, &mono, size, Weight::SEMIBOLD, None) <= width {
+                    self.draw_text(
+                        pixmap,
+                        scale,
+                        answer,
+                        &mono,
+                        size,
+                        Weight::SEMIBOLD,
+                        Style::Normal,
+                        None,
+                        t.text_strong,
+                        x,
+                        y + 66.0 - (size * 1.25).round() * 0.5,
+                        width,
+                        true,
+                    );
+                    return;
+                }
+            }
+        }
+        self.draw_wrapped_text(
+            pixmap, scale, answer, &mono, 16.0, t.text_strong, x, y + 38.0, width, 3,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]

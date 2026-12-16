@@ -28,7 +28,9 @@ impl LauncherState {
             let (icon, status, active): (&str, String, bool) = match key {
                 "wifi" => {
                     let connected = !wifi.active.is_empty();
-                    let status = if connected { wifi.active.clone() }
+                    let status = if self.connecting_wifi.is_some() { "Connecting…".into() }
+                        else if self.failed_wifi.is_some() { "Connection failed".into() }
+                        else if connected { wifi.active.clone() }
                         else if !wifi.available { "Unavailable".into() }
                         else if wifi.enabled { "Not connected".into() }
                         else { "Off".into() };
@@ -175,7 +177,11 @@ impl LauncherState {
                         "connect",
                         "c",
                         "Connect to network",
-                        if self.sys.wifi.active.is_empty() {
+                        if self.connecting_wifi.is_some() {
+                            "Connecting…"
+                        } else if self.failed_wifi.is_some() {
+                            "Connection failed · Browse to retry"
+                        } else if self.sys.wifi.active.is_empty() || self.qs.privacy {
                             "Browse nearby networks"
                         } else {
                             &self.sys.wifi.active
@@ -382,26 +388,29 @@ impl LauncherState {
                     .filter(|n| q.is_empty() || n.name.to_lowercase().contains(q))
                     .map(|n| {
                         let failed = self.failed_wifi.as_deref() == Some(n.name.as_str());
-                        let detail = if n.changing {
-                            "Connecting…"
+                        let connecting = self.connecting_wifi.as_deref() == Some(n.name.as_str()) || n.changing;
+                        // Keep progress visible in the right column even for long SSIDs.
+                        let signal = format!("{}%", n.signal);
+                        let (detail, badge): (&str, &str) = if connecting {
+                            (&signal, "Connecting…")
                         } else if n.connected {
-                            "Connected"
+                            ("Connected", &signal)
                         } else if failed {
-                            "Failed · Enter to retry"
+                            ("Connection failed", "Enter to retry")
                         } else if n.known {
-                            "Saved"
+                            ("Saved", &signal)
                         } else if n.secure {
-                            "Secured"
+                            ("Secured", &signal)
                         } else {
-                            "Open"
+                            ("Open", &signal)
                         };
                         let mut item = simple_setting(
                             &n.name,
                             detail,
-                            &format!("{}%", n.signal),
+                            badge,
                             &n.icon,
                             false,
-                            if n.connected || n.changing {
+                            if n.connected || n.changing || self.connecting_wifi.is_some() {
                                 ItemAction::None
                             } else {
                                 ItemAction::WifiConnect {

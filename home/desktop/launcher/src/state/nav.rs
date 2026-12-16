@@ -18,7 +18,7 @@ impl LauncherState {
         }
         self.open = true;
         self.pending_requests.push(AsyncRequest::QsState);
-        self.pending_requests.push(AsyncRequest::SystemState);
+        self.pending_requests.push(AsyncRequest::SystemState { wifi_epoch: self.wifi_epoch });
         self.pending_requests.push(AsyncRequest::SystemLevels);
         self.pending_requests.push(AsyncRequest::DisplayInfo {
             prev_choice: self.display.choice,
@@ -49,6 +49,9 @@ impl LauncherState {
         self.leave_inbox();
         self.undo_hidden = None;
         self.failed_wifi = None;
+        // NetworkManager keeps working after close. Keep the single-flight guard,
+        // but don't surface an old session's failure on the next open.
+        self.report_wifi_failure = false;
         self.show_help = false;
         self.preview_override = None;
         self.preview_path.clear();
@@ -412,7 +415,7 @@ impl LauncherState {
             self.pending_requests.push(AsyncRequest::Ssh);
         } else if self.mode() == Mode::Controls {
             self.pending_requests.push(AsyncRequest::QsState);
-            self.pending_requests.push(AsyncRequest::SystemState);
+            self.pending_requests.push(AsyncRequest::SystemState { wifi_epoch: self.wifi_epoch });
         }
     }
 
@@ -420,6 +423,7 @@ impl LauncherState {
         if self.scanning_wifi != wifi {
             self.scanning_wifi = wifi;
             self.pending_requests.push(AsyncRequest::SystemAction {
+                wifi_epoch: self.wifi_epoch,
                 action: SystemAction::WifiScan(wifi),
                 snapshot: self.sys.clone(),
             });
@@ -427,6 +431,7 @@ impl LauncherState {
         if self.discovering_bt != bt {
             self.discovering_bt = bt;
             self.pending_requests.push(AsyncRequest::SystemAction {
+                wifi_epoch: self.wifi_epoch,
                 action: SystemAction::BtDiscover(bt),
                 snapshot: self.sys.clone(),
             });
