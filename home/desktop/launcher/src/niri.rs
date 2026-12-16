@@ -326,4 +326,234 @@ impl NiriClient {
                 .spawn();
         }
     }
+
+    pub fn request_json(&self, payload: &str) -> Option<Value> {
+        let path = self.socket_path.as_deref()?;
+        let mut stream = UnixStream::connect(path).ok()?;
+        let timeout = Some(Duration::from_millis(200));
+        let _ = stream.set_write_timeout(timeout);
+        let _ = stream.set_read_timeout(timeout);
+        let mut line = payload.to_string();
+        if !line.ends_with('\n') {
+            line.push('\n');
+        }
+        stream.write_all(line.as_bytes()).ok()?;
+        stream.flush().ok()?;
+        let mut reader = BufReader::new(stream);
+        let mut reply = String::new();
+        reader.read_line(&mut reply).ok()?;
+        serde_json::from_str(&reply).ok()
+    }
+
+    pub fn probe_display(&self, preferred_output: &str, prev_choice: i32) -> Option<DisplayInfo> {
+        let val = self.request_json("\"Outputs\"")?;
+        let outputs = val.get("Ok")?.get("Outputs")?;
+        parse_niri_outputs(outputs, preferred_output, prev_choice, is_on_battery())
+    }
+
+    pub fn set_refresh_rate(&self, info: &DisplayInfo, rate: i32) {
+        if info.output.is_empty() || info.width == 0 || info.height == 0 || info.rates.is_empty() {
+            return;
+        }
+        let target = if rate == 0 {
+            if is_on_battery() {
+                info.rates[0]
+            } else {
+                *info.rates.last().unwrap_or(&info.rates[0])
+            }
+        } else {
+            rate
+        };
+        if target <= 0 {
+            return;
+        }
+        self.send_request(json!({
+            "Output": {
+                "output": info.output,
+                "action": {
+                    "Mode": {
+                        "mode": {
+                            "Specific": {
+                                "width": info.width,
+                                "height": info.height,
+                                "refresh": target as f64 / 1000.0,
+                            }
+                        }
+                    }
+                }
+            }
+        }));
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DisplayInfo {
+    pub output: String,
+    pub width: u16,
+    pub height: u16,
+    pub rates: Vec<i32>,
+    pub choice: i32,
+}
+
+impl DisplayInfo {
+    pub fn available(&self) -> bool {
+        self.rates.len() > 1
+    }
+}
+
+#[derive(Deserialize)]
+struct NiriOutputMode {
+    width: u16,
+    height: u16,
+    refresh_rate: i32,
+    #[serde(default)]
+    is_preferred: bool,
+}
+
+#[derive(Deserialize)]
+struct NiriOutput {
+    name: String,
+    #[serde(default)]
+    modes: Vec<NiriOutputMode>,
+    current_mode: Option<usize>,
+}
+
+/// Checks AC/battery state directly from `/sys/class/power_supply/*` (zero subprocesses).
+pub fn is_on_battery() -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+        return false;
+    };
+    let mut discharging = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = std::fs::read_to_string(path.join("type")) else {
+            continue;
+        };
+        match kind.trim() {
+            "Mains" => {
+                if let Ok(online) = std::fs::read_to_string(path.join("online"))
+                    && online.trim() == "1"
+                {
+                    return false;
+                }
+            }
+            "Battery" => {
+                if let Ok(status) = std::fs::read_to_string(path.join("status"))
+                    && status.trim() == "Discharging"
+                {
+                    discharging = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    discharging
+}
+
+fn extract_display(out: &NiriOutput, prev_choice: i32, on_battery: bool) -> Option<DisplayInfo> {
+    let native = out
+        .modes
+        .iter()
+        .find(|m| m.is_preferred)
+        .or_else(|| out.modes.first())?;
+    let mut rates: Vec<i32> = out
+        .modes
+        .iter()
+        .filter(|m| m.width == native.width && m.height == native.height && m.refresh_rate > 0)
+        .map(|m| m.refresh_rate)
+        .collect();
+    rates.sort_unstable();
+    rates.dedup();
+    let current_rate = out
+        .current_mode
+        .and_then(|idx| out.modes.get(idx))
+        .map(|m| m.refresh_rate)
+        .unwrap_or(0);
+    let choice = if prev_choice == 0 && rates.len() > 1 {
+        let auto_rate = if on_battery {
+            rates[0]
+        } else {
+            *rates.last().unwrap_or(&rates[0])
+        };
+        if current_rate == auto_rate {
+            0
+        } else {
+            current_rate
+        }
+    } else {
+        current_rate
+    };
+    Some(DisplayInfo {
+        output: out.name.clone(),
+        width: native.width,
+        height: native.height,
+        rates,
+        choice,
+    })
+}
+
+fn parse_niri_outputs(
+    outputs_val: &Value,
+    preferred_output: &str,
+    prev_choice: i32,
+    on_battery: bool,
+) -> Option<DisplayInfo> {
+    let map = outputs_val.as_object()?;
+    let mut parsed: Vec<NiriOutput> = map
+        .values()
+        .filter_map(|v| serde_json::from_value::<NiriOutput>(v.clone()).ok())
+        .collect();
+    parsed.sort_by(|a, b| a.name.cmp(&b.name));
+
+    if !preferred_output.is_empty()
+        && let Some(out) = parsed.iter().find(|o| o.name == preferred_output)
+    {
+        return extract_display(out, prev_choice, on_battery);
+    }
+    if let Some(out) = parsed.iter().find(|o| {
+        o.name.starts_with("eDP-") || o.name.starts_with("LVDS-") || o.name.starts_with("DSI-")
+    }) {
+        return extract_display(out, prev_choice, on_battery);
+    }
+    parsed
+        .iter()
+        .filter_map(|o| extract_display(o, prev_choice, on_battery))
+        .find(|d| d.available())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_niri_outputs_for_internal_panel() {
+        let raw = json!({
+            "DP-1": {
+                "name": "DP-1",
+                "modes": [{"width": 1920, "height": 1080, "refresh_rate": 60000, "is_preferred": true}],
+                "current_mode": 0
+            },
+            "eDP-1": {
+                "name": "eDP-1",
+                "modes": [
+                    {"width": 2560, "height": 1600, "refresh_rate": 120000, "is_preferred": true},
+                    {"width": 2560, "height": 1600, "refresh_rate": 90000, "is_preferred": false},
+                    {"width": 2560, "height": 1600, "refresh_rate": 60002, "is_preferred": false},
+                    {"width": 1920, "height": 1200, "refresh_rate": 120000, "is_preferred": false}
+                ],
+                "current_mode": 2
+            }
+        });
+        let info = parse_niri_outputs(&raw, "", -1, true).unwrap();
+        assert_eq!(info.output, "eDP-1");
+        assert_eq!((info.width, info.height), (2560, 1600));
+        assert_eq!(info.rates, vec![60002, 90000, 120000]);
+        assert_eq!(info.choice, 60002);
+
+        // Keeps Auto active when current mode matches the battery/AC target.
+        let auto_bat = parse_niri_outputs(&raw, "", 0, true).unwrap();
+        assert_eq!(auto_bat.choice, 0);
+        let auto_ac_mismatch = parse_niri_outputs(&raw, "", 0, false).unwrap();
+        assert_eq!(auto_ac_mismatch.choice, 60002);
+    }
 }

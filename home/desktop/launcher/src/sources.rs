@@ -71,6 +71,29 @@ pub fn probe_cliphist(cliphist_bin: &str) -> Vec<String> {
         .collect()
 }
 
+/// Decode full entries, not the truncated previews, in marking order.
+/// Do not replace the clipboard if any entry is unavailable or binary.
+pub fn copy_clips(cfg: &AppConfig, ids: &[String]) -> std::io::Result<()> {
+    use std::io::{Error, Write};
+    use std::process::Stdio;
+    let mut text = String::new();
+    for (i, id) in ids.iter().enumerate() {
+        let mut child = Command::new(&cfg.cliphist_bin).arg("decode")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        child.stdin.take().unwrap().write_all(id.as_bytes())?;
+        let output = child.wait_with_output()?;
+        if !output.status.success() || output.stdout.contains(&0) {
+            return Err(Error::other("Unavailable text entry"));
+        }
+        if i > 0 { text.push('\n'); }
+        text.push_str(std::str::from_utf8(&output.stdout).map_err(Error::other)?);
+    }
+    let mut child = Command::new(&cfg.wl_copy_bin).stdin(Stdio::piped()).spawn()?;
+    child.stdin.take().unwrap().write_all(text.as_bytes())?;
+    if !child.wait()?.success() { return Err(Error::other("Clipboard unavailable")); }
+    Ok(())
+}
+
 pub fn decode_clip_thumb(
     cfg: &AppConfig,
     clip_id: &str,
@@ -636,7 +659,7 @@ pub fn read_file_preview(cfg: &AppConfig, abs_path: &str) -> Option<FilePreviewC
                 .collect();
             total_count = all.len();
             all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-            entries = all.into_iter().take(24).collect();
+            entries = all.into_iter().take(96).collect();
         }
         return Some(FilePreviewContent::Directory {
             entries,
@@ -712,7 +735,7 @@ pub fn read_file_preview(cfg: &AppConfig, abs_path: &str) -> Option<FilePreviewC
     let text = String::from_utf8_lossy(&buf);
     let mut lines: Vec<String> = text
         .lines()
-        .take(26)
+        .take(96)
         .map(|l| {
             let expanded = l.replace('\t', "  ");
             if expanded.chars().count() > 120 {
@@ -725,7 +748,7 @@ pub fn read_file_preview(cfg: &AppConfig, abs_path: &str) -> Option<FilePreviewC
     if lines.is_empty() {
         lines.push("(empty file)".into());
     }
-    let truncated = (total_bytes as usize) > n || text.lines().count() > 26;
+    let truncated = (total_bytes as usize) > n || text.lines().count() > 96;
     Some(FilePreviewContent::Text {
         lines,
         total_bytes,

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -13,6 +13,9 @@ use crate::state::{AsyncRequest, LauncherItem, LauncherState, Mode};
 struct Config {
     favorites: Vec<String>,
     aliases: HashMap<String, String>,
+    commands: BTreeMap<String, Vec<String>>,
+    #[serde(rename = "webSearches")]
+    web_searches: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -24,6 +27,10 @@ pub struct Preferences {
     pub aliases: HashMap<String, String>,
     #[serde(skip)]
     pub managed: HashMap<String, String>,
+    #[serde(skip)]
+    pub commands: BTreeMap<String, Vec<String>>,
+    #[serde(skip)]
+    pub web_searches: BTreeMap<String, String>,
     // Newest first. Only successful selections contribute to search history.
     recent: Vec<(String, String, u64)>,
     reset: HashSet<String>,
@@ -72,6 +79,10 @@ impl Preferences {
     }
 
     fn configure(&mut self, config: Config) {
+        self.commands = config.commands;
+        self.web_searches = config.web_searches.into_iter()
+            .filter(|(_, url)| url.starts_with("https://"))
+            .map(|(key, url)| (key.to_lowercase(), url)).collect();
         self.managed = config
             .aliases
             .into_iter()

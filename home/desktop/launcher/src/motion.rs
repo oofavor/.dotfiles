@@ -117,7 +117,7 @@ impl Motion {
             }
             panel.query.len()
         } else if state.pending_network.is_some() {
-            state.password.len()
+            state.password_cursor
         } else {
             state.cursor
         };

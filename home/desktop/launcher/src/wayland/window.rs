@@ -1,0 +1,416 @@
+use super::DaemonApp;
+use crate::motion::Motion;
+use crate::qs_ipc;
+use crate::render::{
+    CORNER_RADIUS, HitMap, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout, compute_layout,
+    copy_pixmap_to_wl_argb8888, max_rows, sheet_top,
+};
+use smithay_client_toolkit::compositor::Region;
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::wlr_layer::{
+    Anchor, KeyboardInteractivity, Layer, LayerSurface,
+};
+use std::thread;
+use std::time::{Duration, Instant};
+use wayland_client::protocol::wl_shm;
+use wayland_client::protocol::wl_subsurface::WlSubsurface;
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
+use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+
+pub(super) struct ActiveWindow {
+    pub(super) access: super::accessibility::Surface,
+    pub(super) layer: LayerSurface,
+    pub(super) viewport: Option<WpViewport>,
+    pub(super) sheet_surface: Option<WlSurface>,
+    pub(super) subsurface: Option<WlSubsurface>,
+    pub(super) configured: bool,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) bar_offset: i32,
+    pub(super) scrim: Option<[u8; 4]>,
+    pub(super) effect: Option<ExtBackgroundEffectSurfaceV1>,
+    pub(super) blur_bounds: Option<(i32, i32, i32, i32)>,
+    pub(super) motion: Motion,
+    pub(super) closing: Option<Instant>,
+    pub(super) pending_frame: bool,
+    pub(super) wake: Option<Instant>,
+    pub(super) lift: i32,
+    pub(super) opacity: f32,
+    pub(super) hit_map: HitMap,
+    pub(super) last_layout: Option<SheetLayout>,
+    pub(super) opened_at: Option<Instant>,
+}
+
+impl ActiveWindow {
+    pub(super) fn destroy(self) {
+        if let Some(effect) = self.effect {
+            effect.destroy();
+        }
+        if let Some(sub) = self.subsurface {
+            sub.destroy();
+        }
+        if let Some(surf) = self.sheet_surface {
+            surf.destroy();
+        }
+        if let Some(vp) = self.viewport {
+            vp.destroy();
+        }
+        drop(self.layer);
+    }
+}
+
+impl DaemonApp {
+    pub(super) fn open_or_toggle(&mut self, cmd: &str, prefix: &str, received_at: Instant) {
+        match cmd {
+            "close" => {
+                self.close_window();
+            }
+            "open" => {
+                self.state.open_with(prefix);
+                if self.state.open {
+                    self.ensure_window(received_at);
+                } else {
+                    self.close_window();
+                }
+            }
+            "toggle" => {
+                self.state.toggle(prefix);
+                if self.state.open {
+                    self.ensure_window(received_at);
+                } else {
+                    self.close_window();
+                }
+            }
+            _ => {}
+        }
+        self.flush_async_requests();
+    }
+
+    fn ensure_window(&mut self, opened_at: Instant) {
+        // Close any open Quickshell overlay panel asynchronously via FastIpc so they never overlap.
+        let qs_sock = self.state.cfg.qs_sock.clone();
+        thread::spawn(move || {
+            let _ = qs_ipc::call_qs(&qs_sock, "panels", "close", &[]);
+        });
+
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|win| win.closing.is_some())
+        {
+            self.destroy_window();
+        }
+        if let Some(ref mut win) = self.window {
+            win.opened_at = Some(opened_at);
+            self.dirty = true;
+            if win.configured {
+                self.redraw();
+            }
+            return;
+        }
+
+        // Refresh output scale from active output info.
+        self.refresh_scale();
+
+        let bar_offset = self.state.bar_offset();
+        let wl_surface = self.compositor_state.create_surface(&self.qh);
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            wl_surface,
+            Layer::Overlay,
+            Some("folio-launcher"),
+            None,
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        layer.set_exclusive_zone(-1);
+        layer.set_margin(bar_offset, 0, 0, 0);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.set_size(0, 0);
+
+        let (viewport, sheet_surface, subsurface) =
+            if let (Some(subcomp), Some(vp_global)) = (&self.subcompositor, &self.viewporter) {
+                let vp = vp_global.get_viewport(layer.wl_surface(), &self.qh, ());
+                let sheet_surf = self.compositor_state.create_surface(&self.qh);
+                let sub = subcomp.get_subsurface(&sheet_surf, layer.wl_surface(), &self.qh, ());
+                (Some(vp), Some(sheet_surf), Some(sub))
+            } else {
+                (None, None, None)
+            };
+
+        let effect = self
+            .effects
+            .as_ref()
+            .map(|m| m.get_background_effect(layer.wl_surface(), &self.qh, ()));
+        layer.commit();
+
+        self.window = Some(ActiveWindow {
+            access: super::accessibility::Surface::new(self.access_tx.clone()),
+            layer,
+            viewport,
+            sheet_surface,
+            subsurface,
+            configured: false,
+            width: 1280,
+            height: 800 - bar_offset,
+            bar_offset,
+            scrim: None,
+            effect,
+            blur_bounds: None,
+            motion: Motion::default(),
+            closing: None,
+            pending_frame: false,
+            wake: None,
+            lift: 0,
+            opacity: 1.,
+            hit_map: HitMap::default(),
+            last_layout: None,
+            opened_at: Some(opened_at),
+        });
+        self.dirty = true;
+    }
+
+    pub(super) fn close_window(&mut self) {
+        self.cancel_repeat();
+        self.state.close();
+        self.flush_async_requests();
+        if let Some(win) = &mut self.window
+            && win.last_layout.is_some()
+            && win.sheet_surface.is_some()
+        {
+            if win.closing.is_some() {
+                return;
+            }
+            win.closing = Some(Instant::now());
+            win.layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            if let Ok(empty) = Region::new(&self.compositor_state) {
+                win.layer.set_input_region(Some(empty.wl_region()));
+                win.sheet_surface
+                    .as_ref()
+                    .unwrap()
+                    .set_input_region(Some(empty.wl_region()));
+            }
+            self.redraw();
+            return;
+        }
+        self.destroy_window();
+    }
+
+    pub(super) fn destroy_window(&mut self) {
+        if let Some(win) = self.window.take() {
+            win.destroy();
+        }
+        self.pointer_on_sheet = false;
+        self.scroll_accum = 0.0;
+        self.dragging_level = None;
+        self.dirty = false;
+    }
+
+    pub(super) fn refresh_scale(&mut self) {
+        let mut best = 1i32;
+        for out in self.output_state.outputs() {
+            if let Some(info) = self.output_state.info(&out) {
+                best = best.max(info.scale_factor);
+            }
+        }
+        self.scale = best.max(1);
+    }
+
+    pub(super) fn max_visible_rows(&self) -> usize {
+        if let Some(ref win) = self.window
+            && let Some(ref layout) = win.last_layout
+        {
+            return layout.max_rows;
+        }
+        max_rows(&self.state, 800)
+    }
+
+    pub(super) fn redraw(&mut self) {
+        let closing = self.window.as_ref().and_then(|w| w.closing);
+        if closing.is_some_and(|at| at.elapsed() >= Duration::from_millis(70)) {
+            self.destroy_window();
+            return;
+        }
+        if !self.state.open && closing.is_none() {
+            self.close_window();
+            return;
+        }
+        let Some(ref mut win) = self.window else {
+            return;
+        };
+        if !win.configured || win.width <= 0 || win.height <= 0 {
+            return;
+        }
+
+        let t_start = Instant::now();
+        let full_h = win.height + win.bar_offset;
+        let scale = self.scale.max(1);
+        let (sheet_pm, hit_map, layout, moving, pulse, opacity, lift) = if let Some(at) = closing {
+            let progress = (at.elapsed().as_secs_f32() / 0.070).min(1.);
+            let opacity = win.opacity * (1. - progress * progress);
+            (
+                self.renderer.last_frame().unwrap(),
+                HitMap::default(),
+                win.last_layout.take().unwrap(),
+                true,
+                false,
+                opacity,
+                win.lift,
+            )
+        } else {
+            self.state
+                .ensure_selected_visible(max_rows(&self.state, full_h));
+            let layout = compute_layout(&self.state, win.width, full_h);
+            if self.state.show_help {
+                let (rows, columns) = layout.help_grid();
+                self.state.help_offset = self.state.help_offset.min(self.state.help_bindings().len().saturating_sub(rows * columns));
+            }
+            let position = layout
+                .row_y(self.state.selected, self.state.active_row_height() as f32)
+                .unwrap_or_default();
+            let frame = win
+                .motion
+                .frame(t_start, &self.state, position, self.reduced);
+            win.lift = frame.lift;
+            win.opacity = frame.opacity;
+            let (pm, hits) = self
+                .renderer
+                .render_frame(&self.state, &layout, scale as f32, &frame);
+            win.access.update(&self.state, &hits);
+            (
+                pm,
+                hits,
+                layout,
+                frame.moving,
+                frame.pulse,
+                frame.opacity,
+                frame.lift,
+            )
+        };
+        // One callback at a time, even when several key presses arrive in one refresh.
+        let parent = win.layer.wl_surface();
+        if moving && !win.pending_frame {
+            parent.frame(&self.qh, parent.clone());
+            win.pending_frame = true;
+        }
+        self.dirty = moving;
+        win.wake = if let Some(at) = closing {
+            Some(at + Duration::from_millis(70))
+        } else if moving {
+            Some(t_start + Duration::from_millis(160))
+        } else if pulse && self.state.action_notice.is_none() {
+            Some(t_start + Duration::from_millis(66))
+        } else {
+            None
+        };
+        let t_render = t_start.elapsed();
+
+        if let (Some(vp), Some(sheet_surf), Some(sub)) =
+            (&win.viewport, &win.sheet_surface, &win.subsurface)
+        {
+            // 1. Paint 1x1 scrim buffer (4 bytes!) once per open or theme change.
+            let px = self
+                .state
+                .theme
+                .scrim
+                .alpha(self.state.theme.scrim.a as f32 / 255. * opacity)
+                .to_wl_argb8888();
+            if win.scrim != Some(px) {
+                if let Ok((scrim_buf, scrim_canvas)) =
+                    self.scrim_pool
+                        .create_buffer(1, 1, 4, wl_shm::Format::Argb8888)
+                {
+                    scrim_canvas[..4].copy_from_slice(&px);
+                    let parent_surf = win.layer.wl_surface();
+                    scrim_buf.attach_to(parent_surf).ok();
+                    vp.set_destination(win.width, win.height);
+                    parent_surf.damage_buffer(0, 0, 1, 1);
+                    win.scrim = Some(px);
+                }
+            }
+
+            // 2. Blit sheet onto subsurface buffer @ output scale.
+            let px_w = sheet_pm.width() as i32;
+            let px_h = sheet_pm.height() as i32;
+            let stride = px_w * 4;
+            if let Ok((sheet_buf, canvas)) =
+                self.pool
+                    .create_buffer(px_w, px_h, stride, wl_shm::Format::Argb8888)
+            {
+                copy_pixmap_to_wl_argb8888(sheet_pm, canvas, opacity);
+                sheet_surf.set_buffer_scale(scale);
+                sheet_buf.attach_to(sheet_surf).ok();
+                sheet_surf.damage_buffer(0, 0, px_w, px_h);
+
+                let top_y = sheet_top(&self.state, full_h);
+                let sub_x = (win.width - layout.surface_w) / 2;
+                let sub_y = (top_y - win.bar_offset - SHADOW_PAD_TOP + lift).max(0);
+                let bounds = (
+                    sub_x + SHADOW_PAD_X + 1,
+                    sub_y + SHADOW_PAD_TOP + 1,
+                    layout.sheet_w - 2,
+                    layout.sheet_h - 2,
+                );
+                if let Some(effect) = &win.effect
+                    && win.blur_bounds != Some(bounds)
+                    && let Ok(region) = Region::new(&self.compositor_state)
+                {
+                    let (x, y, w, h) = bounds;
+                    let r = CORNER_RADIUS as i32 - 1;
+                    region.add(x, y + r, w, h - 2 * r);
+                    for i in 0..r {
+                        let dy = (r - i) as f32 - 0.5;
+                        let dx = r - ((r * r) as f32 - dy * dy).sqrt().round() as i32;
+                        region.add(x + dx, y + i, w - 2 * dx, 1);
+                        region.add(x + dx, y + h - i - 1, w - 2 * dx, 1);
+                    }
+                    effect.set_blur_region(Some(region.wl_region()));
+                    win.blur_bounds = Some(bounds);
+                }
+                sub.set_position(sub_x, sub_y);
+                sheet_surf.commit();
+            }
+
+            win.layer.wl_surface().commit();
+        } else {
+            // Fallback path if wp_viewporter / wl_subcompositor is unavailable: single buffer.
+            let px_w = win.width;
+            let px_h = win.height;
+            let stride = px_w * 4;
+            if let Ok((buf, canvas)) =
+                self.pool
+                    .create_buffer(px_w, px_h, stride, wl_shm::Format::Argb8888)
+            {
+                let scrim_px = self.state.theme.scrim.to_wl_argb8888();
+                for chunk in canvas.chunks_exact_mut(4) {
+                    chunk.copy_from_slice(&scrim_px);
+                }
+                let parent_surf = win.layer.wl_surface();
+                buf.attach_to(parent_surf).ok();
+                parent_surf.damage_buffer(0, 0, px_w, px_h);
+                parent_surf.commit();
+            }
+        }
+
+        win.hit_map = hit_map;
+        win.last_layout = Some(layout);
+
+        if self.bench {
+            if let Some(opened) = win.opened_at.take() {
+                eprintln!(
+                    "[folio-launcher] first-frame: total={:.2}ms (render={:.2}ms, blit+commit={:.2}ms)",
+                    opened.elapsed().as_secs_f64() * 1000.0,
+                    t_render.as_secs_f64() * 1000.0,
+                    (t_start.elapsed() - t_render).as_secs_f64() * 1000.0
+                );
+            } else {
+                eprintln!(
+                    "[folio-launcher] frame: render={:.2}ms total={:.2}ms",
+                    t_render.as_secs_f64() * 1000.0,
+                    t_start.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        }
+    }
+}

@@ -1,0 +1,206 @@
+//! Publish only the visible surface. Route AT-SPI clicks through the same
+//! activation and confirmation checks as pointer input, on the Wayland thread.
+use crate::render::{HitMap, HitTarget};
+use crate::state::{ItemAction, LauncherState};
+use accesskit::{
+    Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Live, Node,
+    NodeId, Role, TreeId, TreeInfo, TreeUpdate,
+};
+use calloop::channel::Sender;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const ROOT: NodeId = NodeId(0);
+const EDIT: NodeId = NodeId(1);
+const STATUS: NodeId = NodeId(2);
+static NEXT: AtomicU64 = AtomicU64::new(3);
+
+pub(super) enum Event {
+    Refresh,
+    Click(NodeId),
+}
+struct Handler(Sender<Event>);
+impl ActivationHandler for Handler {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        let _ = self.0.send(Event::Refresh);
+        None
+    }
+}
+impl ActionHandler for Handler {
+    fn do_action(&mut self, request: ActionRequest) {
+        if request.action == Action::Click && request.target_tree == TreeId::ROOT {
+            let _ = self.0.send(Event::Click(request.target_node));
+        }
+    }
+}
+struct Deactivate;
+impl DeactivationHandler for Deactivate {
+    fn deactivate_accessibility(&mut self) {}
+}
+
+#[derive(PartialEq)]
+struct Control {
+    target: HitTarget,
+    label: String,
+    action: Option<ItemAction>,
+}
+
+pub(super) struct Surface {
+    pub adapter: accesskit_unix::Adapter,
+    controls: Vec<(NodeId, Control)>,
+}
+impl Surface {
+    pub fn new(tx: Sender<Event>) -> Self {
+        Self {
+            adapter: accesskit_unix::Adapter::new(Handler(tx.clone()), Handler(tx), Deactivate),
+            controls: vec![],
+        }
+    }
+    pub fn target(&self, id: NodeId) -> Option<HitTarget> {
+        self.controls
+            .iter()
+            .find(|(node, _)| *node == id)
+            .map(|(_, c)| c.target.clone())
+    }
+    pub fn update(&mut self, state: &LauncherState, hits: &HitMap) {
+        self.adapter.update_if_active(|| {
+            let mut root = Node::new(Role::Window);
+            root.set_label("Folio Launcher");
+            root.push_child(EDIT);
+            let mut edit = Node::new(Role::SearchInput);
+            let mut status = String::new();
+            if state.pending_network.is_some() {
+                edit.set_role(Role::PasswordInput);
+                edit.set_label("Wi-Fi password");
+                if state.wifi_error {
+                    status = "Enter a password to connect".into();
+                }
+            } else if state.show_help {
+                edit.set_label("Find shortcuts");
+                edit.set_value(state.help_query.clone());
+                status = state
+                    .help_bindings()
+                    .into_iter()
+                    .map(|(_, k, v)| format!("{k}: {v}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if status.is_empty() {
+                    status = "No matching shortcuts".into();
+                }
+            } else if let Some(panel) = &state.panel {
+                edit.set_label(panel.title.clone());
+                edit.set_value(panel.query.clone());
+                if panel.len() == 0 {
+                    status = panel.empty_message().into();
+                }
+            } else {
+                edit.set_label(format!("Search {}", state.heading()));
+                edit.set_value(state.input.clone());
+                if state.items.is_empty() {
+                    status = state.empty_message();
+                }
+            }
+            let mut nodes = vec![];
+            let mut controls = vec![];
+            for (bounds, target) in &hits.targets {
+                if state.show_help && !matches!(target, HitTarget::ToggleHelp) {
+                    continue;
+                }
+                if state.panel.is_some()
+                    && !matches!(
+                        target,
+                        HitTarget::PanelRow(_) | HitTarget::PanelBack | HitTarget::TogglePanel
+                    )
+                {
+                    continue;
+                }
+                let mut selected = false;
+                let mut action = None;
+                let label = match target {
+                    HitTarget::Row(i) => {
+                        let item = &state.items[*i];
+                        selected = state.selected == *i;
+                        action = Some(item.action.clone());
+                        format!("{} {} {}", item.display_title(), item.detail, item.badge)
+                    }
+                    HitTarget::PanelRow(i) => {
+                        let Some(p) = &state.panel else { continue };
+                        let Some(choice) = p.choice(*i) else { continue };
+                        selected = p.selected == *i;
+                        if p.confirming {
+                            format!("Confirm {}", choice.label)
+                        } else {
+                            choice.label.clone()
+                        }
+                    }
+                    HitTarget::TogglePanel => "Toggle actions".into(),
+                    HitTarget::ToggleHelp => "Toggle keyboard shortcuts".into(),
+                    HitTarget::TogglePreview => "Toggle preview".into(),
+                    HitTarget::Back | HitTarget::PanelBack => "Back".into(),
+                    HitTarget::Breadcrumb(i) => format!(
+                        "Go to {}",
+                        state
+                            .context_path()
+                            .get(*i)
+                            .map_or("search", String::as_str)
+                    ),
+                    HitTarget::ClearInput => "Clear search".into(),
+                    HitTarget::TogglePasswordVis => if state.show_password {
+                        "Hide password"
+                    } else {
+                        "Show password"
+                    }
+                    .into(),
+                    HitTarget::ActivateSelected => {
+                        action = state.items.get(state.selected).map(|i| i.action.clone());
+                        state.primary_action_label()
+                    }
+                    HitTarget::ToggleActions => "Toggle commands".into(),
+                    HitTarget::PanelBody | HitTarget::HelpBody | HitTarget::LevelBar { .. } => {
+                        continue;
+                    }
+                };
+                let control = Control {
+                    label,
+                    target: target.clone(),
+                    action,
+                };
+                let id = self
+                    .controls
+                    .iter()
+                    .find(|(_, old)| *old == control)
+                    .map_or_else(
+                        || NodeId(NEXT.fetch_add(1, Ordering::Relaxed)),
+                        |(id, _)| *id,
+                    );
+                let mut node = Node::new(Role::Button);
+                node.set_label(control.label.clone());
+                node.set_bounds(accesskit::Rect::new(
+                    bounds.x as f64,
+                    bounds.y as f64,
+                    (bounds.x + bounds.w) as f64,
+                    (bounds.y + bounds.h) as f64,
+                ));
+                node.add_action(Action::Click);
+                if selected {
+                    status = control.label.clone();
+                    edit.set_active_descendant(id);
+                }
+                root.push_child(id);
+                nodes.push((id, node));
+                controls.push((id, control));
+            }
+            self.controls = controls;
+            let mut live = Node::new(Role::Status);
+            live.set_live(Live::Polite);
+            live.set_label(status);
+            root.push_child(STATUS);
+            nodes.extend([(STATUS, live), (EDIT, edit), (ROOT, root)]);
+            TreeUpdate {
+                nodes,
+                tree: Some(TreeInfo::new(ROOT)),
+                tree_id: TreeId::ROOT,
+                focus: EDIT,
+            }
+        });
+    }
+}

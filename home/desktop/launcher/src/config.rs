@@ -280,20 +280,15 @@ pub struct AppConfig {
     pub wl_copy_bin: String,
     pub cliphist_bin: String,
     pub magick_bin: String,
+    pub brightnessctl_bin: String,
+    pub wpctl_bin: String,
     pub theme_switch_bin: String,
     pub lock_command: String,
     pub terminal_bin: String,
     pub editor_bin: String,
     pub fd_bin: String,
+    pub internal_output: String,
     pub bar_total: i32,
-}
-
-fn parse_generated_qml_string(contents: &str, key: &str) -> Option<String> {
-    let needle = format!("readonly property string {key}: \"");
-    let start = contents.find(&needle)? + needle.len();
-    let rest = &contents[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
 }
 
 impl AppConfig {
@@ -306,17 +301,8 @@ impl AppConfig {
             env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into()),
         );
 
-        let generated_path = PathBuf::from(&xdg_config).join("quickshell/common/Generated.qml");
-        let gen_qml = fs::read_to_string(&generated_path).unwrap_or_default();
-
-        let env_or = |var: &str, qml_key: &str, fallback: &str| -> String {
+        let env_or = |var: &str, fallback: &str| -> String {
             if let Ok(v) = env::var(var)
-                && !v.is_empty()
-            {
-                return v;
-            }
-            if !qml_key.is_empty()
-                && let Some(v) = parse_generated_qml_string(&gen_qml, qml_key)
                 && !v.is_empty()
             {
                 return v;
@@ -337,31 +323,32 @@ impl AppConfig {
             qs_sock: runtime_dir.join("folio-qs.sock"),
             theme_file: PathBuf::from(env_or(
                 "FOLIO_THEME_FILE",
-                "themeFile",
                 &format!("{xdg_config}/theme/current.json"),
             )),
             notes_file: PathBuf::from(env_or(
                 "FOLIO_NOTES_FILE",
-                "notesFile",
                 &format!("{home}/obsidian/Base/DUMP.md"),
             )),
-            emoji_file: PathBuf::from(env_or("FOLIO_EMOJI_FILE", "emojiFile", "")),
+            emoji_file: PathBuf::from(env_or("FOLIO_EMOJI_FILE", "")),
             usage_file,
             search_file: PathBuf::from(&xdg_config).join("folio-launcher/search.json"),
             fonts_dir,
-            qalc_bin: env_or("FOLIO_QALC", "qalc", "qalc"),
-            wl_copy_bin: env_or("FOLIO_WL_COPY", "wlCopy", "wl-copy"),
-            cliphist_bin: env_or("FOLIO_CLIPHIST", "cliphist", "cliphist"),
-            magick_bin: env_or("FOLIO_MAGICK", "magick", "magick"),
-            theme_switch_bin: env_or("FOLIO_THEME_SWITCH", "themeSwitch", "theme-switch"),
-            lock_command: env_or("FOLIO_LOCK_CMD", "", "swaylock"),
+            qalc_bin: env_or("FOLIO_QALC", "qalc"),
+            wl_copy_bin: env_or("FOLIO_WL_COPY", "wl-copy"),
+            cliphist_bin: env_or("FOLIO_CLIPHIST", "cliphist"),
+            magick_bin: env_or("FOLIO_MAGICK", "magick"),
+            brightnessctl_bin: env_or("FOLIO_BRIGHTNESSCTL", "brightnessctl"),
+            wpctl_bin: env_or("FOLIO_WPCTL", "wpctl"),
+            theme_switch_bin: env_or("FOLIO_THEME_SWITCH", "theme-switch"),
+            lock_command: env_or("FOLIO_LOCK_CMD", "swaylock"),
             terminal_bin: env::var("FOLIO_TERMINAL").unwrap_or_else(|_| "ghostty".into()),
             editor_bin: env::var("FOLIO_EDITOR")
                 .ok()
                 .filter(|s| !s.is_empty())
                 .or_else(|| env::var("EDITOR").ok().filter(|s| !s.is_empty()))
                 .unwrap_or_else(|| "nvim".into()),
-            fd_bin: env_or("FOLIO_FD", "", "fd"),
+            fd_bin: env_or("FOLIO_FD", "fd"),
+            internal_output: env_or("FOLIO_INTERNAL_OUTPUT", ""),
             bar_total: 28,
         }
     }

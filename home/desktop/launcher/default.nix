@@ -58,6 +58,16 @@ in
       default = { };
       description = "Search shortcuts mapped to Folio result IDs.";
     };
+    commands = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+      default = { };
+      description = "Named launcher commands as executable and argument lists.";
+    };
+    webSearches = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = "Shortcut names mapped to HTTPS URLs with an optional {query} placeholder.";
+    };
     fontsDir = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
@@ -69,7 +79,7 @@ in
     home.packages = [ pkg ];
     xdg.configFile."folio-launcher/search.json".text = builtins.toJSON {
       favorites = lib.unique cfg.favorites;
-      inherit (cfg) aliases;
+      inherit (cfg) aliases commands webSearches;
     };
 
     systemd.user.services.folio-launcher = {
@@ -87,15 +97,17 @@ in
         Restart = "on-failure";
         RestartSec = 1;
         Environment = [
-          "FOLIO_SANS_FONT=${pkgs.inter}/share/fonts/truetype/Inter.ttc"
+          "FOLIO_SANS_FONT=${pkgs.geist-font}/share/fonts/truetype/Geist-Regular.ttf:${pkgs.geist-font}/share/fonts/truetype/Geist-Medium.ttf:${pkgs.geist-font}/share/fonts/truetype/Geist-SemiBold.ttf:${pkgs.geist-font}/share/fonts/truetype/Geist-Bold.ttf"
           "FOLIO_ICON_FONT=${pkgs.material-symbols}/share/fonts/truetype/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf"
           "FOLIO_EMOJI_FONT=${pkgs.noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf"
-          "FOLIO_MONO_FONT=${pkgs.cascadia-code}/share/fonts/opentype/CascadiaCodeNF-Regular.otf"
+          "FOLIO_MONO_FONT=${pkgs.geist-font}/share/fonts/truetype/GeistMono-Regular.ttf:${pkgs.geist-font}/share/fonts/truetype/GeistMono-Medium.ttf:${pkgs.geist-font}/share/fonts/truetype/GeistMono-SemiBold.ttf"
           "FOLIO_EMOJI_FILE=${emojiList}"
           "FOLIO_QALC=${lib.getExe' pkgs.libqalculate "qalc"}"
           "FOLIO_WL_COPY=${lib.getExe' pkgs.wl-clipboard "wl-copy"}"
           "FOLIO_CLIPHIST=${lib.getExe config.services.cliphist.package}"
           "FOLIO_MAGICK=${lib.getExe' pkgs.imagemagick "magick"}"
+          "FOLIO_BRIGHTNESSCTL=${lib.getExe pkgs.brightnessctl}"
+          "FOLIO_WPCTL=${lib.getExe' pkgs.wireplumber "wpctl"}"
           "FOLIO_THEME_SWITCH=${lib.getExe config.ofavor.desktop.themes.package}"
           "FOLIO_LOCK_CMD=${config.ofavor.desktop.lockCommand}"
           "FOLIO_NOTES_FILE=${config.home.homeDirectory}/obsidian/Base/DUMP.md"

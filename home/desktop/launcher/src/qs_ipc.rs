@@ -12,178 +12,22 @@ struct QsRequest<'a> {
     args: &'a [&'a str],
 }
 
+/// Shell-owned state fetched from Quickshell (bar, notifications, privacy, shell toggles).
+/// Hardware/system state (Wi-Fi, Bluetooth, Power, Battery, Media, Display, Audio, Backlight)
+/// is probed natively in `system.rs`, `levels.rs`, and `niri.rs`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct QsState {
     #[serde(default)]
     pub bar_hidden: bool,
-    #[serde(default)]
-    pub view: String,
-    #[serde(default)]
-    pub theme_id: String,
-    #[serde(default)]
-    pub theme_name: String,
     #[serde(default)]
     pub colour: bool,
     #[serde(default)]
     pub privacy: bool,
     #[serde(default)]
-    pub battery: String,
-    #[serde(default)]
-    pub wifi: QsWifi,
-    #[serde(default)]
-    pub bluetooth: QsBluetooth,
-    #[serde(default)]
-    pub power: QsPower,
-    #[serde(default)]
-    pub display: QsDisplay,
-    #[serde(default)]
-    pub audio: QsAudio,
-    #[serde(default)]
-    pub media: QsMedia,
-    #[serde(default)]
     pub toggles: QsToggles,
     #[serde(default)]
     pub notifications: QsNotifications,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct QsWifi {
-    #[serde(default)]
-    pub available: bool,
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub active: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub icon: String,
-    #[serde(default)]
-    pub vpn_name: String,
-    #[serde(default)]
-    pub networks: Vec<QsWifiNet>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct QsWifiNet {
-    pub name: String,
-    pub signal: i32,
-    pub connected: bool,
-    pub known: bool,
-    pub secure: bool,
-    pub changing: bool,
-    pub icon: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct QsBluetooth {
-    #[serde(default)]
-    pub available: bool,
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default)]
-    pub starting: bool,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub icon: String,
-    #[serde(default)]
-    pub power_error: String,
-    #[serde(default)]
-    pub devices: Vec<QsBtDevice>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct QsBtDevice {
-    pub name: String,
-    #[serde(default)]
-    pub label: String,
-    pub address: String,
-    pub paired: bool,
-    pub connected: bool,
-    pub pairing: bool,
-    pub connecting: bool,
-    pub icon: String,
-}
-
-impl QsBtDevice {
-    pub fn display_name(&self) -> &str {
-        if self.label.is_empty() { &self.name } else { &self.label }
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QsPower {
-    #[serde(default)]
-    pub available: bool,
-    #[serde(default)]
-    pub active_name: String,
-    #[serde(default)]
-    pub active_icon: String,
-    #[serde(default)]
-    pub modes: Vec<QsPowerMode>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[allow(dead_code)]
-pub struct QsPowerMode {
-    pub id: i32,
-    pub key: String,
-    pub name: String,
-    pub detail: String,
-    pub icon: String,
-    pub active: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct QsDisplay {
-    #[serde(default)]
-    pub available: bool,
-    #[serde(default)]
-    pub choice: i32,
-    #[serde(default)]
-    pub rates: Vec<i32>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QsAudio {
-    #[serde(default)]
-    pub muted: bool,
-    #[serde(default)]
-    pub mic_muted: bool,
-    #[serde(default)]
-    pub volume: i32,
-    #[serde(default)]
-    pub device_name: String,
-    #[serde(default)]
-    pub outputs: Vec<QsOutput>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct QsOutput {
-    pub name: String,
-    pub label: String,
-    pub active: bool,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct QsMedia {
-    #[serde(default)]
-    pub active: bool,
-    #[serde(default)]
-    pub playing: bool,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub artist: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

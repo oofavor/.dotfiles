@@ -1,0 +1,228 @@
+use crate::levels::LevelKind;
+use crate::state::{ItemKind, LauncherItem, LauncherState, Mode};
+
+pub const SHADOW_PAD_X: i32 = 28;
+pub const SHADOW_PAD_TOP: i32 = 16;
+const SHADOW_PAD_BOTTOM: i32 = 36;
+
+pub const MIN_PREVIEW_WIDTH: i32 = 560;
+pub const CORNER_RADIUS: f32 = 14.0;
+pub(super) const INPUT_H: i32 = 52;
+pub(super) const FOOTER_H: i32 = 34;
+pub(super) const FIRST_HEADER_H: i32 = 26;
+pub(super) const SUB_HEADER_H: i32 = 26;
+pub(super) const LIST_BOTTOM_PAD: i32 = 6;
+
+#[derive(Clone, Copy, Debug)]
+pub struct LogicalRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl LogicalRect {
+    pub fn contains(self, px: f32, py: f32) -> bool {
+        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HitTarget {
+    TogglePanel,
+    ToggleHelp,
+    TogglePreview,
+    HelpBody,
+    PanelBody,
+    PanelBack,
+    PanelRow(usize),
+    Back,
+    Breadcrumb(usize),
+    ClearInput,
+    TogglePasswordVis,
+    Row(usize),
+    LevelBar {
+        row: usize,
+        kind: LevelKind,
+        x: f32,
+        w: f32,
+    },
+    ActivateSelected,
+    ToggleActions,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HitMap {
+    pub sheet_rect: Option<LogicalRect>,
+    pub list_rect: Option<LogicalRect>,
+    pub targets: Vec<(LogicalRect, HitTarget)>,
+}
+
+impl HitMap {
+    pub fn hit(&self, x: f32, y: f32) -> Option<HitTarget> {
+        for (rect, target) in self.targets.iter().rev() {
+            if rect.contains(x, y) {
+                return Some(target.clone());
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum DisplayEntry {
+    Header { title: String, is_first: bool },
+    Row(usize),
+}
+
+pub struct SheetLayout {
+    pub sheet_w: i32,
+    pub sheet_h: i32,
+    pub preview_w: i32,
+    pub surface_w: i32,
+    pub surface_h: i32,
+    pub max_rows: usize,
+    pub visible_rows: usize,
+    pub entries: Vec<DisplayEntry>,
+    pub footer_y: i32,
+}
+
+impl SheetLayout {
+    pub fn help_grid(&self) -> (usize, usize) {
+        let height = (self.footer_y - INPUT_H - 2 - 24).max(120);
+        (((height - 42) / 23).max(1) as usize, if self.sheet_w >= 656 { 2 } else { 1 })
+    }
+
+    pub fn list_w(&self) -> i32 {
+        self.sheet_w - self.preview_w
+    }
+
+    pub fn row_y(&self, index: usize, row_h: f32) -> Option<f32> {
+        let mut y = (SHADOW_PAD_TOP + INPUT_H + 1) as f32;
+        for entry in &self.entries {
+            y += match entry {
+                DisplayEntry::Header { is_first: true, .. } => FIRST_HEADER_H as f32,
+                DisplayEntry::Header { .. } => SUB_HEADER_H as f32,
+                DisplayEntry::Row(i) if *i == index => return Some(y),
+                DisplayEntry::Row(_) => row_h,
+            };
+        }
+        None
+    }
+}
+
+fn group_title(state: &LauncherState, item: &LauncherItem) -> &'static str {
+    if state.controls_root() {
+        match item.key.as_str() {
+            "wifi" | "bluetooth" => "Connectivity",
+            "tms" | "ssh" => "Developer",
+            _ => "System",
+        }
+    } else if state.prefs.favorites.contains(&item.key)
+        && (item.kind != ItemKind::Window
+            || state
+                .items
+                .iter()
+                .find(|row| row.key == item.key)
+                .is_some_and(|first| first.action == item.action))
+    {
+        "Favorites"
+    } else if item.kind == ItemKind::Window {
+        "Open Windows"
+    } else {
+        "Suggestions"
+    }
+}
+
+fn grouped(state: &LauncherState) -> bool {
+    state.arg().is_empty() && (state.mode() == Mode::Search || state.controls_root())
+}
+
+fn build_display_entries(state: &LauncherState, visible_rows: usize) -> Vec<DisplayEntry> {
+    if state.pending_network.is_some() || visible_rows == 0 {
+        return Vec::new();
+    }
+    let mut entries = Vec::with_capacity(visible_rows + 3);
+    let mut last_group = None;
+    for index in state.scroll_offset..state.scroll_offset + visible_rows {
+        if grouped(state) {
+            let group = group_title(state, &state.items[index]);
+            if last_group != Some(group) {
+                entries.push(DisplayEntry::Header {
+                    title: group.into(),
+                    is_first: last_group.is_none(),
+                });
+                last_group = Some(group);
+            }
+        } else if entries.is_empty() {
+            let title = if state.controls_root() {
+                "Matches".into()
+            } else {
+                state.heading()
+            };
+            entries.push(DisplayEntry::Header {
+                title,
+                is_first: true,
+            });
+        }
+        entries.push(DisplayEntry::Row(index));
+    }
+    entries
+}
+
+pub fn sheet_top(state: &LauncherState, height: i32) -> i32 {
+    (state.bar_offset() + 24).max((height as f32 * 0.16).round() as i32)
+}
+
+fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
+    if state.pending_network.is_some() {
+        return 60;
+    }
+    (screen_h - sheet_top(state, screen_h) - INPUT_H - FOOTER_H - 2 - 20).clamp(140, 384)
+}
+
+pub fn max_rows(state: &LauncherState, screen_h: i32) -> usize {
+    // Keep page size stable while scrolling across group boundaries.
+    let mut headers = FIRST_HEADER_H;
+    if grouped(state) {
+        headers += SUB_HEADER_H
+            * state
+                .items
+                .windows(2)
+                .filter(|pair| group_title(state, &pair[0]) != group_title(state, &pair[1]))
+                .count() as i32;
+    }
+    ((body_height(state, screen_h) - headers - LIST_BOTTOM_PAD) / state.active_row_height()).max(1)
+        as usize
+}
+
+pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> SheetLayout {
+    let sheet_w = 780.min((screen_w - 32).max(320));
+    let preview_w = if state.preview_visible() && sheet_w >= MIN_PREVIEW_WIDTH {
+        (sheet_w as f32 * 0.41).round() as i32
+    } else {
+        0
+    };
+    let max_rows = max_rows(state, screen_h);
+    let visible_rows = state
+        .items
+        .len()
+        .saturating_sub(state.scroll_offset)
+        .min(max_rows);
+    let entries = build_display_entries(state, visible_rows);
+    let body_h = body_height(state, screen_h);
+    let footer_y = INPUT_H + 1 + body_h + 1;
+    let sheet_h = footer_y + FOOTER_H;
+
+    SheetLayout {
+        sheet_w,
+        sheet_h,
+        preview_w,
+        surface_w: sheet_w + SHADOW_PAD_X * 2,
+        surface_h: sheet_h + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM,
+        max_rows,
+        visible_rows,
+        entries,
+        footer_y,
+    }
+}

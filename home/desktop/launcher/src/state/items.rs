@@ -1,0 +1,493 @@
+use super::match_section;
+use crate::apps::DesktopApp;
+use crate::config::{Rgba, ThemeSwatch};
+use crate::fuzzy::fuzzy_score;
+use crate::levels::LevelKind;
+use crate::qs_ipc::QsNotice;
+use crate::sources::{SshEntry, TmuxEntry};
+use crate::system::SystemAction;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Search,
+    Windows,
+    Actions,
+    Calc,
+    Run,
+    Note,
+    Emoji,
+    Clip,
+    Files,
+    Controls,
+}
+
+impl Mode {
+    pub fn from_prefix(p: &str) -> Self {
+        match p {
+            "=" => Mode::Calc,
+            ">" => Mode::Run,
+            "+" => Mode::Note,
+            ":" => Mode::Emoji,
+            ";" => Mode::Clip,
+            "?" => Mode::Files,
+            "@" => Mode::Controls,
+            "windows" => Mode::Windows,
+            "actions" => Mode::Actions,
+            _ => Mode::Search,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    App,
+    Window,
+    Command,
+    Setting,
+    Scheme,
+    Sum,
+    Clip,
+    File,
+    Run,
+    Note,
+    Emoji,
+    Tmux,
+    Project,
+    Ssh,
+    Tailnet,
+    Mode,
+    Notice,
+    Hint,
+}
+
+#[derive(PartialEq, Clone, Debug)]
+pub enum ItemAction {
+    None,
+    EnterPrefix(String),
+    FocusWindow {
+        win_id: u64,
+        app: Option<DesktopApp>,
+    },
+    LaunchApp(DesktopApp),
+    QsCall {
+        target: &'static str,
+        func: &'static str,
+        args: Vec<String>,
+        keep_open: bool,
+    },
+    System {
+        action: SystemAction,
+        keep_open: bool,
+    },
+    SetTheme(String),
+    CopyValue(String),
+    ClipEntry {
+        line: String,
+    },
+    OpenFile {
+        path: String,
+        rel_path: String,
+        is_dir: bool,
+        is_text: bool,
+    },
+    RunShell(String),
+    AppendNote(String),
+    OpenProject(TmuxEntry),
+    SshConnect {
+        host: String,
+        copy_value: String,
+    },
+    ExecDetached(Vec<String>),
+    WifiConnect {
+        name: String,
+        needs_psk: bool,
+    },
+    NoticeOp {
+        notice: QsNotice,
+        op: NoticeOp,
+    },
+    AdjustLevel {
+        kind: LevelKind,
+        value: u8,
+        dimmed: bool,
+    },
+    SetLevel {
+        kind: LevelKind,
+        value: u8,
+    },
+    AudioToggleMute,
+    AudioToggleMicMute,
+    AudioSelectOutput {
+        id: u32,
+    },
+    DisplaySetRefresh {
+        rate: i32,
+    },
+}
+
+#[derive(PartialEq, Clone, Debug)]
+pub enum NoticeOp {
+    Open,
+    Copy,
+    Dismiss,
+    Invoke(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct LauncherItem {
+    pub kind: ItemKind,
+    pub key: String,
+    pub verb: String,
+    pub name: String,
+    pub body: String,
+    pub detail: String,
+    pub badge: String,
+    pub icon: String,
+    pub app_icon: String,
+    pub emoji: String,
+    pub swatch: Option<ThemeSwatch>,
+    pub color_clip: Option<Rgba>,
+    pub clip_id: String,
+    pub clip_format: String,
+    pub is_code: bool,
+    pub active: bool,
+    pub confirm: bool,
+    pub prefix: String,
+    pub action: ItemAction,
+}
+
+impl LauncherItem {
+    pub fn level_bar(&self) -> Option<(LevelKind, u8, bool)> {
+        match &self.action {
+            ItemAction::AdjustLevel { kind, value, dimmed } => Some((*kind, *value, *dimmed)),
+            ItemAction::SetLevel { kind, value } => Some((*kind, *value, false)),
+            _ => None,
+        }
+    }
+
+    pub fn connector(&self) -> Option<&'static str> {
+        match &self.action {
+            ItemAction::EnterPrefix(p) => match_section(p.strip_prefix('@')?),
+            ItemAction::QsCall { target: "toggles", func: "nightLight", .. } => Some("display"),
+            ItemAction::QsCall { target: "notifications", .. } => Some("notifications"),
+            ItemAction::System { action, .. } => match action {
+                SystemAction::WifiToggle
+                | SystemAction::WifiEnable
+                | SystemAction::WifiScan(_)
+                | SystemAction::WifiConnect { .. }
+                | SystemAction::WifiDisconnect
+                | SystemAction::CopyIp => Some("wifi"),
+                SystemAction::BtToggle
+                | SystemAction::BtEnable
+                | SystemAction::BtDiscover(_)
+                | SystemAction::BtConnect { .. }
+                | SystemAction::BtDisconnect { .. }
+                | SystemAction::BtPair { .. } => Some("bluetooth"),
+                SystemAction::PowerSet(_) => Some("power"),
+                SystemAction::MediaTogglePlaying | SystemAction::MediaNext => None,
+            },
+            ItemAction::AdjustLevel { kind: LevelKind::Brightness, .. }
+            | ItemAction::SetLevel { kind: LevelKind::Brightness, .. }
+            | ItemAction::DisplaySetRefresh { .. } => Some("display"),
+            ItemAction::AdjustLevel { kind: LevelKind::Volume, .. }
+            | ItemAction::SetLevel { kind: LevelKind::Volume, .. }
+            | ItemAction::AudioToggleMute
+            | ItemAction::AudioToggleMicMute
+            | ItemAction::AudioSelectOutput { .. } => Some("audio"),
+            ItemAction::ExecDetached(cmd)
+                if cmd.first().map(String::as_str) == Some("pwvucontrol") =>
+            {
+                Some("audio")
+            }
+            ItemAction::SetTheme(_) => Some("theme"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn command_score(&self, q: &str, words: &str) -> Option<f64> {
+        if let ItemAction::AdjustLevel { kind, .. } = self.action
+            && !matches!(q, "audio" | "sound") && crate::levels::level_keyword(q) == Some(kind)
+        {
+            return Some(-40.);
+        }
+        if matches!(q, "mute mic" | "mute microphone" | "unmute mic" | "unmute microphone")
+            && matches!(self.action, ItemAction::AudioToggleMicMute) {
+            return self.name.to_lowercase().starts_with(q).then_some(-40.);
+        }
+        // Connector prefixes beat app usage and open windows, but never an explicit alias.
+        if q.len() >= 2 && matches!(self.action, ItemAction::EnterPrefix(_))
+            && let Some(section) = self.connector()
+            && (section.starts_with(q) || self.name.to_lowercase().starts_with(q)
+                || self.badge.strip_prefix('@') == Some(q)
+                || (section == "tms" && "tmux".starts_with(q)))
+        {
+            return Some(-50.);
+        }
+        if matches!(self.action, ItemAction::DisplaySetRefresh { .. }) {
+            let rate = q.strip_suffix("hz").unwrap_or(q).trim_end();
+            if !rate.is_empty() && rate.bytes().all(|c| c.is_ascii_digit())
+                && words.split_whitespace().any(|w| w == rate)
+            {
+                return Some(-25.);
+            }
+            if matches!(q, "display" | "refresh" | "refresh rate" | "hz") {
+                return Some(0.);
+            }
+        }
+        fuzzy_score(q, &[&self.name, &self.verb, words, &self.detail])
+    }
+
+    pub fn display_title(&self) -> String {
+        let mut s = if self.kind == ItemKind::Command && !self.verb.is_empty() {
+            format!("{} {}", self.verb, self.name)
+        } else {
+            self.name.clone()
+        };
+        if s.contains('\n') || s.contains('\t') {
+            s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+        s
+    }
+
+    pub fn kind_label(&self) -> &'static str {
+        match self.kind {
+            ItemKind::App => "Application",
+            ItemKind::Window => "Window",
+            ItemKind::Command => "Command",
+            ItemKind::Setting => "Setting",
+            ItemKind::Scheme => "Theme",
+            ItemKind::Sum => "Calculator",
+            ItemKind::Clip => "Clipboard",
+            ItemKind::File if matches!(self.action, ItemAction::OpenFile { is_dir: true, .. }) => "Folder",
+            ItemKind::File => "File",
+            ItemKind::Run => "Command",
+            ItemKind::Note => "Quick Note",
+            ItemKind::Emoji => "Emoji",
+            ItemKind::Tmux => "Tmux",
+            ItemKind::Project => "Project",
+            ItemKind::Ssh => "SSH",
+            ItemKind::Tailnet => "Tailscale",
+            ItemKind::Mode => "Control",
+            ItemKind::Notice => "Notification",
+            ItemKind::Hint => "",
+        }
+    }
+
+    pub fn fallback_icon(&self) -> &str {
+        if !self.icon.is_empty() {
+            return &self.icon;
+        }
+        match self.kind {
+            ItemKind::App => "apps",
+            ItemKind::Window => "web_asset",
+            ItemKind::Command => "bolt",
+            ItemKind::Setting => "tune",
+            ItemKind::Scheme => "palette",
+            ItemKind::Sum => "calculate",
+            ItemKind::Clip => "content_paste",
+            ItemKind::File => "description",
+            ItemKind::Run => "terminal",
+            ItemKind::Note => "edit_note",
+            ItemKind::Emoji => "mood",
+            ItemKind::Tmux => "terminal",
+            ItemKind::Project => "folder",
+            ItemKind::Ssh => "dns",
+            ItemKind::Tailnet => "lan",
+            ItemKind::Mode => "chevron_right",
+            ItemKind::Notice => "notifications",
+            ItemKind::Hint => "more_horiz",
+        }
+    }
+}
+
+pub(super) fn simple_setting(
+    name: &str,
+    detail: &str,
+    badge: &str,
+    icon: &str,
+    confirm: bool,
+    action: ItemAction,
+) -> LauncherItem {
+    LauncherItem {
+        kind: ItemKind::Setting,
+        key: String::new(),
+        verb: String::new(),
+        name: name.into(),
+        body: String::new(),
+        detail: detail.into(),
+        badge: badge.into(),
+        icon: icon.into(),
+        app_icon: String::new(),
+        emoji: String::new(),
+        swatch: None,
+        color_clip: None,
+        clip_id: String::new(),
+        clip_format: String::new(),
+        is_code: false,
+        active: false,
+        confirm,
+        prefix: String::new(),
+        action,
+    }
+}
+
+pub(super) fn cmd_item(
+    verb: &str,
+    name: &str,
+    badge: &str,
+    detail: &str,
+    icon: &str,
+    confirm: bool,
+    action: ItemAction,
+) -> LauncherItem {
+    LauncherItem {
+        kind: ItemKind::Command,
+        key: String::new(),
+        verb: verb.into(),
+        name: name.into(),
+        body: String::new(),
+        detail: detail.into(),
+        badge: badge.into(),
+        icon: icon.into(),
+        app_icon: String::new(),
+        emoji: String::new(),
+        swatch: None,
+        color_clip: None,
+        clip_id: String::new(),
+        clip_format: String::new(),
+        is_code: false,
+        active: false,
+        confirm,
+        prefix: String::new(),
+        action,
+    }
+}
+
+pub(super) fn ctrl_mode(
+    key: &str,
+    alias: &str,
+    title: &str,
+    detail: &str,
+    icon: &str,
+    prefix: &str,
+) -> LauncherItem {
+    LauncherItem {
+        kind: ItemKind::Mode,
+        key: key.into(),
+        verb: String::new(),
+        name: title.into(),
+        body: String::new(),
+        detail: detail.into(),
+        badge: alias.into(),
+        icon: icon.into(),
+        app_icon: String::new(),
+        emoji: String::new(),
+        swatch: None,
+        color_clip: None,
+        clip_id: String::new(),
+        clip_format: String::new(),
+        is_code: false,
+        active: false,
+        confirm: false,
+        prefix: prefix.into(),
+        action: ItemAction::EnterPrefix(prefix.into()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ctrl_action(
+    key: &str,
+    alias: &str,
+    title: &str,
+    detail: &str,
+    icon: &str,
+    confirm: bool,
+    prefix: &str,
+    action: ItemAction,
+) -> LauncherItem {
+    LauncherItem {
+        kind: ItemKind::Setting,
+        key: key.into(),
+        verb: title.into(),
+        name: title.into(),
+        body: String::new(),
+        detail: detail.into(),
+        badge: alias.into(),
+        icon: icon.into(),
+        app_icon: String::new(),
+        emoji: String::new(),
+        swatch: None,
+        color_clip: None,
+        clip_id: String::new(),
+        clip_format: String::new(),
+        is_code: false,
+        active: false,
+        confirm,
+        prefix: prefix.into(),
+        action,
+    }
+}
+
+pub(super) fn tmux_to_item(e: &TmuxEntry) -> LauncherItem {
+    LauncherItem {
+        kind: if e.is_session {
+            ItemKind::Tmux
+        } else {
+            ItemKind::Project
+        },
+        key: format!("project:{}", e.session_name),
+        verb: if e.is_session { "Switch to" } else { "Open" }.into(),
+        name: e.name.clone(),
+        body: String::new(),
+        detail: e.detail.clone(),
+        badge: if e.is_session { "Tmux" } else { "Project" }.into(),
+        icon: if e.is_session { "terminal" } else { "folder" }.into(),
+        app_icon: String::new(),
+        emoji: String::new(),
+        swatch: None,
+        color_clip: None,
+        clip_id: String::new(),
+        clip_format: String::new(),
+        is_code: false,
+        active: e.is_session,
+        confirm: false,
+        prefix: String::new(),
+        action: ItemAction::OpenProject(e.clone()),
+    }
+}
+
+pub(super) fn ssh_to_item(e: &SshEntry) -> LauncherItem {
+    LauncherItem {
+        kind: if e.is_tailnet {
+            ItemKind::Tailnet
+        } else {
+            ItemKind::Ssh
+        },
+        key: format!("ssh:{}", e.host),
+        verb: "SSH".into(),
+        name: e.name.clone(),
+        body: String::new(),
+        detail: e.detail.clone(),
+        badge: if e.is_tailnet {
+            if e.online { "Online" } else { "Offline" }
+        } else {
+            "SSH"
+        }
+        .into(),
+        icon: if e.is_tailnet { "lan" } else { "dns" }.into(),
+        app_icon: String::new(),
+        emoji: String::new(),
+        swatch: None,
+        color_clip: None,
+        clip_id: String::new(),
+        clip_format: String::new(),
+        is_code: false,
+        active: e.online,
+        confirm: false,
+        prefix: String::new(),
+        action: ItemAction::SshConnect {
+            host: e.host.clone(),
+            copy_value: e.copy_value.clone(),
+        },
+    }
+}

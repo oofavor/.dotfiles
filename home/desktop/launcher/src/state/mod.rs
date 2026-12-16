@@ -1,0 +1,527 @@
+mod activate;
+mod commands;
+mod controls;
+mod items;
+mod modes;
+mod nav;
+mod search;
+mod ui;
+
+pub use items::{ItemAction, ItemKind, LauncherItem, Mode, NoticeOp};
+
+use crate::apps::{AppStore, DecodedImage};
+use crate::config::{AppConfig, Theme, ThemeSwatch, swatch_for};
+use crate::levels::{self, LevelKind, SystemLevels};
+use crate::math;
+use crate::niri::{DisplayInfo, NiriClient};
+use crate::qs_ipc::{self, QsNotice, QsState};
+use crate::sources::{EmojiEntry, FileEntry, FilePreviewContent, SshEntry, TmuxEntry};
+use crate::system::{self, SystemAction, SystemState};
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+#[derive(Clone, Debug)]
+pub enum AsyncRequest {
+    Qalc(String),
+    Cliphist,
+    CopyClips(Vec<String>),
+    ClipThumb { clip_id: String, format: String },
+    Files,
+    FilePreview { path: String },
+    Tmux,
+    Ssh,
+    QsState,
+    SystemState,
+    SystemAction {
+        action: SystemAction,
+        snapshot: SystemState,
+    },
+    SystemLevels,
+    SetLevel { kind: LevelKind, value: u8 },
+    ToggleMute { mic: bool },
+    SelectAudioOutput { id: u32 },
+    DisplayInfo { prev_choice: i32 },
+    SetDisplayRefresh { info: DisplayInfo, rate: i32 },
+    RefreshApps,
+    ReadNotices(String),
+    SavePreferences(Box<crate::preferences::Preferences>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NavEntry {
+    pub prefix_sig: String,
+    pub input: String,
+    pub selected: usize,
+}
+
+pub struct LauncherState {
+    pub prefs: crate::preferences::Preferences,
+    pub password_cursor: usize,
+    pub wifi_error: bool,
+    pub failed_wifi: Option<String>,
+    pub help_query: String,
+    pub help_offset: usize,
+    pub undo_hidden: Option<String>,
+    pub show_help: bool,
+    pub preview_override: Option<bool>,
+    pub nav_history: Vec<NavEntry>,
+    pub cfg: AppConfig,
+    pub theme: Theme,
+    pub apps: AppStore,
+    pub niri: NiriClient,
+    pub qs: QsState,
+    pub sys: SystemState,
+    pub levels: SystemLevels,
+    pub display: DisplayInfo,
+    pub emojis: Vec<EmojiEntry>,
+    pub marked_clips: Vec<String>,
+    pub clip_entries: Vec<String>,
+    pub clip_thumbs: HashMap<String, DecodedImage>,
+    pub clip_thumb_requested: HashSet<String>,
+    pub file_entries: Vec<FileEntry>,
+    pub recent_dirs: Vec<String>,
+    pub preview_line: usize,
+    pub preview_path: String,
+    pub file_previews: HashMap<String, FilePreviewContent>,
+    pub file_preview_requested: HashSet<String>,
+    pub files_loaded_at: Option<Instant>,
+    pub tmux_entries: Vec<TmuxEntry>,
+    pub ssh_entries: Vec<SshEntry>,
+
+    pub open: bool,
+    pub active_prefix: String,
+    pub locked_section: String,
+    pub locked_action: String,
+    pub input: String,
+    pub cursor: usize,
+    pub password: String,
+    pub show_password: bool,
+    pub pending_network: Option<String>,
+    pub action_notice: Option<QsNotice>,
+    pub notice_index: usize,
+    pub armed: String,
+    pub panel: Option<crate::actions::ActionPanel>,
+
+    pub items: Vec<LauncherItem>,
+    pub selected: usize,
+    pub scroll_offset: usize,
+    pub hovered_row: Option<usize>,
+    pub hovered_back: bool,
+    pub hovered_clear: bool,
+    pub hovered_eye: bool,
+
+    pub calc_for: String,
+    pub calc_result: String,
+    pub loading_clip: bool,
+    pub loading_files: bool,
+    pub loading_tmux: bool,
+    pub loading_ssh: bool,
+    pub scanning_wifi: bool,
+    pub discovering_bt: bool,
+
+    pub pending_requests: Vec<AsyncRequest>,
+}
+
+const SECTIONS: &[(&str, &str, &str)] = &[
+    ("wifi", "w", "Wi-Fi"),
+    ("bluetooth", "bt", "Bluetooth"),
+    ("power", "p", "Power"),
+    ("display", "d", "Display"),
+    ("audio", "a", "Audio"),
+    ("theme", "t", "Themes"),
+    ("notifications", "n", "Notifications"),
+    ("tms", "tms", "Projects & tmux"),
+    ("ssh", "ssh", "SSH & Tailscale"),
+];
+
+impl LauncherState {
+    pub fn new(
+        cfg: AppConfig,
+        apps: AppStore,
+        niri: NiriClient,
+        emojis: Vec<EmojiEntry>,
+    ) -> Self {
+        let theme = Theme::load(&cfg.theme_file);
+        let qs = qs_ipc::fetch_state(&cfg.qs_sock).unwrap_or_default();
+        let sys = system::probe_all();
+        let levels = levels::probe_all(&cfg.wpctl_bin);
+        let display = niri.probe_display(&cfg.internal_output, -1).unwrap_or_default();
+        let mut s = Self {
+            prefs: crate::preferences::Preferences::load(&cfg.usage_file, &cfg.search_file),
+            cfg,
+            theme,
+            apps,
+            niri,
+            qs,
+            sys,
+            levels,
+            display,
+            emojis,
+            marked_clips: Vec::new(),
+            clip_entries: Vec::new(),
+            clip_thumbs: HashMap::new(),
+            clip_thumb_requested: HashSet::new(),
+            file_entries: Vec::new(),
+            recent_dirs: Vec::new(),
+            preview_line: 0,
+            preview_path: String::new(),
+            file_previews: HashMap::new(),
+            file_preview_requested: HashSet::new(),
+            files_loaded_at: None,
+            tmux_entries: Vec::new(),
+            ssh_entries: Vec::new(),
+            password_cursor: 0,
+            wifi_error: false,
+            failed_wifi: None,
+            help_query: String::new(),
+            help_offset: 0,
+            undo_hidden: None,
+            show_help: false,
+            preview_override: None,
+            nav_history: Vec::new(),
+            open: false,
+            active_prefix: String::new(),
+            locked_section: String::new(),
+            locked_action: String::new(),
+            input: String::new(),
+            cursor: 0,
+            password: String::new(),
+            show_password: false,
+            pending_network: None,
+            action_notice: None,
+            notice_index: 0,
+            armed: String::new(),
+            panel: None,
+            items: Vec::new(),
+            selected: 0,
+            scroll_offset: 0,
+            hovered_row: None,
+            hovered_back: false,
+            hovered_clear: false,
+            hovered_eye: false,
+            calc_for: String::new(),
+            calc_result: String::new(),
+            loading_clip: false,
+            loading_files: false,
+            loading_tmux: false,
+            loading_ssh: false,
+            scanning_wifi: false,
+            discovering_bt: false,
+            pending_requests: Vec::new(),
+        };
+        s.rebuild_items();
+        s
+    }
+
+    pub fn mode(&self) -> Mode {
+        Mode::from_prefix(&self.active_prefix)
+    }
+
+    pub fn arg(&self) -> &str {
+        self.input.trim()
+    }
+
+    pub fn controls_root(&self) -> bool {
+        self.mode() == Mode::Controls && self.locked_section.is_empty()
+    }
+
+    pub fn inbox(&self) -> bool {
+        self.mode() == Mode::Controls && self.locked_section == "notifications"
+    }
+
+    pub fn directory_mode(&self) -> bool {
+        self.mode() == Mode::Controls
+            && (self.locked_section == "tms" || self.locked_section == "ssh")
+    }
+
+    pub fn auto_preview_mode(&self) -> bool {
+        matches!(self.mode(), Mode::Clip | Mode::Calc | Mode::Files)
+            || (self.inbox() && self.action_notice.is_none())
+            || (self.mode() == Mode::Controls && self.locked_section == "theme")
+    }
+
+    pub fn can_preview(&self) -> bool {
+        self.pending_network.is_none() && self.items.get(self.selected).is_some_and(|i| i.kind != ItemKind::Hint)
+    }
+
+    pub fn preview_visible(&self) -> bool {
+        if !self.can_preview() { return false; }
+        self.preview_override
+            .unwrap_or_else(|| self.auto_preview_mode())
+    }
+
+    pub fn active_row_height(&self) -> i32 {
+        if self.inbox() && self.action_notice.is_none() {
+            50
+        } else if self.controls_root() {
+            33
+        } else {
+            34
+        }
+    }
+
+    pub fn bar_offset(&self) -> i32 {
+        if self.qs.bar_hidden {
+            0
+        } else {
+            self.cfg.bar_total
+        }
+    }
+
+    pub fn looks_like_math(&self) -> bool {
+        self.mode() == Mode::Search && math::looks_like_math(self.arg())
+    }
+
+    pub fn calc_active(&self) -> bool {
+        self.mode() == Mode::Calc || self.looks_like_math()
+    }
+
+    pub fn calc_ready(&self) -> bool {
+        let arg = self.arg();
+        self.calc_active()
+            && !arg.is_empty()
+            && self.calc_for == arg
+            && !self.calc_result.is_empty()
+            && !(self.mode() == Mode::Search && self.calc_result.eq_ignore_ascii_case(arg))
+    }
+
+    pub fn can_step_back(&self) -> bool {
+        self.pending_network.is_some()
+            || self.action_notice.is_some()
+            || !self.active_prefix.is_empty()
+    }
+
+    pub fn current_prefix_sig(&self) -> String {
+        if self.active_prefix.is_empty() {
+            return String::new();
+        }
+        if self.active_prefix == "@" {
+            let mut s = String::from("@");
+            if !self.locked_section.is_empty() {
+                s.push_str(&self.locked_section);
+                s.push(' ');
+            }
+            if !self.locked_action.is_empty() {
+                s.push_str(&self.locked_action);
+                s.push(' ');
+            }
+            return s;
+        }
+        self.active_prefix.clone()
+    }
+
+    pub fn parent_controls_query(&self) -> String {
+        if !self.locked_action.is_empty() {
+            format!("@{} ", self.locked_section)
+        } else if !self.locked_section.is_empty() {
+            "@".to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn scroll_preview(&mut self, step: isize) {
+        let Some(ItemAction::OpenFile { path, .. }) = self.items.get(self.selected).map(|i| &i.action) else { return };
+        let count = match self.file_previews.get(path) {
+            Some(FilePreviewContent::Text { lines, .. }) => lines.len(),
+            Some(FilePreviewContent::Directory { entries, .. }) => entries.len(),
+            _ => return,
+        };
+        if self.preview_path != *path { self.preview_line = 0; self.preview_path.clone_from(path); }
+        self.preview_line = self.preview_line.saturating_add_signed(step).min(count.saturating_sub(1));
+    }
+
+    pub fn queue_selected_file_preview(&mut self) {
+        if self.mode() != Mode::Files {
+            return;
+        }
+        let Some(item) = self.items.get(self.selected) else {
+            return;
+        };
+        if let ItemAction::OpenFile { ref path, .. } = item.action
+            && !self.file_previews.contains_key(path)
+            && self.file_preview_requested.insert(path.clone())
+        {
+            self.pending_requests.push(AsyncRequest::FilePreview {
+                path: path.clone(),
+            });
+        }
+    }
+
+    pub fn rebuild_items(&mut self) {
+        if self.pending_network.is_some() {
+            self.items.clear();
+            self.selected = 0;
+            return;
+        }
+        let q = self.arg().to_lowercase();
+        let niri = self.niri.snapshot();
+
+        let next = match self.mode() {
+            Mode::Clip => self.build_clip_items(&q),
+            Mode::Files => self.build_file_items(&q),
+            Mode::Run => {
+                if self.arg().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![LauncherItem {
+                        kind: ItemKind::Run,
+                        key: String::new(),
+                        verb: "Run".into(),
+                        name: self.arg().to_string(),
+                        body: String::new(),
+                        detail: "in Ghostty".into(),
+                        badge: "Shell".into(),
+                        icon: "terminal".into(),
+                        app_icon: String::new(),
+                        emoji: String::new(),
+                        swatch: None,
+                        color_clip: None,
+                        clip_id: String::new(),
+                        clip_format: String::new(),
+                        is_code: true,
+                        active: false,
+                        confirm: false,
+                        prefix: String::new(),
+                        action: ItemAction::RunShell(self.arg().to_string()),
+                    }]
+                }
+            }
+            Mode::Note => {
+                if self.arg().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![LauncherItem {
+                        kind: ItemKind::Note,
+                        key: String::new(),
+                        verb: "Note".into(),
+                        name: self.arg().to_string(),
+                        body: String::new(),
+                        detail: "Append bullet".into(),
+                        badge: self.cfg.note_name(),
+                        icon: "edit_note".into(),
+                        app_icon: String::new(),
+                        emoji: String::new(),
+                        swatch: None,
+                        color_clip: None,
+                        clip_id: String::new(),
+                        clip_format: String::new(),
+                        is_code: false,
+                        active: false,
+                        confirm: false,
+                        prefix: String::new(),
+                        action: ItemAction::AppendNote(self.arg().to_string()),
+                    }]
+                }
+            }
+            Mode::Emoji => self.build_emoji_items(&q),
+            Mode::Calc => self.build_calc_items(),
+            Mode::Controls => {
+                if self.inbox() {
+                    self.build_notification_items(&q)
+                } else if self.directory_mode() {
+                    self.build_directory_items(&q)
+                } else {
+                    self.build_control_items(&q)
+                }
+            }
+            Mode::Actions => self.build_actions_filtered(&q),
+            Mode::Windows => self.build_windows_items(&q, &niri, true).0,
+            Mode::Search => self.build_search_items(&q, &niri),
+        };
+
+        if self.qs.privacy { self.undo_hidden = None; self.recent_dirs.clear(); self.marked_clips.clear(); }
+        // Worker and compositor updates may reorder results while the panel is open.
+        if self.qs.privacy
+            && self.panel.as_ref().is_some_and(|p| {
+                p.standalone
+                    || p.editing_alias()
+                    || self
+                        .items
+                        .get(self.selected)
+                        .is_some_and(LauncherItem::personal)
+            })
+        {
+            self.panel = Some(crate::actions::ActionPanel::unavailable());
+        }
+        if self.panel.as_ref().is_some_and(|p| !p.standalone) {
+            let target = self.items.get(self.selected).and_then(|old| {
+                next.iter().position(|row| {
+                    row.action == old.action && row.name == old.name && row.confirm == old.confirm
+                })
+            });
+            if let Some(index) = target
+                && !(self.qs.privacy && matches!(next[index].kind, ItemKind::Window | ItemKind::Clip | ItemKind::Notice))
+            {
+                self.selected = index;
+            } else {
+                // Keep keyboard focus here until explicitly dismissed. An Enter
+                // already in flight must not run the next result underneath.
+                self.panel = Some(crate::actions::ActionPanel::unavailable());
+            }
+        }
+        self.items = next;
+        if self.items.is_empty() {
+            self.selected = 0;
+            self.scroll_offset = 0;
+        } else {
+            self.selected = self.selected.min(self.items.len() - 1);
+        }
+        self.armed.clear();
+
+        // Enqueue visible clipboard image thumbnails cleanly.
+        if self.mode() == Mode::Clip && !self.qs.privacy {
+            let mut queued = 0;
+            for item in self.items.iter().take(12) {
+                if !item.clip_format.is_empty()
+                    && !item.clip_id.is_empty()
+                    && !self.clip_thumbs.contains_key(&item.clip_id)
+                    && self.clip_thumb_requested.insert(item.clip_id.clone())
+                {
+                    self.pending_requests.push(AsyncRequest::ClipThumb {
+                        clip_id: item.clip_id.clone(),
+                        format: item.clip_format.clone(),
+                    });
+                    queued += 1;
+                    if queued >= 8 {
+                        break;
+                    }
+                }
+            }
+        }
+        self.queue_selected_file_preview();
+    }
+}
+
+fn match_section(tok: &str) -> Option<&'static str> {
+    let t = tok.trim().to_lowercase();
+    SECTIONS
+        .iter()
+        .find(|(k, a, _)| *k == t || *a == t)
+        .map(|(k, _, _)| *k)
+}
+
+fn match_action(sec: &str, tok: &str) -> Option<&'static str> {
+    let t = tok.trim().to_lowercase();
+    match (sec, t.as_str()) {
+        ("wifi", "connect" | "c") => Some("connect"),
+        ("bluetooth", "connect" | "c") => Some("connect"),
+        ("bluetooth", "pair" | "p") => Some("pair"),
+        ("bluetooth", "disconnect" | "d") => Some("disconnect"),
+        ("power", "profile" | "p") => Some("profile"),
+        _ => None,
+    }
+}
+
+fn section_title(sec: &str) -> &'static str {
+    SECTIONS
+        .iter()
+        .find(|(k, _, _)| *k == sec)
+        .map(|(_, _, title)| *title)
+        .unwrap_or("Controls")
+}
+
+#[allow(dead_code)]
+pub fn _swatch_lookup(id: &str) -> Option<ThemeSwatch> {
+    swatch_for(id)
+}

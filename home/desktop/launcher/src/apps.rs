@@ -279,21 +279,6 @@ fn load_usage(path: &Path) -> HashMap<String, u32> {
     {
         return parsed.counts;
     }
-    // Seed from existing Quickshell launcher.json if present.
-    if let Ok(home) = env::var("HOME") {
-        let qs_base = PathBuf::from(home).join(".local/state/quickshell/by-shell");
-        if let Ok(entries) = fs::read_dir(qs_base) {
-            for entry in entries.flatten() {
-                let candidate = entry.path().join("launcher.json");
-                if let Ok(raw) = fs::read_to_string(&candidate)
-                    && let Ok(parsed) = serde_json::from_str::<UsageFile>(&raw)
-                    && !parsed.counts.is_empty()
-                {
-                    return parsed.counts;
-                }
-            }
-        }
-    }
     HashMap::new()
 }
 

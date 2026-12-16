@@ -1,5 +1,6 @@
 //! Contextual actions are a separate search, never part of the launcher's input.
 use crate::fuzzy::fuzzy_score;
+use crate::levels::LevelKind;
 use crate::state::{ItemAction, ItemKind, LauncherState, NoticeOp};
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ enum Operation {
     Notice(NoticeOp),
     Fullscreen(u64),
     Close(u64),
+    SetLevel(LevelKind, u8),
 }
 
 pub struct Choice {
@@ -90,9 +92,9 @@ impl ActionPanel {
         if self.standalone && self.choices.is_empty() {
             "Nothing here yet"
         } else if !self.choices.is_empty() {
-            "No matching actions"
+            "No matches. Try fewer letters."
         } else {
-            "Result no longer available"
+            "Unavailable. Ctrl+H to go back."
         }
     }
 
@@ -390,8 +392,8 @@ impl LauncherState {
                 match prefix.as_str() {
                     "@wifi " => {
                         rows.push(go("Browse Nearby Networks", "wifi", "@wifi connect "));
-                        if !self.qs.wifi.active.is_empty() && !self.qs.privacy {
-                            rows.push(Choice::copy("Copy Network Name", &self.qs.wifi.active));
+                        if !self.sys.wifi.active.is_empty() && !self.qs.privacy {
+                            rows.push(Choice::copy("Copy Network Name", &self.sys.wifi.active));
                         }
                     }
                     "@bluetooth " => {
@@ -405,7 +407,7 @@ impl LauncherState {
                             "bluetooth_searching",
                             "@bluetooth pair ",
                         ));
-                        if self.qs.bluetooth.devices.iter().any(|d| d.connected) {
+                        if self.sys.bluetooth.devices.iter().any(|d| d.connected) {
                             rows.push(go(
                                 "Choose Device to Disconnect",
                                 "link_off",
@@ -443,7 +445,28 @@ impl LauncherState {
             ItemAction::WifiConnect { name, .. } => {
                 rows.push(Choice::copy("Copy Network Name", name))
             }
-            ItemAction::QsCall { .. } if !item.prefix.is_empty() => {
+            ItemAction::AdjustLevel { kind, value, .. } => {
+                let (icon, presets): (&'static str, &[u8]) = match kind {
+                    LevelKind::Brightness => ("brightness_6", &[10, 25, 50, 75, 100]),
+                    LevelKind::Volume => ("volume_up", &[0, 25, 50, 75, 100]),
+                };
+                if *kind == LevelKind::Brightness {
+                    rows.push(alternate("−5% Brightness", "brightness_low"));
+                }
+                for &pct in presets {
+                    rows.push(Choice::new(
+                        format!("Set to {pct}%"),
+                        icon,
+                        Operation::SetLevel(*kind, pct),
+                    ));
+                }
+                rows.push(Choice::copy("Copy Level", &format!("{value}%")));
+            }
+            ItemAction::SetLevel { value, .. } => {
+                rows.push(alternate("Apply and Keep Open", "check"));
+                rows.push(Choice::copy("Copy Level", &format!("{value}%")));
+            }
+            ItemAction::QsCall { .. } | ItemAction::System { .. } if !item.prefix.is_empty() => {
                 rows.push(Choice::copy("Copy Search Prefix", &item.prefix))
             }
             _ => rows.push(Choice::copy("Copy Name", &item.name)),
@@ -505,6 +528,15 @@ impl LauncherState {
         }
     }
 
+    pub fn undo_hide(&mut self) {
+        if self.qs.privacy { return; }
+        if let Some(id) = self.undo_hidden.take() && self.prefs.hidden.remove(&id) {
+            self.save_preferences();
+            self.rebuild_items();
+            if let Some(i) = self.items.iter().position(|row| row.key == id) { self.selected = i; }
+        }
+    }
+
     pub fn run_panel_action(&mut self) {
         let Some(mut panel) = self.panel.take() else {
             return;
@@ -528,6 +560,7 @@ impl LauncherState {
             }
             Operation::Restore(id) => {
                 self.prefs.hidden.remove(&id);
+                if self.undo_hidden.as_ref() == Some(&id) { self.undo_hidden = None; }
                 self.save_preferences();
                 self.rebuild_items();
             }
@@ -569,6 +602,7 @@ impl LauncherState {
                     }
                     Operation::Hide => {
                         self.prefs.hidden.insert(id.clone());
+                        self.undo_hidden = Some(id.clone());
                     }
                     Operation::Reset => self.prefs.reset(&id),
                     Operation::SaveAlias => {
@@ -584,7 +618,7 @@ impl LauncherState {
                         if self.prefs.managed.contains_key(&alias)
                             || self.prefs.aliases.get(&alias).is_some_and(|k| k != &id)
                         {
-                            panel.choices[0].label = "Alias already assigned".into();
+                            panel.choices[0].label = "Alias taken. Choose another.".into();
                             self.panel = Some(panel);
                             return;
                         }
@@ -634,6 +668,9 @@ impl LauncherState {
                 self.niri
                     .send_request(serde_json::json!({"Action":{"CloseWindow":{"id":id}}}));
                 self.close();
+            }
+            Operation::SetLevel(kind, pct) => {
+                self.set_level(kind, pct as i32, true);
             }
         }
     }

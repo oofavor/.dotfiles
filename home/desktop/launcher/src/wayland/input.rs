@@ -1,0 +1,499 @@
+use super::{DaemonApp, RepeatKey};
+use crate::state::Mode;
+use calloop::timer::{TimeoutAction, Timer};
+use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, RepeatInfo};
+use std::time::Duration;
+
+impl DaemonApp {
+    pub(super) fn handle_key_action(&mut self, keysym: Keysym, utf8: Option<&str>) {
+        if !self.state.open {
+            return;
+        }
+        if closes_launcher(
+            keysym,
+            self.modifiers.ctrl,
+            self.modifiers.alt,
+            self.modifiers.shift,
+        ) {
+            self.cancel_repeat();
+            self.destroy_window();
+            self.state.close();
+            self.flush_async_requests();
+            return;
+        }
+        let max_rows = self.max_visible_rows();
+        self.state.hovered_row = None;
+        self.dispatch_key(keysym, utf8, max_rows);
+        self.flush_async_requests();
+        if !self.state.open {
+            self.close_window();
+        } else {
+            self.dirty = true;
+            self.redraw();
+        }
+    }
+
+    fn dispatch_key(&mut self, keysym: Keysym, utf8: Option<&str>, max_rows: usize) {
+        let ctrl = self.modifiers.ctrl;
+        let alt = self.modifiers.alt;
+        let shift = self.modifiers.shift;
+        let cmd_key = normalize_command_keysym(keysym);
+
+        let keysym = if ctrl || alt { cmd_key } else { keysym };
+        if ctrl && !alt && matches!(cmd_key, Keysym::slash | Keysym::question) {
+            self.state.toggle_help();
+            return;
+        }
+        if self.state.show_help {
+            if ctrl && matches!(cmd_key, Keysym::h | Keysym::o) {
+                self.state.show_help = false;
+            } else {
+                match keysym {
+                    Keysym::Up => self.state.scroll_help(-1),
+                    Keysym::Down => self.state.scroll_help(1),
+                    Keysym::Page_Up => self.state.scroll_help(-3),
+                    Keysym::Page_Down => self.state.scroll_help(3),
+                    Keysym::Home => self.state.help_offset = 0,
+                    Keysym::End => self.state.scroll_help(isize::MAX),
+                    Keysym::BackSpace => {
+                        if ctrl { self.state.help_query.clear(); } else { self.state.help_query.pop(); }
+                        self.state.help_offset = 0;
+                    }
+                    _ if !ctrl && !alt => {
+                        self.state.help_query.extend(utf8.unwrap_or_default().chars().filter(|c| !c.is_control()));
+                        self.state.help_offset = 0;
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if ctrl && !alt && cmd_key == Keysym::h {
+            if self.state.panel.is_some() {
+                self.state.panel_back();
+            } else {
+                self.state.step_back();
+            }
+            return;
+        }
+        if self.state.pending_network.is_none() {
+            if alt && !ctrl && cmd_key == Keysym::p {
+                if self.state.can_preview() && self.window.as_ref().and_then(|w| w.last_layout.as_ref())
+                    .is_some_and(|l| l.sheet_w >= crate::render::MIN_PREVIEW_WIDTH) {
+                    self.state.toggle_preview();
+                }
+                return;
+            }
+            if ctrl && !alt && cmd_key == Keysym::z && self.state.panel.is_none() {
+                self.state.undo_hide();
+                return;
+            }
+            if self.state.mode() == Mode::Search
+                && ((ctrl && !alt && cmd_key == Keysym::r)
+                    || (alt && !ctrl && cmd_key == Keysym::h))
+            {
+                self.state.open_search_list(cmd_key == Keysym::r);
+                return;
+            }
+            if ctrl && !alt {
+                match cmd_key {
+                    Keysym::o => {
+                        self.state.jump_back();
+                        return;
+                    }
+                    Keysym::u | Keysym::d => {
+                        let half = (max_rows / 2).max(1) as isize;
+                        self.jump(if cmd_key == Keysym::u { -half } else { half }, max_rows);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let keysym = if ctrl && !alt {
+            match keysym {
+                Keysym::l => Keysym::Return,
+                Keysym::p | Keysym::k => Keysym::Up,
+                Keysym::j | Keysym::n => Keysym::Down,
+                _ => keysym,
+            }
+        } else {
+            keysym
+        };
+        if alt && !ctrl && matches!(keysym, Keysym::Return | Keysym::KP_Enter) {
+            self.state.toggle_panel();
+        } else if let Some(panel) = &mut self.state.panel {
+            match keysym {
+                Keysym::Return | Keysym::KP_Enter => {
+                    if shift && !panel.confirming {
+                        panel.select_alternate();
+                    }
+                    self.state.run_panel_action();
+                }
+                Keysym::Up | Keysym::ISO_Left_Tab => panel.step(-1),
+                Keysym::Down | Keysym::Tab => panel.step(1),
+                Keysym::Home => panel.select(0),
+                Keysym::End => panel.select(panel.len().saturating_sub(1)),
+                Keysym::BackSpace => {
+                    if ctrl {
+                        panel.query.clear();
+                    } else {
+                        panel.query.pop();
+                    }
+                    panel.edit("");
+                }
+                Keysym::w if ctrl => {
+                    let trimmed = panel.query.trim_end();
+                    let cut = trimmed
+                        .rfind(char::is_whitespace)
+                        .map(|i| i + 1)
+                        .unwrap_or(0);
+                    panel.query.truncate(cut);
+                    panel.edit("");
+                }
+                _ if !ctrl && !alt => {
+                    if let Some(text) = utf8 {
+                        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                        if !clean.is_empty() {
+                            panel.edit(&clean);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            self.handle_result_key(keysym, utf8, max_rows);
+        }
+    }
+
+    fn jump(&mut self, delta: isize, max_rows: usize) {
+        if let Some(panel) = &mut self.state.panel {
+            let index = panel.selected.saturating_add_signed(delta);
+            panel.select(index.min(panel.len().saturating_sub(1)));
+        } else {
+            self.state.page_selection(delta, max_rows);
+        }
+    }
+
+    fn handle_result_key(&mut self, keysym: Keysym, utf8: Option<&str>, max_rows: usize) {
+        let ctrl = self.modifiers.ctrl;
+        let shift = self.modifiers.shift;
+        let alt = self.modifiers.alt;
+        match keysym {
+            Keysym::Return | Keysym::KP_Enter => {
+                let idx = self.state.selected;
+                self.state.activate(idx, shift);
+            }
+            Keysym::Up | Keysym::Down if alt && self.state.mode() == Mode::Files && self.state.preview_visible() => {
+                self.state.scroll_preview(if keysym == Keysym::Up { -1 } else { 1 });
+            }
+            Keysym::Up => {
+                self.state.move_selection(-1, max_rows);
+            }
+            Keysym::Down => {
+                self.state.move_selection(1, max_rows);
+            }
+            Keysym::Page_Up => {
+                self.state.page_selection(-(max_rows as isize), max_rows);
+            }
+            Keysym::Page_Down => {
+                self.state.page_selection(max_rows as isize, max_rows);
+            }
+            Keysym::Tab | Keysym::y if self.state.pending_network.is_some() && (ctrl || keysym == Keysym::Tab) => {},
+            Keysym::Tab => {
+                if self.state.inbox() && self.state.action_notice.is_none() {
+                    self.state.open_notice_actions();
+                } else {
+                    let comp = self.state.completion();
+                    if !comp.is_empty() {
+                        self.state.start(&comp);
+                    } else if matches!(self.state.mode(), Mode::Search | Mode::Actions) {
+                        self.state.toggle_actions();
+                    }
+                }
+            }
+            Keysym::ISO_Left_Tab => {
+                if self.state.can_step_back() {
+                    self.state.step_back();
+                }
+            }
+            Keysym::BackSpace => {
+                if ctrl {
+                    self.state.delete_text(true);
+                } else {
+                    self.state.backspace();
+                }
+            }
+            Keysym::Delete => {
+                if self.state.inbox() && self.state.action_notice.is_none() {
+                    self.state.quick_notice_op(false);
+                } else {
+                    self.state.delete_text(false);
+                }
+            }
+            Keysym::Left | Keysym::Right if self.state.pending_network.is_some() => {
+                let (text, cursor) = self.state.editor();
+                if keysym == Keysym::Left {
+                    *cursor = text[..*cursor].char_indices().next_back().map_or(0, |(i, _)| i);
+                } else if let Some(ch) = text[*cursor..].chars().next() {
+                    *cursor += ch.len_utf8();
+                }
+            }
+            Keysym::Left => {
+                let step = if shift { -1 } else { -5 };
+                if (alt || (self.state.input.is_empty() && !ctrl))
+                    && self.state.step_selected_level(step)
+                {
+                } else if self.state.cursor > 0 {
+                    self.state.cursor = self.state.input[..self.state.cursor]
+                        .char_indices()
+                        .next_back()
+                        .map(|(i, _)| i)
+                        .unwrap_or(0);
+                }
+            }
+            Keysym::Right => {
+                let step = if shift { 1 } else { 5 };
+                if (alt || (self.state.input.is_empty() && !ctrl))
+                    && self.state.step_selected_level(step)
+                {
+                } else if self.state.cursor < self.state.input.len() {
+                    if let Some(ch) = self.state.input[self.state.cursor..].chars().next() {
+                        self.state.cursor += ch.len_utf8();
+                    }
+                } else if !self.state.suggestion().is_empty() {
+                    let comp = self.state.completion();
+                    if !comp.is_empty() {
+                        self.state.start(&comp);
+                    }
+                }
+            }
+            Keysym::Home | Keysym::End => {
+                let (text, cursor) = self.state.editor();
+                *cursor = if keysym == Keysym::Home { 0 } else { text.len() };
+            }
+            Keysym::a if ctrl => *self.state.editor().1 = 0,
+            Keysym::e if ctrl => {
+                let (text, cursor) = self.state.editor();
+                *cursor = text.len();
+            }
+            Keysym::w if ctrl => {
+                self.state.delete_text(true);
+            }
+            Keysym::y if ctrl => {
+                self.state.copy_selected_quick();
+            }
+            Keysym::C if ctrl && shift => {
+                self.state.copy_selected_quick();
+            }
+            Keysym::h if alt && !ctrl => {
+                if self.state.pending_network.is_some() {
+                    self.state.show_password = !self.state.show_password;
+                }
+            }
+            Keysym::space if ctrl && !alt && self.state.mode() == Mode::Clip => self.state.mark_clip(),
+            Keysym::space if !ctrl && !alt => {
+                if self.state.pending_network.is_none()
+                    && self.state.mode() == Mode::Controls
+                    && self.state.locked_action.is_empty()
+                    && !self.state.directory_mode()
+                    && !self.state.inbox()
+                    && !self.state.input.trim().is_empty()
+                {
+                    let comp = self.state.completion();
+                    if !comp.is_empty() && comp.ends_with(' ') {
+                        self.state.start(&comp);
+                    } else {
+                        self.state.insert_text(" ");
+                    }
+                } else {
+                    self.state.insert_text(" ");
+                }
+            }
+            _ => {
+                if !ctrl
+                    && !alt
+                    && let Some(txt) = utf8
+                    && !txt.is_empty()
+                    && !txt.chars().all(|c| c.is_control())
+                {
+                    let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty() {
+                        self.state.insert_text(&clean);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn start_repeat(&mut self, event: KeyEvent) {
+        let RepeatInfo::Repeat { rate, delay } = self.repeat_info else {
+            return;
+        };
+        let rate_hz = rate.get().max(1) as u64;
+        let interval = Duration::from_micros(1_000_000 / rate_hz);
+        let initial = Duration::from_millis(delay as u64);
+        let KeyEvent {
+            raw_code,
+            keysym,
+            utf8,
+            ..
+        } = event;
+
+        let help = self.state.show_help;
+        let in_panel = self.state.panel.is_some();
+        let password = self.state.pending_network.is_some();
+        let mode = self.state.mode();
+        let ctrl = self.modifiers.ctrl;
+        let alt = self.modifiers.alt;
+        if let Ok(token) = self.loop_handle.insert_source(
+            Timer::from_duration(initial),
+            move |_, _, app: &mut DaemonApp| {
+                if !app.state.open
+                    || app.state.show_help != help
+                    || app.state.panel.is_some() != in_panel
+                    || app.state.pending_network.is_some() != password
+                    || app.state.mode() != mode
+                    || app.modifiers.ctrl != ctrl
+                    || app.modifiers.alt != alt
+                {
+                    return TimeoutAction::Drop;
+                }
+                app.handle_key_action(keysym, utf8.as_deref());
+                TimeoutAction::ToDuration(interval)
+            },
+        ) {
+            self.repeat_key = Some(RepeatKey { raw_code, token });
+        }
+    }
+
+    pub(super) fn cancel_repeat(&mut self) {
+        if let Some(rep) = self.repeat_key.take() {
+            self.loop_handle.remove(rep.token);
+        }
+    }
+}
+
+pub(super) fn normalize_command_keysym(ks: Keysym) -> Keysym {
+    match ks {
+        Keysym::Cyrillic_io | Keysym::Cyrillic_IO => Keysym::asciitilde,
+        Keysym::Cyrillic_shorti => Keysym::q,
+        Keysym::Cyrillic_SHORTI => Keysym::Q,
+        Keysym::Cyrillic_tse => Keysym::w,
+        Keysym::Cyrillic_TSE => Keysym::W,
+        Keysym::Cyrillic_u => Keysym::e,
+        Keysym::Cyrillic_U => Keysym::E,
+        Keysym::Cyrillic_ka => Keysym::r,
+        Keysym::Cyrillic_KA => Keysym::R,
+        Keysym::Cyrillic_ie => Keysym::t,
+        Keysym::Cyrillic_IE => Keysym::T,
+        Keysym::Cyrillic_en => Keysym::y,
+        Keysym::Cyrillic_EN => Keysym::Y,
+        Keysym::Cyrillic_ghe => Keysym::u,
+        Keysym::Cyrillic_GHE => Keysym::U,
+        Keysym::Cyrillic_sha => Keysym::i,
+        Keysym::Cyrillic_SHA => Keysym::I,
+        Keysym::Cyrillic_shcha => Keysym::o,
+        Keysym::Cyrillic_SHCHA => Keysym::O,
+        Keysym::Cyrillic_ze => Keysym::p,
+        Keysym::Cyrillic_ZE => Keysym::P,
+        Keysym::Cyrillic_ha => Keysym::bracketleft,
+        Keysym::Cyrillic_hardsign => Keysym::bracketright,
+        Keysym::Cyrillic_ef => Keysym::a,
+        Keysym::Cyrillic_EF => Keysym::A,
+        Keysym::Cyrillic_yeru => Keysym::s,
+        Keysym::Cyrillic_YERU => Keysym::S,
+        Keysym::Cyrillic_ve => Keysym::d,
+        Keysym::Cyrillic_VE => Keysym::D,
+        Keysym::Cyrillic_a => Keysym::f,
+        Keysym::Cyrillic_A => Keysym::F,
+        Keysym::Cyrillic_pe => Keysym::g,
+        Keysym::Cyrillic_PE => Keysym::G,
+        Keysym::Cyrillic_er => Keysym::h,
+        Keysym::Cyrillic_ER => Keysym::H,
+        Keysym::Cyrillic_o => Keysym::j,
+        Keysym::Cyrillic_O => Keysym::J,
+        Keysym::Cyrillic_el => Keysym::k,
+        Keysym::Cyrillic_EL => Keysym::K,
+        Keysym::Cyrillic_de => Keysym::l,
+        Keysym::Cyrillic_DE => Keysym::L,
+        Keysym::Cyrillic_zhe => Keysym::semicolon,
+        Keysym::Cyrillic_ZHE => Keysym::colon,
+        Keysym::Cyrillic_ya => Keysym::z,
+        Keysym::Cyrillic_YA => Keysym::Z,
+        Keysym::Cyrillic_che => Keysym::x,
+        Keysym::Cyrillic_CHE => Keysym::X,
+        Keysym::Cyrillic_es => Keysym::c,
+        Keysym::Cyrillic_ES => Keysym::C,
+        Keysym::Cyrillic_em => Keysym::v,
+        Keysym::Cyrillic_EM => Keysym::V,
+        Keysym::Cyrillic_i => Keysym::b,
+        Keysym::Cyrillic_I => Keysym::B,
+        Keysym::Cyrillic_te => Keysym::n,
+        Keysym::Cyrillic_TE => Keysym::N,
+        Keysym::Cyrillic_softsign => Keysym::m,
+        Keysym::Cyrillic_SOFTSIGN => Keysym::M,
+        Keysym::Cyrillic_YU => Keysym::greater,
+        _ => ks,
+    }
+}
+
+fn closes_launcher(key: Keysym, ctrl: bool, alt: bool, shift: bool) -> bool {
+    key == Keysym::Escape || (ctrl && !alt && !shift && normalize_command_keysym(key) == Keysym::c)
+}
+
+pub(super) fn is_repeatable(ks: Keysym, before: Mode, after: Mode) -> bool {
+    // A prefix that opened a mode has already been consumed.
+    before == after
+        && !matches!(
+            ks,
+            Keysym::Escape
+                | Keysym::Return
+                | Keysym::KP_Enter
+                | Keysym::Shift_L
+                | Keysym::Shift_R
+                | Keysym::Control_L
+                | Keysym::Control_R
+                | Keysym::Alt_L
+                | Keysym::Alt_R
+                | Keysym::Super_L
+                | Keysym::Super_R
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_is_layout_independent_and_preserves_copy() {
+        assert!(closes_launcher(Keysym::Escape, false, false, false));
+        assert!(closes_launcher(Keysym::c, true, false, false));
+        assert!(closes_launcher(Keysym::Cyrillic_es, true, false, false));
+        assert!(!closes_launcher(Keysym::c, false, false, false));
+        assert!(!closes_launcher(Keysym::C, true, false, true));
+    }
+
+    #[test]
+    fn mode_prefix_is_consumed_once() {
+        assert!(!is_repeatable(Keysym::question, Mode::Search, Mode::Files));
+        assert!(!is_repeatable(Keysym::at, Mode::Search, Mode::Controls));
+        assert!(is_repeatable(Keysym::at, Mode::Note, Mode::Note));
+        assert!(is_repeatable(Keysym::Down, Mode::Controls, Mode::Controls));
+        assert!(is_repeatable(Keysym::BackSpace, Mode::Search, Mode::Search));
+    }
+
+    #[test]
+    fn command_keysym_normalizes_cyrillic() {
+        assert_eq!(normalize_command_keysym(Keysym::Cyrillic_es), Keysym::c);
+        assert_eq!(normalize_command_keysym(Keysym::Cyrillic_ES), Keysym::C);
+        assert_eq!(
+            normalize_command_keysym(Keysym::Cyrillic_ha),
+            Keysym::bracketleft
+        );
+        assert_eq!(normalize_command_keysym(Keysym::Cyrillic_o), Keysym::j);
+        assert_eq!(normalize_command_keysym(Keysym::Cyrillic_el), Keysym::k);
+        assert_eq!(normalize_command_keysym(Keysym::Cyrillic_pe), Keysym::g);
+        assert_eq!(normalize_command_keysym(Keysym::Cyrillic_PE), Keysym::G);
+    }
+}
