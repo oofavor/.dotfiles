@@ -92,6 +92,9 @@ impl Surface {
                 if panel.len() == 0 {
                     status = panel.empty_message().into();
                 }
+            } else if state.dashboard() {
+                edit.set_role(Role::ListBox);
+                edit.set_label("Dashboard. Type to search, arrows to navigate or adjust, Space to toggle.");
             } else if let Some(notice) = &state.action_notice {
                 edit.set_role(Role::ListBox);
                 edit.set_label(format!("Actions for {}", if notice.summary.is_empty() {

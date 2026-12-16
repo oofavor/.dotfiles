@@ -28,7 +28,7 @@ impl LauncherState {
     }
 
     pub fn toggle(&mut self, prefix: &str) {
-        if self.open && (prefix.is_empty() || prefix == self.current_prefix_sig()) {
+        if self.open && ((prefix.is_empty() && !self.dashboard()) || prefix == self.current_prefix_sig()) {
             self.close();
         } else {
             self.open_with(prefix);
@@ -119,7 +119,7 @@ impl LauncherState {
         self.reset_password();
         self.armed.clear();
 
-        let prefix = if pref == "windows" {
+        let prefix = if matches!(pref, "windows" | "dashboard") {
             pref
         } else if let Some(first) = pref.chars().next()
             && matches!(first, '=' | '>' | '+' | ':' | ';' | '@' | '?')
@@ -206,6 +206,8 @@ impl LauncherState {
             self.selected = self.items.iter().position(|row| {
                 matches!(&row.action, super::ItemAction::NoticeOp { notice, .. } if notice.id == previous.id)
             }).unwrap_or_else(|| self.notice_index.min(self.items.len().saturating_sub(1)));
+        } else if self.nav_history.last().is_some_and(|p| p.prefix_sig == "dashboard") && self.locked_action.is_empty() {
+            self.jump_back();
         } else if self.mode() == Mode::Controls {
             // Return to the query that opened a control, even if learning moved
             // its row on Home. Direct @ paths still return to their parent.
@@ -267,6 +269,7 @@ impl LauncherState {
         if self.action_notice.is_some() {
             return;
         }
+        if self.dashboard() { self.start(""); }
         self.armed.clear();
         self.input.insert_str(self.cursor, text);
         self.cursor += text.len();
@@ -399,6 +402,10 @@ impl LauncherState {
     }
 
     pub(super) fn trigger_probes(&mut self) {
+        if self.dashboard() {
+            self.set_scan_states(false, false);
+            return;
+        }
         let want_wifi_scan =
             self.mode() == Mode::Controls && self.locked_section == "wifi" && self.locked_action == "connect" && self.sys.wifi.enabled;
         let want_bt_disc =

@@ -1,4 +1,5 @@
 pub mod effects;
+pub mod dashboard;
 use effects::Ticket;
 mod activate;
 mod commands;
@@ -24,6 +25,7 @@ use std::time::Instant;
 
 #[derive(Clone, Debug)]
 pub enum AsyncRequest {
+    DashboardStats,
     Qalc(String),
     Cliphist(u64),
     CopyClips(Ticket, Vec<String>),
@@ -88,6 +90,8 @@ pub struct LauncherState {
     pub theme: Theme,
     pub apps: AppStore,
     pub niri: NiriClient,
+    pub stats: dashboard::Stats,
+    pub shell_online: bool,
     pub qs: QsState,
     pub sys: SystemState,
     pub levels: SystemLevels,
@@ -185,7 +189,7 @@ impl LauncherState {
         emojis: Vec<EmojiEntry>,
     ) -> Self {
         let theme = Theme::load(&cfg.theme_file);
-        let qs = qs_ipc::fetch_state(&cfg.qs_sock).unwrap_or_default();
+        let qs = qs_ipc::fetch_state(&cfg.qs_sock);
         let sys = system::probe_all();
         let levels = levels::probe_all(&cfg.wpctl_bin);
         let display = niri.probe_display(&cfg.internal_output, -1).unwrap_or_default();
@@ -195,7 +199,9 @@ impl LauncherState {
             theme,
             apps,
             niri,
-            qs,
+            stats: Default::default(),
+            shell_online: qs.is_some(),
+            qs: qs.unwrap_or_default(),
             sys,
             levels,
             display,
@@ -293,7 +299,7 @@ impl LauncherState {
     }
 
     pub fn preview_visible(&self) -> bool {
-        if !self.can_preview() { return false; }
+        if self.dashboard() || !self.can_preview() { return false; }
         self.preview_override
             .unwrap_or_else(|| self.auto_preview_mode())
     }
@@ -393,6 +399,12 @@ impl LauncherState {
     }
 
     pub fn rebuild_items(&mut self) {
+        if self.dashboard() {
+            self.items = self.dashboard_items();
+            // Do not redirect a playback key to the Keep awake switch if the player exits.
+            if self.selected >= self.items.len() { self.selected = dashboard::VOLUME; }
+            return;
+        }
         if self.pending_network.is_some() {
             self.items.clear();
             self.selected = 0;

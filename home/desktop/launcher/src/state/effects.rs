@@ -146,7 +146,7 @@ pub(super) fn operation(action: &SystemAction) -> &'static str {
         }
         SystemAction::PowerSet(_) => "Power profile change",
         SystemAction::CopyIp => "Copy IP address",
-        SystemAction::MediaTogglePlaying | SystemAction::MediaNext => "Playback change",
+        SystemAction::MediaPrevious | SystemAction::MediaTogglePlaying | SystemAction::MediaNext => "Playback change",
         _ => "Wi-Fi update",
     }
 }

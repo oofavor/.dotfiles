@@ -231,6 +231,44 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         state.emojis.len()
     );
 
+    state.stats = crate::state::dashboard::Stats {
+        time: "23:17".into(), date: "Wednesday, December 16".into(), cpu: "12%".into(),
+        memory: "6.2 GiB".into(), temperature: "47°C".into(),
+    };
+    state.shell_online = true;
+    state.qs.toggles.night_light = true;
+    state.start("dashboard");
+    for (i, section) in ["wifi", "bluetooth", "power", "audio", "display"].iter().enumerate() {
+        state.activate(i, false);
+        assert_eq!(&state.locked_section, section);
+        state.step_back();
+        assert!(state.dashboard());
+        assert_eq!(state.selected, i);
+    }
+    state.insert_text("abc");
+    assert!(!state.dashboard());
+    assert_eq!(state.input, "abc");
+    assert!(state.jump_back() && state.dashboard());
+    state.selected = crate::state::dashboard::MEDIA + 1;
+    state.qs.privacy = true;
+    state.rebuild_items();
+    assert_eq!(state.selected, crate::state::dashboard::VOLUME);
+    assert_eq!(state.items.len(), crate::state::dashboard::MEDIA);
+    for private in ["AirPods", "Studio-5G", "Built-in Speakers", "Midnight City"] {
+        assert!(!state.items.iter().any(|item| item.detail.contains(private)));
+    }
+    state.qs.privacy = false;
+    state.start("dashboard");
+    assert_eq!(state.items.len(), crate::state::dashboard::MEDIA + 3);
+    for (theme, width, height, scale) in [("iris", 1280, 800, 2.), ("paper", 1024, 720, 1.25), ("iris", 390, 600, 1.5)] {
+        state.theme = Theme::preset(theme);
+        let pm = render_full_preview(&mut renderer, &state, width, height, scale, state.theme.bg);
+        save_png(&out_dir.join(format!("dashboard-{theme}-{width}.png")), &pm)?;
+    }
+    state.start("");
+    state.pending_requests.clear();
+    state.qs = mock_qs_state();
+
     // 2. Render suite across themes and modes.
     let scenarios: Vec<(&str, &str, Box<dyn Fn(&mut LauncherState)>)> = vec![
         (

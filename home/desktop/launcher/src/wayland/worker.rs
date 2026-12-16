@@ -32,6 +32,8 @@ pub(super) enum WorkerResult {
     },
     Tmux(Vec<TmuxEntry>),
     Ssh(Vec<SshEntry>),
+    DashboardStats(crate::state::dashboard::Stats),
+    ShellOffline,
     QsState(QsState),
     Done(Ticket, bool),
     Deleted(String),
@@ -129,8 +131,22 @@ impl DaemonApp {
                         }
                     }
                 }
+                WorkerResult::DashboardStats(stats) => {
+                    if self.state.stats != stats && self.state.dashboard() {
+                        self.state.stats = stats;
+                        changed = true;
+                    }
+                }
+                WorkerResult::ShellOffline => {
+                    self.state.shell_online = false;
+                    if self.state.dashboard() {
+                        self.state.rebuild_items();
+                        changed = true;
+                    }
+                }
                 WorkerResult::QsState(qs) => {
-                    if self.state.qs != qs {
+                    if !self.state.shell_online || self.state.qs != qs {
+                        self.state.shell_online = true;
                         let bar_changed = self.state.qs.bar_hidden != qs.bar_hidden;
                         let reload_clip = self.state.qs.privacy && !qs.privacy;
                         self.state.qs = qs;
@@ -272,6 +288,7 @@ pub(super) fn spawn_worker(
             // Coalesce consecutive calculator requests or same-slider updates. Never reorder effects or
             // skip a file preview, whose request ID remains marked in state.
             let mut queue = std::collections::VecDeque::new();
+            let mut last_cpu = None;
             while let Some(mut req) = queue.pop_front().or_else(|| rx.recv().ok()) {
                 if matches!(req, AsyncRequest::Qalc(_) | AsyncRequest::SetLevel { .. }) {
                     for next in rx.try_iter().take(64) {
@@ -284,6 +301,11 @@ pub(super) fn spawn_worker(
                     }
                 }
                 match req {
+                    AsyncRequest::DashboardStats => {
+                        let stats = crate::state::dashboard::Stats::sample(&mut last_cpu);
+                        let _ = tx.send(WorkerResult::DashboardStats(stats));
+                        ping.ping();
+                    }
                     AsyncRequest::SavePreferences(prefs) => {
                         if let Err(e) = prefs.save(&cfg.usage_file) {
                             eprintln!("Folio cannot save search preferences: {e}");
@@ -374,10 +396,10 @@ pub(super) fn spawn_worker(
                         let _ = qs_ipc::call_qs(&cfg.qs_sock, "notifications", "markRead", &[&ids]);
                     }
                     AsyncRequest::QsState => {
-                        if let Some(qs) = qs_ipc::fetch_state(&cfg.qs_sock) {
-                            let _ = tx.send(WorkerResult::QsState(qs));
-                            ping.ping();
-                        }
+                        let result = qs_ipc::fetch_state(&cfg.qs_sock)
+                            .map_or(WorkerResult::ShellOffline, WorkerResult::QsState);
+                        let _ = tx.send(result);
+                        ping.ping();
                     }
                     AsyncRequest::SystemState { epoch, wifi_epoch } => {
                         let tx_c = tx.clone();

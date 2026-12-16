@@ -4,6 +4,7 @@ use crate::levels::LevelKind;
 impl LauncherState {
     // Unlike heading(), this identifies the input mode, not the current results.
     pub fn mode_label(&self) -> &'static str {
+        if self.dashboard() { return "Dashboard"; }
         match self.mode() {
             Mode::Search => "Search",
             Mode::Windows => "Windows",
@@ -393,7 +394,24 @@ impl LauncherState {
 
     pub fn help_bindings(&self) -> Vec<(&'static str, &'static str, &'static str)> {
         let q = self.help_query.to_lowercase();
+        if self.dashboard() {
+            return [
+                ("DASHBOARD", "↑ / ↓", "Move between rows"),
+                ("DASHBOARD", "← / →", "Move or adjust a slider"),
+                ("DASHBOARD", "Shift+← / →", "Adjust by one percent"),
+                ("DASHBOARD", "Tab / Shift+Tab", "Next / previous control"),
+                ("DASHBOARD", "Enter", "Open or activate"),
+                ("DASHBOARD", "Space", "Toggle Wi-Fi, Bluetooth or mute"),
+                ("DASHBOARD", "Type", "Search Folio"),
+                ("DASHBOARD", "Ctrl+H", "Back"),
+                ("DASHBOARD", "Esc", "Close dashboard"),
+            ].into_iter().filter(|(_,key,label)| {
+                let text = format!("{key} {label}").to_lowercase();
+                q.split_whitespace().all(|word| text.contains(word))
+            }).collect();
+        }
         let mut bindings = [
+            ("MODES", "Super+D", "Dashboard"),
             ("MOTION", "↑ / ↓", "Previous / next result"),
             ("MOTION", "PgUp / PgDn", "Previous / next page"),
             ("MOTION", "Shift+Tab", "Back one level"),

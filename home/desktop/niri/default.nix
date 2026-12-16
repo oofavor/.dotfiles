@@ -475,6 +475,11 @@ in
           "folio-launcher"
           "toggle"
         ];
+        "Mod+d".action.spawn = [
+          "folio-launcher"
+          "toggle"
+          "dashboard"
+        ];
         "Mod+Space".action.spawn = [
           "folio-launcher"
           "toggle"

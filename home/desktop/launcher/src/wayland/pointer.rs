@@ -265,6 +265,11 @@ impl PointerHandler for DaemonApp {
                         let max_rows = self.max_visible_rows();
                         if self.state.show_help {
                             self.state.scroll_help(steps);
+                        } else if self.state.dashboard() {
+                            if let Some(HitTarget::Row(row) | HitTarget::LevelBar {row, ..}) = self.window.as_ref()
+                                .and_then(|w| w.hit_map.hit(ev.position.0 as f32, ev.position.1 as f32)) {
+                                self.state.dashboard_step(row, -3 * steps.clamp(-10,10) as i32);
+                            }
                         } else if let Some(panel) = &mut self.state.panel {
                             // Unlike arrow keys, a wheel stops at the list edges.
                             let next = panel.selected.saturating_add_signed(steps);

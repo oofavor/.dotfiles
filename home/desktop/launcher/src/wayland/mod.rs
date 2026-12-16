@@ -266,11 +266,36 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    let mut dashboard_tick = None::<Instant>;
+    let mut hardware_tick = None::<Instant>;
     while !app.exit {
+        let now = Instant::now();
+        if app.state.dashboard() && app.state.open && !app.state.show_help {
+            if dashboard_tick.is_none_or(|t| t <= now) {
+                app.state.pending_requests.push(AsyncRequest::DashboardStats);
+                dashboard_tick = Some(now + Duration::from_secs(2));
+                // Opening already queued a hardware probe. Avoid running one for each stats sample.
+                if hardware_tick.is_some_and(|t| t <= now) {
+                    app.state.pending_requests.extend([
+                        AsyncRequest::QsState,
+                        AsyncRequest::SystemLevels,
+                        AsyncRequest::SystemState { epoch: app.state.effects.system_epoch, wifi_epoch: app.state.wifi_epoch },
+                    ]);
+                }
+                if hardware_tick.is_none_or(|t| t <= now) {
+                    hardware_tick = Some(now + Duration::from_secs(6));
+                }
+                app.flush_async_requests();
+            }
+        } else {
+            dashboard_tick = None;
+            hardware_tick = None;
+        }
         let timeout = app
             .window
             .as_ref()
             .and_then(|w| w.wake)
+            .into_iter().chain(dashboard_tick).min()
             .map(|t| t.saturating_duration_since(Instant::now()));
         event_loop.dispatch(timeout, &mut app)?;
         if app

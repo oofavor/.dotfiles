@@ -272,6 +272,20 @@ impl LauncherState {
         self.pending_requests.push(AsyncRequest::ToggleMute { ticket, mic });
     }
 
+    pub(super) fn request_system_action(&mut self, action: SystemAction, keep_open: bool) {
+        if self.effects.busy(Lane::System) { return; }
+        let snapshot = self.sys.clone();
+        if matches!(action, SystemAction::WifiToggle | SystemAction::WifiEnable | SystemAction::WifiDisconnect) {
+            self.wifi_epoch = self.wifi_epoch.wrapping_add(1);
+            self.connecting_wifi = None;
+            self.failed_wifi = None;
+        }
+        let ticket = self.effects.begin(Lane::System, effects::operation(&action), !keep_open);
+        self.pending_requests.push(AsyncRequest::SystemAction {
+            epoch: self.effects.system_epoch, ticket: Some(ticket), wifi_epoch: self.wifi_epoch, action, snapshot,
+        });
+    }
+
     pub fn activate(&mut self, idx: usize, shift: bool) {
         if self.pending_network.is_some() {
             self.submit_password();
@@ -305,7 +319,7 @@ impl LauncherState {
             }
         }
         self.armed.clear();
-        if !(shift && matches!(item.action, ItemAction::SshConnect { .. })) {
+        if !self.dashboard() && !(shift && matches!(item.action, ItemAction::SshConnect { .. })) {
             self.learn_selection(&item);
         }
 
@@ -335,16 +349,7 @@ impl LauncherState {
                 self.pending_requests.push(AsyncRequest::Shell { ticket, target, func, args });
             }
             ItemAction::System { action, keep_open } => {
-                let snapshot = self.sys.clone();
-                if matches!(action, SystemAction::WifiToggle | SystemAction::WifiEnable | SystemAction::WifiDisconnect) {
-                    self.wifi_epoch = self.wifi_epoch.wrapping_add(1);
-                    self.connecting_wifi = None;
-                    self.failed_wifi = None;
-                }
-                let ticket = self.effects.begin(Lane::System, effects::operation(&action), !keep_open);
-                self.pending_requests.push(AsyncRequest::SystemAction {
-                    epoch: self.effects.system_epoch, ticket: Some(ticket), wifi_epoch: self.wifi_epoch, action, snapshot,
-                });
+                self.request_system_action(action, keep_open);
             }
             ItemAction::SetTheme(id) => {
                 let ticket = self.effects.begin(Lane::Theme, "Theme change", true);

@@ -24,6 +24,20 @@ bar stays hidden when the timer ends.
 
 The default fallback palette ("Soft Graphite") is defined in `modules/desktop/stylix.nix`.
 
+## Folio Dashboard
+
+`Super+D` toggles the dashboard (`folio-launcher toggle dashboard`). It uses the
+same daemon and themes as Search. Type to search, or press `Ctrl+/` for help.
+
+- Navigate with arrows or `Tab` / `Shift+Tab`. `Enter` opens details or activates
+  a switch. `Ctrl+H` returns to the selected tile. `Esc` closes Folio.
+- `Space` toggles Wi-Fi, Bluetooth or mute when the corresponding control is
+  selected. On a slider, use left/right for 5% steps, or hold `Shift` for 1%.
+  You can also drag the slider or scroll over its row.
+- The player appears only when active. Screen-sharing privacy hides playback
+  details, the network name and device names. A dash on a switch means Folio
+  cannot reach the shell. Dashboard polling stops when the view is hidden.
+
 ## Launcher keyboard navigation
 
 Open with `Super+Space` and type immediately. Use `Super+P` or `@` for connectors,

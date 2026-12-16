@@ -1,3 +1,4 @@
+mod dashboard;
 mod footer;
 mod header;
 mod layout;
@@ -635,6 +636,10 @@ impl Renderer {
             h: sh,
         });
 
+        if state.dashboard() && !state.show_help {
+            self.draw_dashboard(&mut pixmap, &mut hits, state, layout, scale);
+            return (self.scratch.insert(pixmap), hits);
+        }
         self.draw_input_bar(&mut pixmap, &mut hits, state, layout, scale, frame);
         self.draw_body(&mut pixmap, &mut hits, state, layout, scale, frame);
         self.draw_footer(&mut pixmap, &mut hits, state, layout, scale, frame);

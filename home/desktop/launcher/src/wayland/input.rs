@@ -88,6 +88,36 @@ impl DaemonApp {
             }
             return;
         }
+        if self.state.dashboard() {
+            let i = self.state.selected;
+            let count = self.state.items.len();
+            match keysym {
+                Keysym::o if ctrl => { self.state.jump_back(); }
+                _ if ctrl || alt => {}
+                Keysym::Return | Keysym::KP_Enter => self.state.activate(i, false),
+                Keysym::space => self.state.dashboard_toggle(),
+                Keysym::Tab | Keysym::ISO_Left_Tab => {
+                    self.state.selected = (i + if shift { count - 1 } else { 1 }) % count;
+                }
+                Keysym::Left | Keysym::Right => {
+                    let right = keysym == Keysym::Right;
+                    if matches!(i, 3 | 4) {
+                        let step = if shift { 1 } else { 5 };
+                        self.state.dashboard_step(i, if right { step } else { -step });
+                    } else {
+                        let start = if i < 3 { 0 } else if i < 8 { 5 } else { 8 };
+                        self.state.selected = start + (i - start + if right { 1 } else { 2 }) % 3;
+                    }
+                }
+                Keysym::Up => self.state.selected = match i { 0..=2 => i, 3 => 1, 4 => 3, 5..=7 => 4, _ => i - 3 },
+                Keysym::Down => self.state.selected = match i { 0..=2 => 3, 3 => 4, 4 => 6, 5..=7 if count > 8 => i+3, _ => i },
+                _ => {
+                    let text: String = utf8.unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
+                    if !text.is_empty() { self.state.insert_text(&text); }
+                }
+            }
+            return;
+        }
         if self.state.pending_network.is_none() {
             if alt && !ctrl && cmd_key == Keysym::p && self.state.panel.is_none() {
                 if self.state.can_preview() && self.window.as_ref().and_then(|w| w.last_layout.as_ref())
@@ -371,6 +401,8 @@ impl DaemonApp {
             ..
         } = event;
 
+        let dashboard = self.state.dashboard();
+        if dashboard && keysym == Keysym::space { return; }
         let help = self.state.show_help;
         let in_panel = self.state.panel.is_some();
         let password = self.state.pending_network.is_some();
@@ -381,6 +413,7 @@ impl DaemonApp {
             Timer::from_duration(initial),
             move |_, _, app: &mut DaemonApp| {
                 if !app.state.open
+                    || app.state.dashboard() != dashboard
                     || app.state.show_help != help
                     || app.state.panel.is_some() != in_panel
                     || app.state.pending_network.is_some() != password

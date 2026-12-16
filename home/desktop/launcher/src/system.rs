@@ -135,6 +135,7 @@ pub enum SystemAction {
     },
     PowerSet(String),
     MediaTogglePlaying,
+    MediaPrevious,
     MediaNext,
 }
 
@@ -149,7 +150,7 @@ impl SystemAction {
             Self::BtToggle | Self::BtEnable | Self::BtDiscover(_) | Self::BtConnect { .. }
             | Self::BtDisconnect { .. } | Self::BtPair { .. } => Subsystem::Bluetooth,
             Self::PowerSet(_) => Subsystem::Power,
-            Self::MediaNext | Self::MediaTogglePlaying => Subsystem::Media,
+            Self::MediaPrevious | Self::MediaNext | Self::MediaTogglePlaying => Subsystem::Media,
         }
     }
 }
@@ -360,13 +361,13 @@ pub fn execute(
                 p.modes.iter().any(|m| m.key == mode && m.active)
             })?;
         }
-        SystemAction::MediaTogglePlaying | SystemAction::MediaNext => {
+        SystemAction::MediaPrevious | SystemAction::MediaTogglePlaying | SystemAction::MediaNext => {
             let toggle = matches!(action, SystemAction::MediaTogglePlaying);
             let mut cmd = Command::new("playerctl");
             if !current.media.player.is_empty() {
                 cmd.arg(format!("--player={}", current.media.player));
             }
-            cmd.arg(if toggle { "play-pause" } else { "next" });
+            cmd.arg(if toggle { "play-pause" } else if matches!(action, SystemAction::MediaPrevious) { "previous" } else { "next" });
             command(&mut cmd, SHORT, None, false, || false)?;
             // Next can legitimately leave metadata unchanged (repeat, streams).
             next.media = readback(
@@ -1076,7 +1077,11 @@ pub fn probe_battery() -> String {
     let state = dbus_u64(&props, "State");
     let to_empty = dbus_i64(&props, "TimeToEmpty");
     let to_full = dbus_i64(&props, "TimeToFull");
-    format_battery_status(state, to_empty, to_full)
+    let detail = format_battery_status(state, to_empty, to_full);
+    match dbus_prop(&props, "Percentage").and_then(Value::as_f64) {
+        Some(pct) => format!("{pct:.0}% · {detail}"),
+        None => detail,
+    }
 }
 
 fn format_battery_status(state: u64, time_to_empty: i64, time_to_full: i64) -> String {

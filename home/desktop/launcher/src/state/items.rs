@@ -254,7 +254,7 @@ impl LauncherItem {
                 | SystemAction::BtDisconnect { .. }
                 | SystemAction::BtPair { .. } => Some("bluetooth"),
                 SystemAction::PowerSet(_) => Some("power"),
-                SystemAction::MediaTogglePlaying | SystemAction::MediaNext => None,
+                SystemAction::MediaPrevious | SystemAction::MediaTogglePlaying | SystemAction::MediaNext => None,
             },
             ItemAction::AdjustLevel { kind: LevelKind::Brightness, .. }
             | ItemAction::SetLevel { kind: LevelKind::Brightness, .. }
