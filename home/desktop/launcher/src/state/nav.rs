@@ -5,7 +5,7 @@ use crate::system::SystemAction;
 impl LauncherState {
     pub fn open_with(&mut self, prefix: &str) {
         self.effects.interact();
-        self.theme.reload_if_changed(&self.cfg.theme_file);
+        self.reload_theme();
         if self.open && prefix == self.current_prefix_sig() {
             self.close();
             return;

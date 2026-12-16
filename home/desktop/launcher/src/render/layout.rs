@@ -6,7 +6,6 @@ pub const SHADOW_PAD_TOP: i32 = 16;
 const SHADOW_PAD_BOTTOM: i32 = 36;
 
 pub const MIN_PREVIEW_WIDTH: i32 = 560;
-pub const CORNER_RADIUS: f32 = 28.0;
 pub(super) const INPUT_H: i32 = 66;
 pub(super) const FOOTER_H: i32 = 48;
 pub(super) const FIRST_HEADER_H: i32 = 26;
@@ -175,7 +174,7 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
         return 60;
     }
     // Allow all nine controls to fit even when a fourth group scrolls into view.
-    let max_body = LIST_TOP_PAD + FIRST_HEADER_H + 3 * SUB_HEADER_H + 9 * 36 + LIST_BOTTOM_PAD;
+    let max_body = state.appearance.metrics().body;
     (screen_h - sheet_top(state, screen_h) - INPUT_H - FOOTER_H - 2 - 20).clamp(140, max_body)
 }
 
@@ -199,7 +198,7 @@ pub fn max_rows(state: &LauncherState, screen_h: i32) -> usize {
 pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> SheetLayout {
     let preview = state.preview_visible() && !state.show_help;
     // A preview divides the existing sheet; it never resizes the surface.
-    let sheet_w = (screen_w - 32).clamp(320, 840);
+    let sheet_w = (screen_w - 32).clamp(320, state.appearance.metrics().width);
     let preview_w = if preview && sheet_w >= MIN_PREVIEW_WIDTH {
         (sheet_w as f32 * 0.41).round() as i32
     } else {

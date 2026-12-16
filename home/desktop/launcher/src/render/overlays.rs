@@ -75,7 +75,7 @@ impl Renderer {
         let caret = self.draw_input(
             pm, scale,
             if empty { "Find shortcuts…" } else { &state.help_query },
-            state.help_query.len(), 13., if empty { t.dim } else { t.fg },
+            &sans, state.help_query.len(), 13., if empty { t.dim } else { t.fg },
             x + 14., y + 7., w - 105.,
         );
         self.draw_caret(pm, scale, caret, y + 7., 2., 16., t.text_strong.alpha(frame.caret));
@@ -356,6 +356,7 @@ impl Renderer {
             pm,
             scale,
             query,
+            &font,
             if empty { 0 } else { query.len() },
             12.5,
             if empty { t.dim } else { t.fg },

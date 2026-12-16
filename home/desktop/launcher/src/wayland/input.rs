@@ -41,6 +41,21 @@ impl DaemonApp {
         let ctrl = self.modifiers.ctrl;
         let alt = self.modifiers.alt;
         let shift = self.modifiers.shift;
+        if !ctrl && !alt && !shift {
+            use crate::appearance::Appearance;
+            let style = match keysym {
+                Keysym::F1 => Some(Appearance::Obsidian),
+                Keysym::F2 => Some(Appearance::Crystal),
+                Keysym::F3 => Some(Appearance::Atelier),
+                Keysym::F4 => Some(Appearance::Original),
+                _ => None,
+            };
+            if let Some(style) = style {
+                self.state.set_appearance(style);
+                if let Some(win) = &mut self.window { win.blur_bounds = None; }
+                return;
+            }
+        }
         let cmd_key = normalize_command_keysym(keysym);
 
         let keysym = if ctrl || alt { cmd_key } else { keysym };
@@ -516,6 +531,7 @@ pub(super) fn is_repeatable(ks: Keysym, before: Mode, after: Mode) -> bool {
         && !matches!(
             ks,
             Keysym::Escape
+                | Keysym::F1 | Keysym::F2 | Keysym::F3 | Keysym::F4
                 | Keysym::Tab
                 | Keysym::ISO_Left_Tab
                 | Keysym::Return

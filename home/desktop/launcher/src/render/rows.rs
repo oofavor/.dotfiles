@@ -105,7 +105,7 @@ impl Renderer {
                     hy,
                     pill_w,
                     row_h,
-                    13.0,
+                    state.appearance.metrics().selection,
                     t.fg.alpha(0.05 * frame.hover),
                 );
             }
@@ -119,9 +119,9 @@ impl Renderer {
                 let bg = if armed {
                     t.bar_alert.alpha(0.20)
                 } else {
-                    t.fg.alpha(if t.is_light { 0.09 } else { 0.11 })
+                    state.appearance.selection(t)
                 };
-                fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 13.0, bg);
+                fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, state.appearance.metrics().selection, bg);
             }
 
             for entry in &layout.entries {
@@ -452,6 +452,12 @@ impl Renderer {
         } else if let Some(img) = state.apps.get_icon(&item.app_icon) {
             blit_image_fit(pixmap, scale, &img, icon_x, icon_y, icon_sz, icon_sz);
         } else {
+            if state.appearance.trial() && !is_danger && !item.confirm {
+                self.draw_icon_centered(pixmap, scale, item.fallback_icon(), 20.,
+                    icon_x + icon_sz * 0.5, icon_y + icon_sz * 0.5,
+                    if item.active { t.accent } else { t.fg });
+                return lx;
+            }
             let (bg, border, color) = semantic_icon_tile(item, t.is_light, is_danger);
             draw_icon_tile(pixmap, scale, icon_x, icon_y, icon_sz, bg, border);
             self.draw_icon_centered(
@@ -515,6 +521,8 @@ impl Renderer {
         } else {
             let sans = self.sans_family.clone();
             let metadata: &str = match item.kind {
+                ItemKind::App | ItemKind::Command if state.appearance.trial()
+                    && state.items.iter().all(|other| other.kind == item.kind) => "",
                 ItemKind::App | ItemKind::Command | ItemKind::Run => item.kind_label(),
                 ItemKind::Mode if state.mode() == Mode::Search && item.destination().is_some() => "Control",
                 ItemKind::Mode if state.mode() == Mode::Search => "Command",
@@ -676,7 +684,7 @@ impl Renderer {
             {
                 (&mono, 12.5, Weight::MEDIUM)
             } else {
-                (&sans, 14.0, Weight::MEDIUM)
+                (&sans, if state.appearance.trial() { 15. } else { 14. }, Weight::MEDIUM)
             };
             let t_col = if item.kind == ItemKind::Hint {
                 t.dim

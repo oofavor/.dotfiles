@@ -59,12 +59,17 @@ impl Renderer {
                 } else {
                     0.11
                 };
-                fill_rounded_rect(pm, s, r.x, r.y, r.w, r.h, 13., t.fg.alpha(a));
+                let fill = if selected { state.appearance.selection(t) } else { t.fg.alpha(a) };
+                fill_rounded_rect(pm, s, r.x, r.y, r.w, r.h, state.appearance.metrics().selection, fill);
             }
             hits.targets.push((r, HitTarget::Row(i)));
         };
         let icon = |renderer: &mut Self, pm: &mut Pixmap, i: usize, left: f32, cy: f32| {
             let item = &state.items[i];
+            if state.appearance.trial() {
+                renderer.draw_icon_centered(pm, s, item.fallback_icon(), 19., left + 11., cy, t.fg);
+                return;
+            }
             let (bg, border, color) = semantic_icon_tile(item, t.is_light, false);
             draw_icon_tile(pm, s, left, cy - 11., 22., bg, border);
             renderer.draw_icon_centered(pm, s, item.fallback_icon(), 16., left + 11., cy, color);

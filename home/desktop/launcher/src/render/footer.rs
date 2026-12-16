@@ -32,6 +32,7 @@ impl Renderer {
         let normal = !armed && !prompt && !state.show_help && panel.is_none();
 
         let pill = |pm: &mut Pixmap, x: f32, width: f32| {
+            if state.appearance.trial() { return; }
             fill_rounded_rect(pm, scale, x, cy - 19., width, 38., 19., t.fg.alpha(0.045));
             stroke_rounded_rect(
                 pm,

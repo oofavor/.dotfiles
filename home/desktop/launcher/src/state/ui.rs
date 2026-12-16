@@ -425,6 +425,7 @@ impl LauncherState {
                 ("DASHBOARD", "Ctrl+L / ↵", "Open or activate"),
                 ("DASHBOARD", "Space", "Toggle Wi-Fi, Bluetooth or mute"),
                 ("DASHBOARD", "Type", "Search Folio"),
+                ("LOOK", "F1–F3 / F4", "Try styles / restore original"),
                 ("DASHBOARD", "Ctrl+H", "Back"),
                 ("DASHBOARD", "Esc", "Close dashboard"),
             ].into_iter().filter(|(_,key,label)| {
@@ -434,6 +435,7 @@ impl LauncherState {
         }
         let mut bindings = [
             ("MODES", "Super+D", "Dashboard"),
+            ("LOOK", "F1–F3 / F4", "Try styles / restore original"),
             ("MOTION", "↑ / ↓", "Previous / next result"),
             ("MOTION", "PgUp / PgDn", "Previous / next page"),
             ("MOTION", "Shift+Tab", "Back one level"),

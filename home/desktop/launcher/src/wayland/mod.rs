@@ -306,7 +306,7 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         {
             if app.state.open && app.last_theme_check.elapsed() >= Duration::from_millis(500) {
                 app.last_theme_check = Instant::now();
-                if app.state.theme.reload_if_changed(&app.state.cfg.theme_file) {
+                if app.state.reload_theme() {
                     app.mark_content_dirty();
                 }
             }

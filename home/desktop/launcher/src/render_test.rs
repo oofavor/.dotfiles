@@ -301,6 +301,26 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.pending_requests.clear();
     state.qs = mock_qs_state();
 
+    // Exercise live changes without re-opening Search or losing its selection.
+    use crate::appearance::Appearance;
+    for (name, query) in [("dashboard", "dashboard"), ("home", ""), ("search", "gty")] {
+        state.start(query);
+        let original = state.theme.panel_bg;
+        let selected = state.selected;
+        let input = state.input.clone();
+        for style in [Appearance::Obsidian, Appearance::Crystal, Appearance::Atelier] {
+            state.set_appearance(style);
+            let layout = compute_layout(&state, 1280, 800);
+            assert_eq!(layout.sheet_w, style.metrics().width);
+            assert_eq!(state.selected, selected);
+            assert_eq!(state.input, input);
+            let pm = render_full_preview(&mut renderer, &state, 1280, 800, 1., Rgba::from_hex("56575e"));
+            save_png(&out_dir.join(format!("trial-{style:?}-{name}.png")), &pm)?;
+        }
+        state.set_appearance(Appearance::Original);
+        assert_eq!(state.theme.panel_bg, original);
+    }
+
     // 2. Render suite across themes and modes.
     let scenarios: Vec<(&str, &str, Box<dyn Fn(&mut LauncherState)>)> = vec![
         (
