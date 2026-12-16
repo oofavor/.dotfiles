@@ -46,8 +46,8 @@ impl Renderer {
         let narrow = layout.sheet_w < 480;
         let keycap_fill = t.fg.alpha(if t.is_light { 0.075 } else { 0.085 });
         let keycap_border = t.fg.alpha(if t.is_light { 0.15 } else { 0.155 });
-        let keycap_fg = t.dim.mix(t.fg, 0.32);
-        let muted_lbl = t.dim.mix(t.fg, 0.22);
+        let keycap_fg = t.dim.mix(t.fg, 0.36);
+        let muted_lbl = t.dim.mix(t.fg, 0.28);
 
         if normal {
             let show_preview_btn = !state.dashboard()
@@ -197,7 +197,7 @@ impl Renderer {
                     HitTarget::TogglePanel,
                 ));
             } else if primary.is_empty() && state.can_step_back() {
-                buttons.push(("Back", "Ctrl+H", HitTarget::Back));
+                buttons.push(("Back", "Esc", HitTarget::Back));
             } else if !state.dashboard()
                 && (layout.sheet_w < 540 || !state.input.is_empty())
                 && (state.mode() == Mode::Search || state.controls_root())
@@ -213,32 +213,34 @@ impl Renderer {
 
         // Keep both actions clickable on narrow sheets. Drop shortcut caps
         // before shortening a long primary label; never drop Cancel or Actions.
-        let btn_pad = if narrow { 10. } else { 22. };
-        let cap_pad = if narrow { 7. } else { 14. };
-        let text_pad = if narrow { 2. } else { 8. };
+        let btn_pad = if narrow { 16. } else { 22. };
+        let cap_pad = if narrow { 8. } else { 14. };
+        let text_pad = if narrow { 4. } else { 8. };
         let available = right - left - 4.;
         let mut fitted = Vec::with_capacity(2);
         let mut total = 0.;
         for (label, key, target) in buttons {
-            let width = self.measure_text(scale, label, &font, 12.5, Weight::MEDIUM, None);
+            let is_primary = matches!(target, HitTarget::ActivateSelected | HitTarget::PanelRow(_));
+            let wgt = if is_primary { Weight::MEDIUM } else { Weight::NORMAL };
+            let width = self.measure_text(scale, label, &font, 12.0, wgt, None);
             let cap =
                 (self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None) + 10.).max(20.);
             total += width + cap + btn_pad;
-            fitted.push((label, key, target, width, cap));
+            fitted.push((label, key, target, width, cap, wgt));
         }
         if !fitted.is_empty() {
             let compact = total > available;
             if compact {
-                total = fitted.iter().map(|(_, _, _, w, _)| w + 16.).sum();
+                total = fitted.iter().map(|(_, _, _, w, _, _)| w + 16.).sum();
             }
             right -= total.min(available);
             let mut x = right;
-            for (index, (label, key, target, mut width, cap)) in fitted.into_iter().enumerate() {
+            for (index, (label, key, target, mut width, cap, wgt)) in fitted.into_iter().enumerate() {
                 let shortened;
                 let label = if index == 0 && total > available {
                     width -= total - available;
                     shortened = self
-                        .elide_text(scale, label, &font, 12.5, Weight::MEDIUM, width)
+                        .elide_text(scale, label, &font, 12.0, wgt, width)
                         .0;
                     shortened.as_str()
                 } else {
@@ -257,8 +259,8 @@ impl Renderer {
                     scale,
                     label,
                     &font,
-                    12.5,
-                    Weight::MEDIUM,
+                    12.0,
+                    wgt,
                     Style::Normal,
                     None,
                     color,
@@ -317,7 +319,7 @@ impl Renderer {
             && layout.file_scroll_limit(content) == 0
         {
             hint = if state.can_step_back() {
-                "Ctrl+H  Back".into()
+                "Esc  Back".into()
             } else {
                 String::new()
             };
@@ -343,10 +345,17 @@ impl Renderer {
                     let key = key.trim();
                     let label = label.trim();
                     let lw = self.measure_text(scale, label, &font, 12., Weight::NORMAL, None);
-                    let cap = (self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None)
-                        + 10.)
-                        .max(20.);
-                    let need = gap + lw + 6. + cap;
+                    let parts: Vec<&str> = key.split(" / ").map(str::trim).filter(|p| !p.is_empty()).collect();
+                    let part_widths: Vec<f32> = parts
+                        .iter()
+                        .map(|p| {
+                            (self.measure_text(scale, p, &mono, 10.5, Weight::MEDIUM, None) + 10.)
+                                .max(20.)
+                        })
+                        .collect();
+                    let caps_total: f32 = part_widths.iter().sum::<f32>()
+                        + (parts.len().saturating_sub(1) as f32) * 4.;
+                    let need = gap + lw + 6. + caps_total;
                     if hx + need > right {
                         break;
                     }
@@ -366,21 +375,25 @@ impl Renderer {
                         lw + 2.,
                         false,
                     );
-                    self.draw_keycap_mono(
-                        pixmap,
-                        scale,
-                        hx + lw + 6.,
-                        cy - 10.,
-                        cap,
-                        20.,
-                        5.5,
-                        keycap_fill,
-                        keycap_border,
-                        key,
-                        10.5,
-                        keycap_fg,
-                    );
-                    hx += lw + 6. + cap;
+                    let mut kx = hx + lw + 6.;
+                    for (part, cap) in parts.iter().zip(part_widths.iter()) {
+                        self.draw_keycap_mono(
+                            pixmap,
+                            scale,
+                            kx,
+                            cy - 10.,
+                            *cap,
+                            20.,
+                            5.5,
+                            keycap_fill,
+                            keycap_border,
+                            part,
+                            10.5,
+                            keycap_fg,
+                        );
+                        kx += *cap + 4.;
+                    }
+                    hx += lw + 6. + caps_total;
                 } else {
                     let lw = self.measure_text(scale, seg, &font, 12., Weight::NORMAL, None);
                     if hx + gap + lw > right {

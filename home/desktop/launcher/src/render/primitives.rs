@@ -111,6 +111,124 @@ pub(super) fn draw_icon_tile(
     }
 }
 
+/// Crisp anti-aliased 4-level outline Wi-Fi signal arcs matching the outline `wifi` glyph,
+/// lighting `bars` (1..=4) in `active` and remaining upper arcs in `inactive`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_wifi_signal_arcs(
+    pixmap: &mut Pixmap,
+    scale: f32,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    bars: u8,
+    active: Rgba,
+    inactive: Rgba,
+) {
+    let bx = cx * scale;
+    let by = (cy + size * 0.28) * scale;
+    // Bottom dot (bar 1)
+    fill_circle(
+        pixmap,
+        scale,
+        cx,
+        cy + size * 0.28,
+        (size * 0.085).max(1.2),
+        if bars >= 1 { active } else { inactive },
+    );
+    let mut stroke = Stroke {
+        width: (size * 0.095).max(1.3) * scale,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    };
+    stroke.width = stroke.width.max(1.3);
+    // Three concentric 90-degree upper arcs (bars 2, 3, 4)
+    for (idx, r_frac) in [(2u8, 0.24_f32), (3, 0.44), (4, 0.64)] {
+        let r = size * r_frac * scale;
+        let col = if bars >= idx { active } else { inactive };
+        let mut paint = Paint::default();
+        paint.set_color(col.to_skia());
+        paint.anti_alias = true;
+        let mut pb = PathBuilder::new();
+        let steps = 16;
+        let start_ang = -3.0 * std::f32::consts::FRAC_PI_4; // -135 deg
+        let end_ang = -std::f32::consts::FRAC_PI_4; // -45 deg
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let a = start_ang + (end_ang - start_ang) * t;
+            let px = bx + r * a.cos();
+            let py = by + r * a.sin();
+            if i == 0 {
+                pb.move_to(px, py);
+            } else {
+                pb.line_to(px, py);
+            }
+        }
+        if let Some(path) = pb.finish() {
+            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+}
+
+/// Crisp matching solid media transport glyphs (`skip_previous`, `pause`, `play_arrow`, `skip_next`)
+/// so all three Dashboard transport buttons share identical optical weight and fill style.
+pub(super) fn draw_media_glyph(
+    pixmap: &mut Pixmap,
+    scale: f32,
+    icon: &str,
+    cx: f32,
+    cy: f32,
+    color: Rgba,
+) -> bool {
+    let mut paint = Paint::default();
+    paint.set_color(color.to_skia());
+    paint.anti_alias = true;
+    let s = scale;
+    match icon {
+        "pause" => {
+            fill_rounded_rect(pixmap, s, cx - 4.5, cy - 5.5, 3.2, 11.0, 1.0, color);
+            fill_rounded_rect(pixmap, s, cx + 1.3, cy - 5.5, 3.2, 11.0, 1.0, color);
+            true
+        }
+        "play_arrow" => {
+            let mut pb = PathBuilder::new();
+            pb.move_to((cx - 3.5) * s, (cy - 5.5) * s);
+            pb.line_to((cx + 5.5) * s, cy * s);
+            pb.line_to((cx - 3.5) * s, (cy + 5.5) * s);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            true
+        }
+        "skip_previous" => {
+            fill_rounded_rect(pixmap, s, cx - 5.5, cy - 5.0, 2.0, 10.0, 0.8, color);
+            let mut pb = PathBuilder::new();
+            pb.move_to((cx + 5.0) * s, (cy - 5.0) * s);
+            pb.line_to((cx - 2.5) * s, cy * s);
+            pb.line_to((cx + 5.0) * s, (cy + 5.0) * s);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            true
+        }
+        "skip_next" => {
+            let mut pb = PathBuilder::new();
+            pb.move_to((cx - 5.0) * s, (cy - 5.0) * s);
+            pb.line_to((cx + 2.5) * s, cy * s);
+            pb.line_to((cx - 5.0) * s, (cy + 5.0) * s);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            }
+            fill_rounded_rect(pixmap, s, cx + 3.5, cy - 5.0, 2.0, 10.0, 0.8, color);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Crisp anti-aliased vector return arrow `↵` for the selected menu action.
 pub(super) fn draw_return_glyph(pixmap: &mut Pixmap, scale: f32, cx: f32, cy: f32, color: Rgba) {
     let mut paint = Paint::default();

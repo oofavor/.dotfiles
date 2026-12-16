@@ -9,8 +9,8 @@ pub const CORNER_RADIUS: f32 = 20.;
 pub const MIN_PREVIEW_WIDTH: i32 = 560;
 pub(super) const INPUT_H: i32 = 66;
 pub(super) const FOOTER_H: i32 = 48;
-pub(super) const FIRST_HEADER_H: i32 = 26;
-pub(super) const SUB_HEADER_H: i32 = 30;
+pub(super) const FIRST_HEADER_H: i32 = 24;
+pub(super) const SUB_HEADER_H: i32 = 25;
 pub(super) const LIST_BOTTOM_PAD: i32 = 8;
 pub(super) const LIST_TOP_PAD: i32 = 6;
 
@@ -181,8 +181,6 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
     // leave a large empty void above the footer.
     let max_body = if state.show_help {
         480
-    } else if state.controls_root() {
-        LIST_TOP_PAD + FIRST_HEADER_H + 3 * SUB_HEADER_H + 9 * 36 + LIST_BOTTOM_PAD
     } else if state.inbox()
         && state.panel.is_none()
         && !state.items.is_empty()
@@ -198,6 +196,7 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
         let rows = (state.items.len() as i32).max(4);
         (LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 48).clamp(228, 340)
     } else if state.mode() == Mode::Controls
+        && !state.controls_root()
         && !state.inbox()
         && !state.preview_visible()
         && state.panel.is_none()
@@ -208,26 +207,39 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
         let rows = (state.items.len() as i32).max(2);
         LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 4
     } else {
-        LIST_TOP_PAD + FIRST_HEADER_H + 8 * 42 + LIST_BOTTOM_PAD
+        // 376px body -> 492px sheet height shared identically by Search, Commands, and Dashboard.
+        LIST_TOP_PAD + 26 + 8 * 42 + LIST_BOTTOM_PAD
     };
     (screen_h - sheet_top(state, screen_h) - INPUT_H - FOOTER_H - 2 - 20).clamp(140, max_body)
 }
 
 pub fn max_rows(state: &LauncherState, screen_h: i32) -> usize {
-    // Keep page size stable while scrolling across group boundaries.
-    let mut headers = 0;
-    if grouped(state) {
-        headers = FIRST_HEADER_H
-            + SUB_HEADER_H
-                * state
-                    .items
-                    .windows(2)
-                    .filter(|pair| group_title(state, &pair[0]) != group_title(state, &pair[1]))
-                    .count() as i32;
+    let row_h = state.active_row_height();
+    let avail = body_height(state, screen_h) - LIST_TOP_PAD - LIST_BOTTOM_PAD;
+    if !grouped(state) || state.items.is_empty() {
+        return (avail / row_h).max(1) as usize;
     }
-    ((body_height(state, screen_h) - headers - LIST_TOP_PAD - LIST_BOTTOM_PAD)
-        / state.active_row_height())
-    .max(1) as usize
+    let start = state.scroll_offset.min(state.items.len().saturating_sub(1));
+    let mut used = 0;
+    let mut count = 0usize;
+    let mut last_group: Option<&'static str> = None;
+    for item in &state.items[start..] {
+        let g = group_title(state, item);
+        let hdr = if last_group == Some(g) {
+            0
+        } else if last_group.is_none() {
+            FIRST_HEADER_H
+        } else {
+            SUB_HEADER_H
+        };
+        if used + hdr + row_h > avail && count > 0 {
+            break;
+        }
+        used += hdr + row_h;
+        last_group = Some(g);
+        count += 1;
+    }
+    count.max(1)
 }
 
 pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> SheetLayout {

@@ -152,7 +152,7 @@ impl Motion {
             };
             if nav && !first && !reduced && state.pending_network.is_none() {
                 self.content_fade = Slide {
-                    from: 0.18,
+                    from: 0.34,
                     to: 1.0,
                     start: ms,
                 };

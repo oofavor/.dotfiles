@@ -4,7 +4,8 @@ use super::layout::{
     SHADOW_PAD_TOP, SHADOW_PAD_X, SUB_HEADER_H, SheetLayout,
 };
 use super::primitives::{
-    blit_image_fit, draw_icon_tile, fill_circle, fill_rounded_rect, stroke_rounded_rect,
+    blit_image_fit, draw_icon_tile, draw_wifi_signal_arcs, fill_circle, fill_rounded_rect,
+    stroke_rounded_rect,
 };
 use crate::config::Rgba;
 use crate::state::{ItemAction, ItemKind, LauncherItem, LauncherState, Mode};
@@ -61,14 +62,11 @@ impl Renderer {
             let uniform_kind = state.items.iter().all(|row| row.kind == state.items[0].kind);
             let has_scroll = state.items.len() > layout.max_rows;
             let content_a = frame.content_alpha.clamp(0.0, 1.0);
-            let sel_content_a = (content_a * 0.5 + 0.5).clamp(0.0, 1.0);
+            let sel_content_a = content_a;
             let panel_open = state.panel.is_some();
+            // Keep selection pill right edge identical across scrolled and unscrolled views.
             let pill_x = ox + 8.0;
-            let pill_w = if has_scroll {
-                list_w - 24.0
-            } else {
-                list_w - 16.0
-            };
+            let pill_w = list_w - 22.0;
 
             // Paint below all labels so the moving highlight never covers adjacent text.
             if !panel_open
@@ -104,21 +102,7 @@ impl Renderer {
                         base.alpha((base.a as f32 / 255.0) * sel_a)
                     };
                     fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 10., bg);
-                    // Reserve enclosing outline strokes strictly for armed destructive confirmations.
-                    if armed {
-                        stroke_rounded_rect(
-                            pixmap,
-                            scale,
-                            pill_x + 0.5,
-                            sy + 0.5,
-                            pill_w - 1.0,
-                            row_h - 1.0,
-                            9.5,
-                            1.0,
-                            t.bar_alert.alpha(0.36 * sel_content_a),
-                        );
-                    }
-                    // Clean inset leading accent stripe matching Action Panel without double-edge clutter.
+                    // Clean inset leading stripe matching Action Panel with zero double-edge border noise.
                     let bar_max_h = (row_h - 14.0).max(16.0);
                     let bar_h = bar_max_h * (0.65 + 0.35 * frame.selection_alpha.clamp(0.0, 1.0));
                     let bar_y = sy + (row_h - bar_h) * 0.5;
@@ -398,9 +382,12 @@ impl Renderer {
     ) -> f32 {
         let t = &state.theme;
         let icon_x = ox + 18.0;
+        let icon_slot = 24.0;
         let icon_sz = if state.controls_root() { 22.0 } else { 24.0 };
         let icon_y = ry + (row_h - icon_sz) * 0.5;
-        let mut lx = icon_x + icon_sz + 13.0;
+        let icon_cx = icon_x + icon_slot * 0.5;
+        let icon_cy = ry + row_h * 0.5;
+        let mut lx = icon_x + icon_slot + 13.0;
         let is_thumb = !item.clip_format.is_empty() && !state.qs.privacy;
 
         if let Some(sw_data) = item.swatch {
@@ -495,15 +482,36 @@ impl Renderer {
             } else {
                 t.fg.alpha(0.78)
             };
-            self.draw_icon_centered(
-                pixmap,
-                scale,
-                item.fallback_icon(),
-                20.0,
-                icon_x + icon_sz * 0.5,
-                icon_y + icon_sz * 0.5,
-                icon_col.alpha((icon_col.a as f32 / 255.0) * content_a),
-            );
+            let drawn_col = icon_col.alpha((icon_col.a as f32 / 255.0) * content_a);
+            let wifi_bars = match item.fallback_icon() {
+                "signal_wifi_4_bar" => Some(4),
+                "network_wifi_3_bar" => Some(3),
+                "network_wifi_2_bar" | "wifi_2_bar" => Some(2),
+                "network_wifi_1_bar" | "wifi_1_bar" => Some(1),
+                _ => None,
+            };
+            if let Some(bars) = wifi_bars {
+                draw_wifi_signal_arcs(
+                    pixmap,
+                    scale,
+                    icon_cx,
+                    icon_cy,
+                    19.0,
+                    bars,
+                    drawn_col,
+                    t.dim.alpha(0.30 * content_a),
+                );
+            } else {
+                self.draw_icon_centered(
+                    pixmap,
+                    scale,
+                    item.fallback_icon(),
+                    20.0,
+                    icon_cx,
+                    icon_cy,
+                    drawn_col,
+                );
+            }
         }
         lx
     }
@@ -777,7 +785,7 @@ impl Renderer {
                 (&sans, 15., Weight::MEDIUM)
             };
             let t_col = if is_danger {
-                t.bar_alert
+                t.text_strong
             } else if item.kind == ItemKind::Hint {
                 t.dim
             } else if is_selected {
@@ -884,7 +892,7 @@ impl Renderer {
                     badge_x = sub_x + sub_w + 13.;
                     let s_lh = (s_sz * 1.25).round();
                     let sub_col = if is_danger {
-                        t.bar_alert.alpha(0.86 * content_a)
+                        t.bar_alert.mix(t.text_strong, 0.30).alpha(content_a)
                     } else {
                         t.dim.mix(t.fg, 0.16).alpha(content_a)
                     };
@@ -903,6 +911,22 @@ impl Renderer {
                         sub_avail,
                         false,
                     );
+                    if !is_danger
+                        && state.locked_section == "wifi"
+                        && state.locked_action == "connect"
+                        && item.detail.contains("Secured")
+                        && sub_x + sub_w + 18.0 <= rx
+                    {
+                        self.draw_icon_centered(
+                            pixmap,
+                            scale,
+                            "lock",
+                            12.5,
+                            sub_x + sub_w + 11.0,
+                            ry + row_h * 0.5,
+                            t.dim.mix(t.fg, 0.16).alpha(0.85 * content_a),
+                        );
+                    }
                 }
             }
             if is_selected
@@ -959,7 +983,7 @@ impl Renderer {
             bar_w,
             bar_h,
             1.75,
-            t.fg.alpha(if is_selected { 0.16 } else { 0.10 }),
+            t.fg.alpha(if is_selected { 0.24 } else { 0.18 }),
         );
         if fill_w > 0.5 {
             let fill_col = if dimmed {

@@ -83,10 +83,10 @@ impl Renderer {
             }
         }
 
-        let row_step = 21.0_f32;
-        let hdr_h = 19.0_f32;
-        let sec_gap = 8.0_f32;
-        let key_h = 18.5_f32;
+        let row_step = 20.0_f32;
+        let hdr_h = 18.0_f32;
+        let sec_gap = 7.0_f32;
+        let key_h = 17.5_f32;
         let group_h = |count: usize, is_first: bool| -> f32 {
             (if is_first { 0.0 } else { sec_gap }) + hdr_h + count as f32 * row_step
         };
@@ -146,11 +146,11 @@ impl Renderer {
                         scale,
                         group_name,
                         &sans,
-                        12.5,
+                        12.0,
                         Weight::SEMIBOLD,
                         Style::Normal,
                         None,
-                        t.accent.mix(t.fg, 0.58).alpha(alpha),
+                        t.dim.mix(t.fg, 0.36).alpha(alpha),
                         cx,
                         cy,
                         column_w - 8.0,
@@ -338,57 +338,62 @@ impl Renderer {
         let font = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         let raw_alpha = frame.panel_alpha.clamp(0.0, 1.0);
-        // Ramp popover opacity and backdrop scrim together smoothly across the 145ms rise
-        // while keeping settled rest frames (raw_alpha == 1.0) at full crisp contrast.
-        let alpha = (0.12 + 0.88 * raw_alpha).clamp(0.0, 1.0);
+        // Ramp popover opacity and backdrop scrim cleanly from 0.0 at t=0ms across the 145ms rise
+        // while keeping settled rest frames (raw_alpha == 1.0) at crisp contrast.
+        let alpha = raw_alpha;
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
 
-        // Dim BOTH the inactive search header and underlying result list smoothly,
-        // leaving the popover's own footer crisp below `layout.footer_y`.
+        // Dim BOTH the inactive search header and underlying result list smoothly from 0 -> 0.42,
+        // leaving the popover's own footer crisp below `layout.footer_y` and background context legible.
         let scrim_a = if t.is_light {
-            0.03 + 0.13 * raw_alpha
+            0.16 * raw_alpha
         } else {
-            0.06 + 0.50 * raw_alpha
+            0.42 * raw_alpha
         };
-        let scrim = Rgba::new(0, 0, 0, 255).alpha(scrim_a);
-        let scrim_h = (layout.footer_y as f32 - 1.0).max(0.0);
-        if scrim_h > 0.0 {
-            let sx0 = (ox + 1.0) * scale;
-            let sy0 = (oy + 1.0) * scale;
-            let sx1 = (ox + layout.sheet_w as f32 - 1.0) * scale;
-            let sy1 = (oy + layout.footer_y as f32) * scale;
-            let cr = ((super::layout::CORNER_RADIUS - 1.0) * scale)
-                .min((sx1 - sx0) * 0.5)
-                .min(sy1 - sy0)
-                .max(0.0);
-            let k = 0.552_284_8 * cr;
-            let mut pb = tiny_skia::PathBuilder::new();
-            pb.move_to(sx0, sy1);
-            pb.line_to(sx0, sy0 + cr);
-            pb.cubic_to(sx0, sy0 + cr - k, sx0 + cr - k, sy0, sx0 + cr, sy0);
-            pb.line_to(sx1 - cr, sy0);
-            pb.cubic_to(sx1 - cr + k, sy0, sx1, sy0 + cr - k, sx1, sy0 + cr);
-            pb.line_to(sx1, sy1);
-            pb.close();
-            if let Some(path) = pb.finish() {
-                let mut paint = tiny_skia::Paint::default();
-                paint.set_color(scrim.to_skia());
-                paint.anti_alias = true;
-                pm.fill_path(
-                    &path,
-                    &paint,
-                    tiny_skia::FillRule::Winding,
-                    tiny_skia::Transform::identity(),
-                    None,
-                );
+        if scrim_a > 0.005 {
+            let scrim = Rgba::new(0, 0, 0, 255).alpha(scrim_a);
+            let scrim_h = (layout.footer_y as f32 - 1.0).max(0.0);
+            if scrim_h > 0.0 {
+                let sx0 = (ox + 1.0) * scale;
+                let sy0 = (oy + 1.0) * scale;
+                let sx1 = (ox + layout.sheet_w as f32 - 1.0) * scale;
+                let sy1 = (oy + layout.footer_y as f32) * scale;
+                let cr = ((super::layout::CORNER_RADIUS - 1.0) * scale)
+                    .min((sx1 - sx0) * 0.5)
+                    .min(sy1 - sy0)
+                    .max(0.0);
+                let k = 0.552_284_8 * cr;
+                let mut pb = tiny_skia::PathBuilder::new();
+                pb.move_to(sx0, sy1);
+                pb.line_to(sx0, sy0 + cr);
+                pb.cubic_to(sx0, sy0 + cr - k, sx0 + cr - k, sy0, sx0 + cr, sy0);
+                pb.line_to(sx1 - cr, sy0);
+                pb.cubic_to(sx1 - cr + k, sy0, sx1, sy0 + cr - k, sx1, sy0 + cr);
+                pb.line_to(sx1, sy1);
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    let mut paint = tiny_skia::Paint::default();
+                    paint.set_color(scrim.to_skia());
+                    paint.anti_alias = true;
+                    pm.fill_path(
+                        &path,
+                        &paint,
+                        tiny_skia::FillRule::Winding,
+                        tiny_skia::Transform::identity(),
+                        None,
+                    );
+                }
             }
+        }
+        if alpha <= 0.01 {
+            return;
         }
 
         let row_h = 31.0;
-        let width = (layout.sheet_w as f32 - 24.0).min(340.0);
-        let x = ox + layout.sheet_w as f32 - width - 10.0;
-        let bottom = (SHADOW_PAD_TOP + layout.footer_y) as f32 - 8.0 + frame.panel_offset;
+        let width = (layout.sheet_w as f32 - 28.0).min(340.0);
+        let x = ox + layout.sheet_w as f32 - width - 14.0;
+        let bottom = (SHADOW_PAD_TOP + layout.footer_y) as f32 - 12.0 + frame.panel_offset;
         let capacity = layout.panel_capacity();
         let count = panel.len().clamp(1, capacity);
         let first = panel.viewport_start(capacity);
@@ -514,7 +519,7 @@ impl Renderer {
         } else {
             panel.query.as_str()
         };
-        let available_q = width - 46.0;
+        let available_q = width - 48.0;
         let caret_x = if empty {
             self.draw_text(
                 pm,
@@ -526,9 +531,9 @@ impl Renderer {
                 Style::Normal,
                 None,
                 t.dim.alpha(alpha),
-                x + 35.0,
+                x + 37.0,
                 filter_cy - 8.0,
-                (available_q - 3.0).max(20.0),
+                (available_q - 5.0).max(20.0),
                 true,
             );
             x + 32.0

@@ -146,11 +146,7 @@ impl LauncherState {
             "Bluetooth",
             bt,
             "",
-            if device.is_some() {
-                "bluetooth_connected"
-            } else {
-                "bluetooth"
-            },
+            "bluetooth",
             open("bluetooth"),
         );
         let profile = &self.sys.power.active_name;

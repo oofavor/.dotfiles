@@ -1,5 +1,5 @@
 use super::layout::{FOOTER_H, INPUT_H};
-use super::primitives::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
+use super::primitives::{draw_media_glyph, fill_circle, fill_rounded_rect, stroke_rounded_rect};
 use super::{HitMap, HitTarget, LogicalRect, Renderer, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout};
 use crate::state::{
     LauncherState,
@@ -34,10 +34,10 @@ impl Renderer {
         let compact = k < 0.82;
         let card_bg = t.fg.alpha(if t.is_light { 0.028 } else { 0.032 });
         let card_border = t.fg.alpha(if t.is_light { 0.065 } else { 0.055 });
-        let focus_fill = t.selection().mix(t.accent, 0.04);
-        let focus_border = t.accent.alpha(0.38);
-        let switch_off_fill = t.fg.alpha(0.28);
-        let switch_off_border = t.fg.alpha(0.22);
+        let focus_fill = t.selection().mix(t.accent, 0.05);
+        let focus_border = t.accent.alpha(0.55);
+        let switch_off_fill = t.fg.alpha(0.24);
+        let switch_off_border = t.fg.alpha(0.32);
         macro_rules! text {
             ($str:expr,$x:expr,$cy:expr,$width:expr,$sz:expr,$weight:expr,$color:expr) => {{
                 let (label, _) = self.elide_text(s, $str, &font, $sz, $weight, $width);
@@ -58,8 +58,7 @@ impl Renderer {
                 );
             }};
         }
-        // Unified calm focus grammar matching list rows: tinted selection fill, inset accent
-        // leading rail, and subtle 1px accent hairline (no stacked high-contrast white outline).
+        // Calm 2-signal card focus (tinted fill + crisp 1.5px accent border) matching macOS/Linear bento cards.
         let card = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect, bordered: bool| {
             let selected = state.selected == i;
             let hovered = state.hovered_row == Some(i);
@@ -75,24 +74,13 @@ impl Renderer {
                 stroke_rounded_rect(
                     pm,
                     s,
-                    r.x + 0.5,
-                    r.y + 0.5,
-                    r.w - 1.0,
-                    r.h - 1.0,
-                    8.5,
-                    1.0,
+                    r.x + 0.75,
+                    r.y + 0.75,
+                    r.w - 1.5,
+                    r.h - 1.5,
+                    8.25,
+                    1.5,
                     focus_border,
-                );
-                let rail_h = (r.h - 18.).max(14.);
-                fill_rounded_rect(
-                    pm,
-                    s,
-                    r.x + 3.5,
-                    r.y + (r.h - rail_h) * 0.5,
-                    2.5,
-                    rail_h,
-                    1.25,
-                    t.accent,
                 );
             } else if bordered {
                 stroke_rounded_rect(pm, s, r.x + 0.5, r.y + 0.5, r.w - 1., r.h - 1., 8.5, 1., card_border);
@@ -101,12 +89,19 @@ impl Renderer {
         };
         let icon = |renderer: &mut Self, pm: &mut Pixmap, i: usize, left: f32, cy: f32| {
             let item = &state.items[i];
+            let sym = item.fallback_icon();
             let color = if state.selected == i {
                 t.accent
             } else {
                 t.fg.alpha(0.84)
             };
-            renderer.draw_icon_centered(pm, s, item.fallback_icon(), 18., left + 10., cy, color);
+            // Optically balance speaker glyph (smaller inner bbox in Material Symbols) against sun glyph.
+            let icon_sz = if matches!(sym, "volume_up" | "volume_down" | "volume_off" | "volume_mute") {
+                20.5
+            } else {
+                18.0
+            };
+            renderer.draw_icon_centered(pm, s, sym, icon_sz, left + 10., cy, color);
         };
         let header = y + 30. * k;
         let stats = &state.stats;
@@ -118,6 +113,8 @@ impl Renderer {
         let clock_sz = if narrow { 19.5 } else { 22. };
         let clock_w = self.measure_text(s, clock, &font, clock_sz, Weight::MEDIUM, None);
         text!(clock, x, header, clock_w + 4., clock_sz, Weight::MEDIUM, t.text_strong);
+        // Align date and stat readouts onto the clock's typographic baseline rather than geometric center.
+        let baseline_cy = header + if narrow { 2.5 } else { 3.0 };
         let mut edge = right;
         if !narrow {
             // Lay out stats right-to-left using measured widths for uniform 16px rhythm flush with x + w.
@@ -133,45 +130,47 @@ impl Renderer {
                 let vw = self.measure_text(s, val_str, &font, 12.5, Weight::NORMAL, None);
                 let item_w = 15.5 + 5. + vw;
                 edge -= item_w;
-                self.draw_icon_centered(pm, s, symbol, 15.5, edge + 7.75, header, t.dim.mix(t.fg, 0.16));
+                self.draw_icon_centered(pm, s, symbol, 15.5, edge + 7.75, baseline_cy, t.dim.mix(t.fg, 0.22));
                 text!(
                     val_str,
                     edge + 20.5,
-                    header,
+                    baseline_cy,
                     vw + 2.,
                     12.5,
                     Weight::NORMAL,
-                    t.dim.mix(t.fg, 0.16)
+                    t.dim.mix(t.fg, 0.22)
                 );
                 edge -= 16.;
             }
         } else {
-            // Preserve live system metrics on narrow viewports in a compact right-aligned readout.
-            let mut parts: Vec<&str> = Vec::with_capacity(3);
-            if !stats.cpu.is_empty() {
-                parts.push(stats.cpu.as_str());
-            }
-            if !stats.memory.is_empty() {
-                parts.push(stats.memory.as_str());
-            }
-            if !stats.temperature.is_empty() {
-                parts.push(stats.temperature.as_str());
-            }
-            if !parts.is_empty() {
-                let compact_stats = parts.join(" · ");
-                let sw_txt = self.measure_text(s, &compact_stats, &font, 11.5, Weight::NORMAL, None);
-                let sx = (right - sw_txt).max(x + clock_w + 88.);
-                let avail = (right - sx).max(20.);
+            // Preserve live system metrics WITH their identifying icons on narrow viewports.
+            let mem_short = stats.memory.replace(" GiB", "G").replace(" MiB", "M");
+            let narrow_stats = [
+                ("thermostat", stats.temperature.as_str()),
+                ("storage", mem_short.as_str()),
+                ("memory", stats.cpu.as_str()),
+            ];
+            for (symbol, val) in narrow_stats {
+                if val.is_empty() {
+                    continue;
+                }
+                let vw = self.measure_text(s, val, &font, 11.0, Weight::NORMAL, None);
+                let item_w = 12.5 + 3. + vw;
+                if edge - item_w < x + clock_w + 78. {
+                    break;
+                }
+                edge -= item_w;
+                self.draw_icon_centered(pm, s, symbol, 12.5, edge + 6.25, baseline_cy, t.dim.mix(t.fg, 0.22));
                 text!(
-                    &compact_stats,
-                    sx,
-                    header,
-                    avail,
-                    11.5,
+                    val,
+                    edge + 15.5,
+                    baseline_cy,
+                    vw + 2.,
+                    11.0,
                     Weight::NORMAL,
-                    t.dim.mix(t.fg, 0.16)
+                    t.dim.mix(t.fg, 0.22)
                 );
-                edge = sx - 10.;
+                edge -= 8.;
             }
         }
         let date_str = if narrow {
@@ -183,11 +182,11 @@ impl Renderer {
         text!(
             &date_str,
             date_x,
-            header,
+            baseline_cy,
             (edge - date_x - 4.).max(36.),
-            if narrow { 12. } else { 13. },
+            if narrow { 11.5 } else { 13. },
             Weight::NORMAL,
-            t.dim.mix(t.fg, 0.16)
+            t.dim.mix(t.fg, 0.22)
         );
         // Drop the generic "Overview" heading — top status tiles are self-evident.
         let sound_lbl_y = y + 144. * k;
@@ -240,7 +239,7 @@ impl Renderer {
                         s,
                         "chevron_right",
                         13.,
-                        r.x + r.w - 12.,
+                        r.x + r.w - 11.,
                         cy - 10.,
                         t.dim.alpha(0.68),
                     );
@@ -252,7 +251,7 @@ impl Renderer {
                 let full_power = format!("{detail} · {pct}");
                 if !narrow
                     || self.measure_text(s, &full_power, &font, 11.5, Weight::NORMAL, None)
-                        <= width + 2.
+                        <= width - 4.
                 {
                     detail = full_power;
                 } else {
@@ -260,16 +259,31 @@ impl Renderer {
                 }
             }
             if !compact {
-                let title_w = if narrow { width - 12. } else { width };
-                text!(
-                    &item.name,
-                    left,
-                    cy - 10.,
-                    title_w.max(24.),
-                    if narrow { 13. } else { 14. },
-                    Weight::MEDIUM,
-                    if state.selected == i { t.text_strong } else { t.fg }
-                );
+                if narrow {
+                    let sym = item.fallback_icon();
+                    let icon_col = if state.selected == i { t.accent } else { t.fg.alpha(0.82) };
+                    self.draw_icon_centered(pm, s, sym, 13.5, left + 6.5, cy - 10., icon_col);
+                    let title_w = (width - 28.).max(24.);
+                    text!(
+                        &item.name,
+                        left + 17.,
+                        cy - 10.,
+                        title_w,
+                        12.5,
+                        Weight::MEDIUM,
+                        if state.selected == i { t.text_strong } else { t.fg }
+                    );
+                } else {
+                    text!(
+                        &item.name,
+                        left,
+                        cy - 10.,
+                        width.max(24.),
+                        14.,
+                        Weight::MEDIUM,
+                        if state.selected == i { t.text_strong } else { t.fg }
+                    );
+                }
                 let online = match i {
                     0 => state.sys.wifi.enabled && !state.sys.wifi.active.is_empty(),
                     1 => state.sys.bluetooth.devices.iter().any(|d| d.connected),
@@ -372,24 +386,13 @@ impl Renderer {
                 stroke_rounded_rect(
                     pm,
                     s,
-                    r.x + 0.5,
-                    r.y + 0.5,
-                    r.w - 1.0,
-                    r.h - 1.0,
+                    r.x + 0.75,
+                    r.y + 0.75,
+                    r.w - 1.5,
+                    r.h - 1.5,
                     8.0,
-                    1.0,
+                    1.5,
                     focus_border,
-                );
-                let rail_h = (r.h - 14.).max(14.);
-                fill_rounded_rect(
-                    pm,
-                    s,
-                    r.x + 3.5,
-                    r.y + (r.h - rail_h) * 0.5,
-                    2.5,
-                    rail_h,
-                    1.25,
-                    t.accent,
                 );
             } else if hovered {
                 fill_rounded_rect(pm, s, r.x + 1., r.y + 1., r.w - 2., r.h - 2., 8., t.fg.alpha(0.05));
@@ -693,15 +696,18 @@ impl Renderer {
                     );
                 }
                 hits.targets.push((btn, HitTarget::Row(i)));
-                self.draw_icon_centered(
-                    pm,
-                    s,
-                    &state.items[i].icon,
-                    18.,
-                    cx,
-                    cy,
-                    if selected { t.accent } else { t.fg },
-                );
+                let col = if selected { t.accent } else { t.fg };
+                if !draw_media_glyph(pm, s, &state.items[i].icon, cx, cy, col) {
+                    self.draw_icon_centered(
+                        pm,
+                        s,
+                        &state.items[i].icon,
+                        18.,
+                        cx,
+                        cy,
+                        col,
+                    );
+                }
             }
         }
     }

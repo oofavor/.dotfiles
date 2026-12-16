@@ -102,7 +102,7 @@ fn mock_system_state() -> SystemState {
             enabled: true,
             starting: false,
             adapter_path: "/org/bluez/hci0".into(),
-            icon: "bluetooth_connected".into(),
+            icon: "bluetooth".into(),
             power_error: String::new(),
             devices: vec![
                 BtDevice {
@@ -392,7 +392,8 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             "12_iris_actions.png",
             "iris",
             Box::new(|s| {
-                s.start("@bt");
+                s.start("@");
+                s.selected = 1;
                 s.toggle_panel();
             }),
         ),
@@ -445,6 +446,9 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                 s.start("@");
                 s.start("@wifi ");
                 s.start("@wifi connect ");
+                if s.items.len() > 1 {
+                    s.selected = 1;
+                }
             }),
         ),
         (
@@ -1346,8 +1350,8 @@ fn render_motion_strip(
     state.nav_history.clear();
 
     let times_ms = [0u64, 25, 55, 95, 150];
-    let cell_w = 380u32;
-    let cell_h = 250u32;
+    let cell_w = 440u32;
+    let cell_h = 290u32;
     let pad = 12u32;
     let cols = times_ms.len() as u32;
     let rows = 4u32;
@@ -1387,7 +1391,7 @@ fn render_motion_strip(
         let p4 = layout.row_y(4, row_h).unwrap_or(0.);
         for (c, &dt) in times_ms.iter().enumerate() {
             let f = m.frame(settled + Duration::from_millis(dt), state, p4, false);
-            let (pm, _) = renderer.render_frame(state, &layout, 1.0, &f);
+            let (pm, _) = renderer.render_frame(state, &layout, 2.0, &f);
             blit_cell(&mut sheet, pm, c as u32, 0, 1.0);
         }
     }
@@ -1402,7 +1406,7 @@ fn render_motion_strip(
         let layout = compute_layout(state, 1280, 800);
         for (c, &dt) in times_ms.iter().enumerate() {
             let f = m.frame(settled + Duration::from_millis(dt), state, 0., false);
-            let (pm, _) = renderer.render_frame(state, &layout, 1.0, &f);
+            let (pm, _) = renderer.render_frame(state, &layout, 2.0, &f);
             blit_cell(&mut sheet, pm, c as u32, 1, 1.0);
         }
     }
@@ -1418,7 +1422,7 @@ fn render_motion_strip(
         let layout = compute_layout(state, 1280, 800);
         for (c, &dt) in times_ms.iter().enumerate() {
             let f = m.frame(settled + Duration::from_millis(dt), state, 0., false);
-            let (pm, _) = renderer.render_frame(state, &layout, 1.0, &f);
+            let (pm, _) = renderer.render_frame(state, &layout, 2.0, &f);
             blit_cell(&mut sheet, pm, c as u32, 2, 1.0);
         }
         state.panel = None;
@@ -1437,7 +1441,7 @@ fn render_motion_strip(
         let layout = compute_layout(state, 1280, 800);
         for (c, &dt) in times_ms.iter().enumerate() {
             let f = m.frame(settled + Duration::from_millis(dt), state, 0., false);
-            let (pm, _) = renderer.render_frame(state, &layout, 1.0, &f);
+            let (pm, _) = renderer.render_frame(state, &layout, 2.0, &f);
             blit_cell(&mut sheet, pm, c as u32, 3, 1.0);
         }
     }

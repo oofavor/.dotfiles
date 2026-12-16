@@ -40,31 +40,40 @@ impl Renderer {
             hits.targets.push((leading, HitTarget::ToggleHelp));
 
             let mut cx = ox + 52.;
-            // Compact "Shortcuts" pill chip
+            // Compact "Shortcuts" pill chip with keyboard icon matching every sibling context chip.
             if sw >= 440. {
                 let chip_label = "Shortcuts";
                 let lw = self.measure_text(scale, chip_label, &sans, 12.5, Weight::MEDIUM, None);
-                let chip_w = lw + 18.;
+                let chip_w = lw + 20. + 16.;
                 fill_rounded_rect(
                     pixmap,
                     scale,
                     cx,
-                    cy - 12.,
+                    cy - 12.5,
                     chip_w,
-                    24.,
-                    6.,
-                    t.fg.alpha(0.07),
+                    25.,
+                    7.,
+                    t.fg.alpha(0.065),
                 );
                 stroke_rounded_rect(
                     pixmap,
                     scale,
                     cx + 0.5,
-                    cy - 11.5,
+                    cy - 12.,
                     chip_w - 1.,
-                    23.,
-                    5.5,
+                    24.,
+                    6.5,
                     1.,
                     t.fg.alpha(0.11),
+                );
+                self.draw_icon_centered(
+                    pixmap,
+                    scale,
+                    "keyboard",
+                    14.5,
+                    cx + 15.,
+                    cy,
+                    t.dim,
                 );
                 self.draw_text(
                     pixmap,
@@ -76,7 +85,7 @@ impl Renderer {
                     Style::Normal,
                     None,
                     t.fg,
-                    cx + 9.,
+                    cx + 28.,
                     cy - 7.5,
                     lw + 2.,
                     true,
@@ -132,9 +141,9 @@ impl Renderer {
                     Style::Normal,
                     None,
                     placeholder_col,
-                    cx + 4.,
+                    cx + 3.,
                     in_y,
-                    (input_w - 4.).max(20.),
+                    (input_w - 3.).max(20.),
                     true,
                 );
                 cx
@@ -247,7 +256,7 @@ impl Renderer {
                         14.5,
                         tx + 7.,
                         cy,
-                        if state.pending_network.is_some() { t.accent } else { t.dim },
+                        t.dim,
                     );
                     tx += 20.;
                 }
@@ -380,7 +389,6 @@ impl Renderer {
                 );
                 input_right = sx - 10.0;
             } else if !armed
-                && state.panel.is_none()
                 && state.input.is_empty()
                 && sw >= 320.
                 && (state.mode() == Mode::Search || state.controls_root() || state.dashboard())
@@ -531,9 +539,9 @@ impl Renderer {
                     Style::Normal,
                     None,
                     placeholder_col,
-                    cx + 4.0,
+                    cx + 3.0,
                     in_y,
-                    (input_w - 4.0).max(20.0),
+                    (input_w - 3.0).max(20.0),
                     true,
                 );
                 if show_main_caret {
@@ -608,7 +616,7 @@ impl Renderer {
                 true,
             );
         } else if state.input.is_empty() {
-            let ph_x = if show_main_caret { cx + 4.0 } else { cx };
+            let ph_x = if show_main_caret { cx + 3.0 } else { cx };
             let ph_w = (input_right - ph_x).max(24.0);
             let full_ph = state.placeholder();
             let placeholder = if self.measure_text(

@@ -322,7 +322,7 @@ impl LauncherState {
         } else if self.inbox() && self.action_notice.is_none() {
             50
         } else if self.controls_root() {
-            36
+            32
         } else {
             42
         }
