@@ -349,7 +349,7 @@ impl LauncherState {
     pub fn can_step_back(&self) -> bool {
         self.pending_network.is_some()
             || self.action_notice.is_some()
-            || !self.active_prefix.is_empty()
+            || (!self.active_prefix.is_empty() && !self.dashboard())
     }
 
     pub fn current_prefix_sig(&self) -> String {

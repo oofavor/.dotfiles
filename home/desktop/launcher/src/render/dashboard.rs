@@ -21,12 +21,13 @@ impl Renderer {
         let font = self.sans_family.clone();
         let narrow = layout.sheet_w < 590;
         let x = SHADOW_PAD_X as f32 + 8.;
-        let y = SHADOW_PAD_TOP as f32;
+        let y = (SHADOW_PAD_TOP + INPUT_H) as f32;
         let w = layout.sheet_w as f32 - 16.;
         let right = x + w - 10.;
         let col = w / 3.;
         let media = state.items.len() > MEDIA;
-        let k = (layout.sheet_h - FOOTER_H) as f32 / if media { 390. } else { 322. };
+        // Keep the controls stationary when a player appears or disappears.
+        let k = (layout.sheet_h - INPUT_H - FOOTER_H) as f32 / 390.;
         let compact = k < 0.82;
         macro_rules! text {
             ($str:expr,$x:expr,$cy:expr,$width:expr,$sz:expr,$weight:expr,$color:expr) => {{
@@ -68,15 +69,15 @@ impl Renderer {
             draw_icon_tile(pm, s, left, cy - 11., 22., bg, border);
             renderer.draw_icon_centered(pm, s, item.fallback_icon(), 16., left + 11., cy, color);
         };
-        let header = y + INPUT_H as f32 * k / 2.;
+        let header = y + 28. * k;
         let stats = &state.stats;
         let clock = if stats.time.is_empty() {
             "Folio"
         } else {
             &stats.time
         };
-        self.draw_icon_centered(pm, s, "schedule", 20., x + 21., header, t.dim);
-        text!(clock, x + 45., header, 70., 19., Weight::MEDIUM, t.fg);
+        self.draw_icon_centered(pm, s, "schedule", 17., x + 21., header, t.dim);
+        text!(clock, x + 45., header, 70., 14.5, Weight::MEDIUM, t.fg);
         let mut edge = right;
         if !narrow {
             for (symbol, value, space) in [
@@ -102,9 +103,9 @@ impl Renderer {
         }
         text!(
             &stats.date,
-            x + 118.,
+            x + 101.,
             header,
-            edge - x - 124.,
+            edge - x - 107.,
             13.,
             Weight::NORMAL,
             t.dim

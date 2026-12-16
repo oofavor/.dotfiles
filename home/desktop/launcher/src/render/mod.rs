@@ -636,10 +636,10 @@ impl Renderer {
             h: sh,
         });
 
+        self.draw_input_bar(&mut pixmap, &mut hits, state, layout, scale, frame);
         if state.dashboard() && !state.show_help {
             self.draw_dashboard(&mut pixmap, &mut hits, state, layout, scale);
         } else {
-            self.draw_input_bar(&mut pixmap, &mut hits, state, layout, scale, frame);
             self.draw_body(&mut pixmap, &mut hits, state, layout, scale, frame);
         }
         self.draw_footer(&mut pixmap, &mut hits, state, layout, scale, frame);

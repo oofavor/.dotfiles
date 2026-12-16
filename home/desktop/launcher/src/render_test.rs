@@ -245,6 +245,21 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         assert!(state.dashboard());
         assert_eq!(state.selected, i);
     }
+    assert!(!state.can_step_back());
+    let dashboard_layout = compute_layout(&state, 1280, 800);
+    let selected = state.selected;
+    state.insert_text("x");
+    let search_layout = compute_layout(&state, 1280, 800);
+    assert_eq!(dashboard_layout.sheet_h, search_layout.sheet_h);
+    assert_eq!(dashboard_layout.sheet_w, search_layout.sheet_w);
+    state.backspace();
+    assert!(state.dashboard() && state.selected == selected);
+    state.insert_text("wifi");
+    state.clear_input();
+    assert!(state.dashboard() && state.selected == selected);
+    state.insert_text("=");
+    state.backspace();
+    assert!(state.dashboard() && state.selected == selected);
     state.insert_text("abc");
     assert!(!state.dashboard());
     assert_eq!(state.input, "abc");

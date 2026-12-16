@@ -269,7 +269,14 @@ impl LauncherState {
         if self.action_notice.is_some() {
             return;
         }
-        if self.dashboard() { self.start(""); }
+        if self.dashboard() {
+            // Enter a prefixed mode directly so Back has no phantom search to visit.
+            if text.starts_with(['=', '>', '+', ':', ';', '@', '?']) {
+                self.start(text);
+                return;
+            }
+            self.start("");
+        }
         self.armed.clear();
         self.input.insert_str(self.cursor, text);
         self.cursor += text.len();
@@ -289,7 +296,12 @@ impl LauncherState {
             self.step_back();
             return;
         }
+        if self.dashboard() { return; }
         if self.input.is_empty() && !self.active_prefix.is_empty() {
+            if self.locked_action.is_empty() && self.nav_history.last().is_some_and(|p| p.prefix_sig == "dashboard") {
+                self.jump_back();
+                return;
+            }
             if !self.locked_action.is_empty() {
                 let sec = self.locked_section.clone();
                 self.start(&format!("@{sec} "));
@@ -329,6 +341,13 @@ impl LauncherState {
     }
 
     pub(crate) fn on_input_edited(&mut self) {
+        // Dashboard is the empty state only for a search that began there.
+        if self.active_prefix.is_empty() && self.input.is_empty()
+            && self.nav_history.last().is_some_and(|p| p.prefix_sig == "dashboard")
+        {
+            self.jump_back();
+            return;
+        }
         if self.active_prefix.is_empty()
             && let Some(first) = self.input.chars().next()
             && matches!(first, '=' | '>' | '+' | ':' | ';' | '@' | '?')

@@ -161,6 +161,7 @@ impl Renderer {
                 && !state.show_help
                 && state.panel.is_none()
                 && state.input.is_empty()
+                && !state.dashboard() // Tab moves between dashboard controls.
                 && sw >= 520.
                 && (state.mode() == Mode::Search || state.controls_root())
             {
@@ -298,9 +299,14 @@ impl Renderer {
                 None, t.text_strong, cx, in_y, input_w, true,
             );
         } else if state.input.is_empty() {
+            let placeholder = if state.mode() == Mode::Search && input_w < 330. {
+                "Search Folio…".into()
+            } else {
+                state.placeholder()
+            };
             let (ph, _) = self.elide_text(
                 scale,
-                &state.placeholder(),
+                &placeholder,
                 in_family,
                 in_size,
                 Weight::NORMAL,
