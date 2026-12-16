@@ -50,42 +50,68 @@ impl Renderer {
                 && (layout.preview_w > 0
                     || state.auto_preview_mode()
                     || state.mode() == Mode::Calc);
-            for (icon, target) in [
-                ("help", HitTarget::ToggleHelp),
-                ("vertical_split", HitTarget::TogglePreview),
-            ] {
-                let preview = matches!(target, HitTarget::TogglePreview);
-                if preview && !show_preview_btn {
-                    continue;
-                }
+
+            // Explicit Ctrl+/ keycap avoids confusing "?" with the Files prefix.
+            let help_key = "Ctrl+/";
+            let help_cap_w =
+                (self.measure_text(scale, help_key, &mono, 10.5, Weight::MEDIUM, None) + 10.)
+                    .max(42.);
+            self.draw_keycap_mono(
+                pixmap,
+                scale,
+                left,
+                cy - 10.,
+                help_cap_w,
+                20.,
+                5.5,
+                t.fg.alpha(0.055),
+                t.fg.alpha(0.10),
+                help_key,
+                10.5,
+                t.dim,
+            );
+            hits.targets.push((
+                LogicalRect {
+                    x: left,
+                    y,
+                    w: help_cap_w,
+                    h,
+                },
+                HitTarget::ToggleHelp,
+            ));
+            left += help_cap_w + 10.;
+
+            if show_preview_btn {
+                let active = layout.preview_w > 0;
                 self.draw_icon_centered(
                     pixmap,
                     scale,
-                    icon,
+                    "vertical_split",
                     17.,
-                    left + 16.,
+                    left + 12.,
                     cy,
-                    if preview && layout.preview_w > 0 {
-                        t.accent
-                    } else {
-                        t.dim
-                    },
+                    if active { t.accent } else { t.dim },
                 );
                 hits.targets.push((
                     LogicalRect {
                         x: left,
                         y,
-                        w: 32.,
+                        w: 26.,
                         h,
                     },
-                    target,
+                    HitTarget::TogglePreview,
                 ));
-                left += 36.;
+                left += 32.;
             }
-            left += 6.;
+            left += 2.;
         }
 
         let primary = state.primary_action_label();
+        let primary_display: &str = if state.dashboard() && layout.sheet_w < 480 && primary.starts_with("Open ") {
+            "Open"
+        } else {
+            primary.as_str()
+        };
         let mut buttons = Vec::with_capacity(2);
         if state.show_help {
             buttons.push(("Close", "Esc", HitTarget::ToggleHelp));
@@ -99,8 +125,8 @@ impl Renderer {
         } else {
             if state.armed == "Delete" {
                 buttons.push(("Confirm delete", "Shift+↵", HitTarget::ConfirmDelete));
-            } else if !primary.is_empty() {
-                buttons.push((primary.as_str(), "↵", HitTarget::ActivateSelected));
+            } else if !primary_display.is_empty() {
+                buttons.push((primary_display, "↵", HitTarget::ActivateSelected));
             }
             if armed || prompt {
                 buttons.push(("Cancel", "Esc", HitTarget::Back));
@@ -127,6 +153,10 @@ impl Renderer {
 
         // Keep both actions clickable on narrow sheets. Drop shortcut caps
         // before shortening a long primary label; never drop Cancel or Actions.
+        let narrow = layout.sheet_w < 480;
+        let btn_pad = if narrow { 16. } else { 24. };
+        let cap_pad = if narrow { 10. } else { 15. };
+        let text_pad = if narrow { 4. } else { 8. };
         let available = right - left - 6.;
         let mut fitted = Vec::with_capacity(2);
         let mut total = 0.;
@@ -134,13 +164,13 @@ impl Renderer {
             let width = self.measure_text(scale, label, &font, 12.5, Weight::MEDIUM, None);
             let cap =
                 (self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None) + 10.).max(20.);
-            total += width + cap + 28.;
+            total += width + cap + btn_pad;
             fitted.push((label, key, target, width, cap));
         }
         if !fitted.is_empty() {
             let compact = total > available;
             if compact {
-                total = fitted.iter().map(|(_, _, _, w, _)| w + 20.).sum();
+                total = fitted.iter().map(|(_, _, _, w, _)| w + 18.).sum();
             }
             right -= total.min(available);
             let mut x = right;
@@ -155,7 +185,7 @@ impl Renderer {
                 } else {
                     label
                 };
-                let button_w = width + if compact { 20. } else { cap + 28. };
+                let button_w = width + if compact { 18. } else { cap + btn_pad };
                 let color = match target {
                     HitTarget::ActivateSelected if armed => t.bar_alert,
                     HitTarget::ActivateSelected => t.fg,
@@ -171,7 +201,7 @@ impl Renderer {
                     Style::Normal,
                     None,
                     color,
-                    x + 10.,
+                    x + text_pad,
                     cy - 7.5,
                     width + 2.,
                     true,
@@ -180,7 +210,7 @@ impl Renderer {
                     self.draw_keycap_mono(
                         pixmap,
                         scale,
-                        x + width + 18.,
+                        x + width + cap_pad,
                         cy - 10.,
                         cap,
                         20.,
@@ -203,12 +233,12 @@ impl Renderer {
                 ));
                 x += button_w;
             }
-            right -= 10.;
+            right -= if narrow { 4. } else { 8. };
         }
 
         // Render left contextual hints using the EXACT same neutral keycap system,
         // and cleanly drop hints that do not fit (never truncate to "Spac...").
-        let hint = if state.show_help {
+        let mut hint = if state.show_help {
             let (rows, columns) = layout.help_grid();
             if state.help_bindings().len() > rows * columns {
                 "↑↓  Scroll".into()
@@ -218,6 +248,13 @@ impl Renderer {
         } else {
             state.footer_hint()
         };
+        if state.dashboard() && layout.sheet_w < 480 {
+            if hint.starts_with("Space  Toggle ") {
+                hint = "Space  Toggle".into();
+            } else if hint.starts_with("←→  Adjust") {
+                hint = "←→  Adjust".into();
+            }
+        }
         if !hint.is_empty() && right > left + 24. {
             let mut hx = left;
             for (seg_idx, segment) in hint.split(" · ").enumerate() {

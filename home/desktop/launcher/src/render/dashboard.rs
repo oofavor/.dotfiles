@@ -31,8 +31,8 @@ impl Renderer {
         // Keep the controls stationary when a player appears or disappears.
         let k = (layout.sheet_h - INPUT_H - FOOTER_H) as f32 / 390.;
         let compact = k < 0.82;
-        let card_bg = t.fg.alpha(if t.is_light { 0.032 } else { 0.036 });
-        let card_border = t.fg.alpha(if t.is_light { 0.075 } else { 0.07 });
+        let card_bg = t.fg.alpha(if t.is_light { 0.028 } else { 0.032 });
+        let card_border = t.fg.alpha(if t.is_light { 0.065 } else { 0.055 });
         macro_rules! text {
             ($str:expr,$x:expr,$cy:expr,$width:expr,$sz:expr,$weight:expr,$color:expr) => {{
                 let (label, _) = self.elide_text(s, $str, &font, $sz, $weight, $width);
@@ -53,27 +53,41 @@ impl Renderer {
                 );
             }};
         }
-        let card = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect, accent_on: bool| {
+        // Strictly separate keyboard focus (accent outline + subtle tint) from enabled state
+        // (neutral elevated surface + accented switch/checkmark) so only ONE control looks focused.
+        let card = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect, enabled: bool| {
             let selected = state.selected == i;
             let hovered = state.hovered_row == Some(i);
             let fill = if selected {
                 t.selection()
-            } else if accent_on {
-                t.accent.alpha(if t.is_light { 0.12 } else { 0.15 })
             } else if hovered {
-                t.fg.alpha(0.065)
+                t.fg.alpha(0.06)
+            } else if enabled {
+                t.fg.alpha(if t.is_light { 0.05 } else { 0.052 })
             } else {
                 card_bg
             };
-            let border = if selected {
-                t.accent.alpha(0.34)
-            } else if accent_on {
-                t.accent.alpha(0.32)
-            } else {
-                card_border
-            };
             fill_rounded_rect(pm, s, r.x, r.y, r.w, r.h, 9., fill);
-            stroke_rounded_rect(pm, s, r.x + 0.5, r.y + 0.5, r.w - 1., r.h - 1., 8.5, 1., border);
+            if selected {
+                stroke_rounded_rect(
+                    pm,
+                    s,
+                    r.x + 0.75,
+                    r.y + 0.75,
+                    r.w - 1.5,
+                    r.h - 1.5,
+                    8.25,
+                    1.4,
+                    t.accent.alpha(0.58),
+                );
+            } else {
+                let border = if enabled {
+                    t.fg.alpha(if t.is_light { 0.11 } else { 0.095 })
+                } else {
+                    card_border
+                };
+                stroke_rounded_rect(pm, s, r.x + 0.5, r.y + 0.5, r.w - 1., r.h - 1., 8.5, 1., border);
+            }
             hits.targets.push((r, HitTarget::Row(i)));
         };
         let icon = |renderer: &mut Self, pm: &mut Pixmap, i: usize, left: f32, cy: f32| {
@@ -85,7 +99,7 @@ impl Renderer {
             };
             renderer.draw_icon_centered(pm, s, item.fallback_icon(), 18., left + 10., cy, color);
         };
-        let header = y + 34. * k;
+        let header = y + 32. * k;
         let stats = &state.stats;
         let clock = if stats.time.is_empty() {
             "Folio"
@@ -126,9 +140,9 @@ impl Renderer {
             t.dim
         );
         for (title, offset) in [
-            ("Overview", 76.),
-            ("Sound & display", 168.),
-            ("Quick settings", 268.),
+            ("Overview", 72.),
+            ("Sound & display", 164.),
+            ("Quick settings", 266.),
         ] {
             text!(
                 title,
@@ -144,9 +158,9 @@ impl Renderer {
             let item = &state.items[i];
             let r = LogicalRect {
                 x: x + i as f32 * (col + gap),
-                y: y + 89. * k,
+                y: y + 86. * k,
                 w: col,
-                h: 60. * k,
+                h: 58. * k,
             };
             card(pm, hits, i, r, false);
             let cy = r.y + r.h / 2.;
@@ -225,15 +239,64 @@ impl Renderer {
                 );
             }
         }
+        // Group Volume and Brightness inside one calm shared surface with an inner hairline
+        // to cut box-border density while preserving full keyboard focus clarity per row.
+        let slider_y0 = y + 178. * k;
+        let slider_row_h = 34. * k;
+        let slider_box = LogicalRect {
+            x,
+            y: slider_y0,
+            w,
+            h: slider_row_h * 2.,
+        };
+        fill_rounded_rect(pm, s, slider_box.x, slider_box.y, slider_box.w, slider_box.h, 9., card_bg);
+        stroke_rounded_rect(
+            pm,
+            s,
+            slider_box.x + 0.5,
+            slider_box.y + 0.5,
+            slider_box.w - 1.,
+            slider_box.h - 1.,
+            8.5,
+            1.,
+            card_border,
+        );
+        super::primitives::fill_rect(
+            pm,
+            s,
+            slider_box.x + 12.,
+            slider_y0 + slider_row_h,
+            slider_box.w - 24.,
+            1.,
+            t.fg.alpha(0.055),
+        );
         for i in VOLUME..=LIGHT {
             let item = &state.items[i];
             let r = LogicalRect {
                 x,
-                y: y + (181. + (i - VOLUME) as f32 * 38.) * k,
+                y: slider_y0 + (i - VOLUME) as f32 * slider_row_h,
                 w,
-                h: 34. * k,
+                h: slider_row_h,
             };
-            card(pm, hits, i, r, false);
+            let selected = state.selected == i;
+            let hovered = state.hovered_row == Some(i);
+            if selected {
+                fill_rounded_rect(pm, s, r.x + 1., r.y + 1., r.w - 2., r.h - 2., 8., t.selection());
+                stroke_rounded_rect(
+                    pm,
+                    s,
+                    r.x + 1.,
+                    r.y + 1.,
+                    r.w - 2.,
+                    r.h - 2.,
+                    7.5,
+                    1.4,
+                    t.accent.alpha(0.58),
+                );
+            } else if hovered {
+                fill_rounded_rect(pm, s, r.x + 1., r.y + 1., r.w - 2., r.h - 2., 8., t.fg.alpha(0.05));
+            }
+            hits.targets.push((r, HitTarget::Row(i)));
             let cy = r.y + r.h / 2.;
             icon(self, pm, i, x + 11., cy);
             let bx = x + if narrow { 44. } else { w * 0.48 };
@@ -246,7 +309,7 @@ impl Renderer {
                     102.,
                     14.,
                     Weight::MEDIUM,
-                    if state.selected == i { t.text_strong } else { t.fg }
+                    if selected { t.text_strong } else { t.fg }
                 );
                 text!(
                     &item.detail,
@@ -258,6 +321,7 @@ impl Renderer {
                     t.dim
                 );
             }
+            let mut badge_label = item.badge.clone();
             if let Some((kind, value)) = state.dashboard_level(i) {
                 let anim_val = if i == VOLUME && frame.vol_level >= 0.0 {
                     frame.vol_level
@@ -266,6 +330,9 @@ impl Renderer {
                 } else {
                     value as f32
                 };
+                if !(i == VOLUME && state.levels.muted) {
+                    badge_label = format!("{}%", anim_val.round().clamp(0., 100.) as i32);
+                }
                 Self::draw_level_track(
                     pm,
                     s,
@@ -276,7 +343,7 @@ impl Renderer {
                     r.h,
                     anim_val,
                     i == VOLUME && state.levels.muted,
-                    i == state.selected,
+                    selected,
                 );
                 hits.targets.push((
                     LogicalRect {
@@ -293,15 +360,15 @@ impl Renderer {
                     },
                 ));
             }
-            let tw = self.measure_text(s, &item.badge, &font, 12.5, Weight::NORMAL, None);
+            let tw = self.measure_text(s, &badge_label, &font, 12.5, Weight::NORMAL, None);
             text!(
-                &item.badge,
+                &badge_label,
                 right - tw,
                 cy,
                 tw + 1.,
                 12.5,
                 Weight::NORMAL,
-                if state.selected == i { t.fg } else { t.dim }
+                if selected { t.fg } else { t.dim }
             );
         }
         for i in 5..MEDIA {
@@ -309,11 +376,11 @@ impl Renderer {
             let on = item.badge == "On" && state.shell_online;
             let r = LogicalRect {
                 x: x + (i - 5) as f32 * (col + gap),
-                y: y + 281. * k,
+                y: y + 280. * k,
                 w: col,
                 h: 36. * k,
             };
-            card(pm, hits, i, r, narrow && on);
+            card(pm, hits, i, r, on);
             let cy = r.y + r.h / 2.;
             let left = if narrow {
                 r.x + 10.
@@ -334,9 +401,7 @@ impl Renderer {
                 (sx - left - 6.).max(20.),
                 if narrow { 12.5 } else { 14. },
                 Weight::MEDIUM,
-                if narrow && on {
-                    t.accent
-                } else if state.selected == i {
+                if state.selected == i {
                     t.text_strong
                 } else {
                     t.fg
@@ -346,7 +411,7 @@ impl Renderer {
                 self.draw_icon_centered(pm, s, "remove", 15., sx + 5., cy, t.dim);
             } else if narrow {
                 if on {
-                    self.draw_icon_centered(pm, s, "check", 14., sx + 8., cy, t.accent);
+                    self.draw_icon_centered(pm, s, "check", 14.5, sx + 8., cy, t.accent);
                 } else {
                     stroke_rounded_rect(
                         pm,
@@ -357,7 +422,7 @@ impl Renderer {
                         9.,
                         4.5,
                         1.1,
-                        t.dim.alpha(0.6),
+                        t.dim.alpha(0.55),
                     );
                 }
             } else {
@@ -382,7 +447,7 @@ impl Renderer {
             }
         }
         if media {
-            let cy = y + 361. * k;
+            let cy = y + 362. * k;
             let start = right - 108.;
             let play = &state.items[MEDIA + 1];
             if !compact {

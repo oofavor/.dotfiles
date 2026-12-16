@@ -56,6 +56,13 @@ impl Choice {
     fn copy(label: &str, value: &str) -> Self {
         Self::new(label, "content_copy", Operation::Copy(value.into()))
     }
+
+    pub fn is_launcher_meta(&self) -> bool {
+        matches!(
+            self.op,
+            Operation::Pin | Operation::MovePin(_) | Operation::Hide | Operation::EditAlias | Operation::Reset
+        )
+    }
 }
 
 pub struct ActionPanel {

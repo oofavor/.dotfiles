@@ -119,7 +119,8 @@ impl Renderer {
                 let bg = if armed {
                     t.bar_alert.alpha(0.20)
                 } else {
-                    t.selection()
+                    let base = t.selection();
+                    base.alpha((base.a as f32 / 255.0) * frame.selection_alpha)
                 };
                 fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 10., bg);
             }
@@ -514,27 +515,8 @@ impl Renderer {
         let mut rx = pill_x + pill_w - 10.0 + frame.offset;
 
         if is_danger {
-            let key = if state.armed == "Delete" {
-                "Shift+Enter"
-            } else {
-                "Enter"
-            };
-            let width = self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None) + 12.;
-            self.draw_keycap_mono(
-                pixmap,
-                scale,
-                rx - width,
-                ry + (row_h - 19.) * 0.5,
-                width,
-                19.,
-                4.5,
-                t.bar_alert.alpha(0.10),
-                t.bar_alert.alpha(0.55),
-                key,
-                10.5,
-                t.bar_alert,
-            );
-            rx -= width + 10.;
+            // Footer already shows Confirm [↵] / Cancel [Esc] and the row subtitle
+            // states the confirmation step; avoid stacking a third Enter keycap here.
         } else {
             let sans = self.sans_family.clone();
             let is_notice_unread =
@@ -673,14 +655,16 @@ impl Renderer {
             .then_some(ox + (list_w * 0.36).clamp(184.0, 240.0));
         let text_max_w = (status_x.map_or(rx, |x| x - 20.0) - lx).max(52.0);
         if item.kind == ItemKind::Notice && !item.body.is_empty() {
+            let preview_open = state.preview_visible();
+            let title_sz = if preview_open { 13.5 } else { 13.0 };
             let (t1, t1_w) =
-                self.elide_text(scale, &item.name, &sans, 13.0, Weight::MEDIUM, text_max_w);
+                self.elide_text(scale, &item.name, &sans, title_sz, Weight::MEDIUM, text_max_w);
             self.draw_text(
                 pixmap,
                 scale,
                 &t1,
                 &sans,
-                13.0,
+                title_sz,
                 Weight::MEDIUM,
                 Style::Normal,
                 None,
@@ -690,43 +674,73 @@ impl Renderer {
                 text_max_w,
                 false,
             );
-            if !item.detail.is_empty() && lx + t1_w + 16.0 < rx {
-                let sub_max = rx - (lx + t1_w + 8.0);
-                let (sub_elided, _) =
-                    self.elide_text(scale, &item.detail, &mono, 11.0, Weight::NORMAL, sub_max);
+            if preview_open {
+                // Preview pane already displays the full message body; show source & time
+                // cleanly on line 2 so the list stays scannable with zero duplicated copy.
+                if !item.detail.is_empty() {
+                    let (sub_elided, _) = self.elide_text(
+                        scale,
+                        &item.detail,
+                        &sans,
+                        12.0,
+                        Weight::NORMAL,
+                        text_max_w,
+                    );
+                    self.draw_text(
+                        pixmap,
+                        scale,
+                        &sub_elided,
+                        &sans,
+                        12.0,
+                        Weight::NORMAL,
+                        Style::Normal,
+                        None,
+                        t.dim,
+                        lx,
+                        ry + 28.0,
+                        text_max_w,
+                        false,
+                    );
+                }
+            } else {
+                if !item.detail.is_empty() && lx + t1_w + 16.0 < rx {
+                    let sub_max = rx - (lx + t1_w + 8.0);
+                    let (sub_elided, _) =
+                        self.elide_text(scale, &item.detail, &mono, 11.0, Weight::NORMAL, sub_max);
+                    self.draw_text(
+                        pixmap,
+                        scale,
+                        &sub_elided,
+                        &mono,
+                        11.0,
+                        Weight::NORMAL,
+                        Style::Normal,
+                        None,
+                        t.dim,
+                        lx + t1_w + 8.0,
+                        ry + 9.5,
+                        sub_max,
+                        false,
+                    );
+                }
+                let (t2, _) =
+                    self.elide_text(scale, &item.body, &sans, 12.0, Weight::NORMAL, text_max_w);
                 self.draw_text(
                     pixmap,
                     scale,
-                    &sub_elided,
-                    &mono,
-                    11.0,
+                    &t2,
+                    &sans,
+                    12.0,
                     Weight::NORMAL,
                     Style::Normal,
                     None,
                     t.dim,
-                    lx + t1_w + 8.0,
-                    ry + 9.5,
-                    sub_max,
+                    lx,
+                    ry + 27.0,
+                    text_max_w,
                     false,
                 );
             }
-            let (t2, _) =
-                self.elide_text(scale, &item.body, &sans, 12.0, Weight::NORMAL, text_max_w);
-            self.draw_text(
-                pixmap,
-                scale,
-                &t2,
-                &sans,
-                12.0,
-                Weight::NORMAL,
-                Style::Normal,
-                None,
-                t.dim,
-                lx,
-                ry + 27.0,
-                text_max_w,
-                false,
-            );
         } else {
             let title = item.display_title();
             let (t_fam, t_sz, t_w): (&str, f32, Weight) = if item.kind == ItemKind::Sum {
@@ -750,8 +764,15 @@ impl Renderer {
             } else {
                 t.fg
             };
-            let (elided_title, title_w) =
-                self.elide_text(scale, &title, t_fam, t_sz, t_w, text_max_w);
+            let (elided_title, title_w) = if item.kind == ItemKind::Clip {
+                if title.starts_with("http://") || title.starts_with("https://") {
+                    self.elide_middle_path(scale, &title, t_fam, t_sz, t_w, text_max_w)
+                } else {
+                    self.elide_token(scale, &title, t_fam, t_sz, t_w, text_max_w)
+                }
+            } else {
+                self.elide_text(scale, &title, t_fam, t_sz, t_w, text_max_w)
+            };
             let t_lh = (t_sz * 1.25).round();
             self.draw_text(
                 pixmap,
@@ -829,8 +850,18 @@ impl Renderer {
                     } else {
                         (&sans, 12.5)
                     };
-                    let (elided_sub, sub_w) =
-                        self.elide_text(scale, &subtitle, s_fam, s_sz, Weight::NORMAL, sub_avail);
+                    let (elided_sub, sub_w) = if item.kind == ItemKind::File {
+                        self.elide_middle_path(
+                            scale,
+                            &subtitle,
+                            s_fam,
+                            s_sz,
+                            Weight::NORMAL,
+                            sub_avail,
+                        )
+                    } else {
+                        self.elide_text(scale, &subtitle, s_fam, s_sz, Weight::NORMAL, sub_avail)
+                    };
                     badge_x = sub_x + sub_w + 13.;
                     let s_lh = (s_sz * 1.25).round();
                     self.draw_text(

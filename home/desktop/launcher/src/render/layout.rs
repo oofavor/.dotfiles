@@ -97,7 +97,7 @@ impl SheetLayout {
     pub fn help_grid(&self) -> (usize, usize) {
         let height = (self.footer_y - INPUT_H - 2 - 20).max(120);
         (
-            ((height - 8) / 26).max(1) as usize,
+            ((height - 4) / 24).max(1) as usize,
             if self.sheet_w >= 640 { 2 } else { 1 },
         )
     }
@@ -175,10 +175,22 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
     if state.pending_network.is_some() {
         return 60;
     }
-    // Keep Home, results and Dashboard stationary. The Commands directory
-    // reserves nine compact rows plus group headers even while filtering.
+    // Keep Home, results and Dashboard stationary. Bounded control submenus
+    // (Wi-Fi networks, Power, Bluetooth, Display, Audio) fit their items cleanly
+    // so short lists do not leave a large dead zone before the footer.
     let max_body = if state.controls_root() {
         LIST_TOP_PAD + FIRST_HEADER_H + 3 * SUB_HEADER_H + 9 * 36 + LIST_BOTTOM_PAD
+    } else if state.mode() == Mode::Controls
+        && !state.inbox()
+        && !state.preview_visible()
+        && !state.show_help
+        && state.panel.is_none()
+        && !matches!(state.locked_section.as_str(), "tms" | "ssh")
+        && !state.items.is_empty()
+        && state.items.len() <= 6
+    {
+        let rows = (state.items.len() as i32).max(4);
+        LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD
     } else {
         LIST_TOP_PAD + FIRST_HEADER_H + 8 * 42 + LIST_BOTTOM_PAD
     };

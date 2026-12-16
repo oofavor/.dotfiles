@@ -459,13 +459,13 @@ impl Renderer {
                 1.0,
                 t.fg.alpha(0.08),
             );
-            let max_lines = ((box_h - 16.0) / 16.0).floor().max(1.0) as usize;
+            let max_lines = ((box_h - 16.0) / 18.5).floor().max(1.0) as usize;
             self.draw_wrapped_text(
                 pm,
                 scale,
                 raw,
                 &mono,
-                11.5,
+                12.5,
                 t.fg,
                 inner_x + 9.0,
                 cy + 8.0,
@@ -484,7 +484,7 @@ impl Renderer {
                 scale,
                 &meta,
                 &mono,
-                10.5,
+                11.0,
                 Weight::NORMAL,
                 Style::Normal,
                 None,
@@ -601,14 +601,9 @@ impl Renderer {
                 3,
             );
         } else {
+            // Unread state is already signaled by the single dot in the list row;
+            // keep the preview focused on metadata, headline, and full message body.
             let unread = item.badge.eq_ignore_ascii_case("Unread");
-            let mut mx = inner_x;
-            let mut mw = inner_w;
-            if unread {
-                super::primitives::fill_circle(pm, scale, mx + 3.0, cy + 7.5, 2.8, t.accent);
-                mx += 12.0;
-                mw -= 12.0;
-            }
             let meta = if unread || item.badge.is_empty() {
                 item.detail.clone()
             } else if item.detail.is_empty() {
@@ -622,14 +617,14 @@ impl Renderer {
                     scale,
                     &meta,
                     &sans,
-                    11.5,
+                    12.0,
                     Weight::MEDIUM,
                     Style::Normal,
                     None,
                     t.dim,
-                    mx,
+                    inner_x,
                     cy,
-                    mw,
+                    inner_w,
                     true,
                 );
                 cy += 22.0;
@@ -639,7 +634,7 @@ impl Renderer {
                 scale,
                 &item.name,
                 &sans,
-                14.5,
+                15.0,
                 t.text_strong,
                 inner_x,
                 cy,

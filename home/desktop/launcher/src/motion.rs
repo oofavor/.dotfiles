@@ -34,6 +34,7 @@ impl Slide {
 
 pub struct Frame {
     pub selection: f32,
+    pub selection_alpha: f32,
     pub hover: f32,
     pub clear: f32,
     pub caret: f32,
@@ -54,6 +55,7 @@ impl Default for Frame {
     fn default() -> Self {
         Self {
             selection: 0.,
+            selection_alpha: 1.,
             hover: 1.,
             clear: 1.,
             caret: 1.,
@@ -76,6 +78,7 @@ impl Default for Frame {
 pub struct Motion {
     start: Option<Instant>,
     selection: Slide,
+    selection_fade: Slide,
     hover: Slide,
     clear: Slide,
     vol: Slide,
@@ -126,8 +129,8 @@ impl Motion {
         let cursor = if let Some(panel) = &state.panel {
             let opened = *self.panel_start.get_or_insert(ms);
             if !reduced {
-                let p = ease(ms - opened, 110.);
-                f.panel_offset = (6. * (1. - p)).round();
+                let p = ease(ms - opened, 100.);
+                f.panel_offset = (7. * (1. - p)).round();
                 f.panel_alpha = 0.25 + 0.75 * p;
             }
             panel.query.len()
@@ -172,17 +175,34 @@ impl Motion {
                     0.58 + 0.42 * ((ms - self.caret_start) * std::f32::consts::TAU / 1050.).cos();
             }
         }
-        if state.dashboard() && state.panel.is_none() && !state.show_help {
+        // Suppress main search caret on Dashboard (focus is on bento controls) and during armed confirmation.
+        if (state.dashboard() && state.panel.is_none() && !state.show_help)
+            || !state.armed.is_empty()
+        {
             f.caret = 0.;
             f.pulse = false;
         }
+        let delta = (self.selection.to - position).abs();
+        let crossed_section = !first && !nav && !typing && !reduced && delta > 54. && delta <= 140.;
         let snap = first
             || nav
             || typing
             || reduced
             || !state.armed.is_empty()
-            || (self.selection.to - position).abs() > 140.;
+            || delta > 54.;
         f.selection = self.selection.update(ms, position, 85., snap) - position;
+        if crossed_section {
+            self.selection_fade = Slide {
+                from: 0.42,
+                to: 1.0,
+                start: ms,
+            };
+        }
+        f.selection_alpha = if first || reduced {
+            self.selection_fade.update(ms, 1.0, 70., true)
+        } else {
+            self.selection_fade.update(ms, 1.0, 70., false)
+        };
         if self.hovered != state.hovered_row {
             self.hovered = state.hovered_row;
             self.hover = Slide::default();
@@ -207,6 +227,7 @@ impl Motion {
             || f.help_offset != 0.
             || f.help_alpha < 0.999
             || f.selection.abs() > 0.01
+            || f.selection_alpha < 0.999
             || f.hover < 1.
             || (f.clear - self.clear.to).abs() > 0.001
             || (f.vol_level - vol_target).abs() > 0.05

@@ -376,6 +376,90 @@ impl Renderer {
         }
     }
 
+    /// Middle-elide file paths (`~/…/launcher/src`) and URLs (`github.com/…/repo`)
+    /// so the distinguishing parent directory or repository suffix stays readable.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn elide_middle_path(
+        &mut self,
+        scale: f32,
+        text: &str,
+        family: &str,
+        size: f32,
+        weight: Weight,
+        max_w: f32,
+    ) -> (String, f32) {
+        let full_w = self.measure_text(scale, text, family, size, weight, None);
+        if full_w <= max_w + 0.25 {
+            return (text.to_string(), full_w);
+        }
+        // Strip redundant scheme prefix for cleaner URL scanning when truncating.
+        let clean = text
+            .strip_prefix("https://")
+            .or_else(|| text.strip_prefix("http://"))
+            .unwrap_or(text);
+        let clean_w = self.measure_text(scale, clean, family, size, weight, None);
+        if clean_w <= max_w + 0.25 {
+            return (clean.to_string(), clean_w);
+        }
+        let parts: Vec<&str> = clean.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() >= 3 {
+            let lead = if clean.starts_with('/') {
+                format!("/{}", parts[0])
+            } else {
+                parts[0].to_string()
+            };
+            // Try preserving as many trailing path segments as fit alongside the leading root/host.
+            for tail_n in (1..parts.len()).rev() {
+                let tail = parts[parts.len() - tail_n..].join("/");
+                let cand = format!("{lead}/…/{tail}");
+                let w = self.measure_text(scale, &cand, family, size, weight, None);
+                if w <= max_w + 0.25 {
+                    return (cand, w);
+                }
+            }
+            // If even lead + last segment is too wide, show `…/<tail>` preserving the final directory/repo.
+            for tail_n in [2usize, 1].into_iter().filter(|&n| n < parts.len()) {
+                let tail = parts[parts.len() - tail_n..].join("/");
+                let cand = format!("…/{tail}");
+                let w = self.measure_text(scale, &cand, family, size, weight, None);
+                if w <= max_w + 0.25 {
+                    return (cand, w);
+                }
+            }
+        }
+        self.elide_text(scale, clean, family, size, weight, max_w)
+    }
+
+    /// Elide commands or phrases at whitespace boundaries when feasible so flags
+    /// and tokens do not break awkwardly mid-word (`--comma…`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn elide_token(
+        &mut self,
+        scale: f32,
+        text: &str,
+        family: &str,
+        size: f32,
+        weight: Weight,
+        max_w: f32,
+    ) -> (String, f32) {
+        let (elided, w) = self.elide_text(scale, text, family, size, weight, max_w);
+        if elided == text || !elided.ends_with('…') {
+            return (elided, w);
+        }
+        let body = elided.trim_end_matches('…');
+        if let Some((prefix, _)) = body.rsplit_once(' ') {
+            let trimmed = prefix.trim_end();
+            if trimmed.len() * 10 >= body.len() * 6 {
+                let cand = format!("{trimmed} …");
+                let cw = self.measure_text(scale, &cand, family, size, weight, None);
+                if cw <= max_w + 0.25 {
+                    return (cand, cw);
+                }
+            }
+        }
+        (elided, w)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_icon_centered(
         &mut self,

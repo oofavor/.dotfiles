@@ -5,8 +5,8 @@ use crate::state::{ItemAction, LauncherItem, LauncherState};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
-const TEXT_LINE: f32 = 14.5;
-const DIR_LINE: f32 = 17.;
+const TEXT_LINE: f32 = 17.0;
+const DIR_LINE: f32 = 18.0;
 
 impl PreviewArea {
     fn file_height(self) -> f32 {
@@ -58,15 +58,15 @@ impl Renderer {
             _ => ("", item.body.as_str(), false, false),
         };
 
-        // Filename + relative path
+        // Filename + middle-elided relative path
         let (elided_name, _) =
-            self.elide_text(scale, &item.name, &mono, 13.0, Weight::SEMIBOLD, inner_w);
+            self.elide_text(scale, &item.name, &mono, 13.5, Weight::SEMIBOLD, inner_w);
         self.draw_text(
             pm,
             scale,
             &elided_name,
             &mono,
-            13.0,
+            13.5,
             Weight::SEMIBOLD,
             Style::Normal,
             None,
@@ -78,13 +78,13 @@ impl Renderer {
         );
         cy += 18.0;
         let (elided_rel, _) =
-            self.elide_text(scale, rel_path, &mono, 10.5, Weight::NORMAL, inner_w);
+            self.elide_middle_path(scale, rel_path, &mono, 11.0, Weight::NORMAL, inner_w);
         self.draw_text(
             pm,
             scale,
             &elided_rel,
             &mono,
-            10.5,
+            11.0,
             Weight::NORMAL,
             Style::Normal,
             None,
@@ -129,32 +129,23 @@ impl Renderer {
                 truncated: _,
             }) => {
                 let line_h = TEXT_LINE;
-                let max_lines = area.file_rows(line_h);
-                let start = start.min(lines.len().saturating_sub(max_lines));
-                let gutter_w = 24.0;
+                let code_sz = 12.0;
+                let max_rows = area.file_rows(line_h);
+                let start = start.min(lines.len().saturating_sub(max_rows));
+                let gutter_w = 26.0;
                 let code_x = inner_x + 8.0 + gutter_w;
                 let code_w = (inner_w - 16.0 - gutter_w).max(40.0);
+                let char_w = self.measure_text(scale, "0000000000", &mono, code_sz, Weight::NORMAL, None) / 10.0;
+                let max_cols = ((code_w / char_w.max(5.0)).floor() as usize).max(16);
                 let mut ly = cy + 7.0;
-                for (idx, line) in lines.iter().enumerate().skip(start).take(max_lines) {
-                    let lno = format!("{:>2}", idx + 1);
-                    self.draw_text(
-                        pm,
-                        scale,
-                        &lno,
-                        &mono,
-                        10.0,
-                        Weight::NORMAL,
-                        Style::Normal,
-                        None,
-                        t.dim.alpha(0.72),
-                        inner_x + 7.0,
-                        ly + 0.5,
-                        gutter_w - 4.0,
-                        false,
-                    );
-                    let (elided_line, _) =
-                        self.elide_text(scale, line, &mono, 10.5, Weight::NORMAL, code_w);
-                    let trimmed = elided_line.trim_start();
+                let mut drawn_rows = 0usize;
+                let mut last_src_line = start;
+                for (idx, line) in lines.iter().enumerate().skip(start) {
+                    if drawn_rows >= max_rows {
+                        break;
+                    }
+                    last_src_line = idx + 1;
+                    let trimmed = line.trim_start();
                     let line_col = if trimmed.starts_with("//")
                         || trimmed.starts_with('#')
                         || trimmed.starts_with("--")
@@ -167,52 +158,108 @@ impl Renderer {
                     } else {
                         t.fg
                     };
-                    if line_col == t.fg
-                        && let Some((lhs, rhs)) = elided_line.split_once('=')
-                        && !lhs.trim().is_empty()
-                        && !lhs.contains('"')
-                        && !rhs.starts_with('=')
-                    {
-                        let lhs_w = self.measure_text(scale, lhs, &mono, 10.5, Weight::NORMAL, None);
-                        self.draw_text(
-                            pm, scale, lhs, &mono, 10.5, Weight::NORMAL, Style::Normal, None,
-                            t.accent, code_x, ly, lhs_w + 2.0, false,
-                        );
-                        let rest = &elided_line[lhs.len()..];
-                        let rhs_col = if rhs.trim_start().starts_with('"') || rhs.trim_start().starts_with('\'') {
-                            t.secondary
+
+                    // Split long source lines softly across up to 2 visual rows so meaningful code stays legible.
+                    let chars: Vec<char> = line.chars().collect();
+                    let lead_spaces = chars.iter().take_while(|&&c| c == ' ').count().min(12);
+                    let hang_indent = " ".repeat((lead_spaces + 2).min(14));
+                    let mut offset = 0usize;
+                    let mut seg_idx = 0usize;
+                    while drawn_rows < max_rows && (seg_idx == 0 || (offset < chars.len() && seg_idx < 2)) {
+                        if seg_idx == 0 {
+                            let lno = format!("{:>2}", idx + 1);
+                            self.draw_text(
+                                pm,
+                                scale,
+                                &lno,
+                                &mono,
+                                10.5,
+                                Weight::NORMAL,
+                                Style::Normal,
+                                None,
+                                t.dim.alpha(0.68),
+                                inner_x + 7.0,
+                                ly + 1.0,
+                                gutter_w - 4.0,
+                                false,
+                            );
+                        }
+                        let rem = &chars[offset..];
+                        let (chunk_str, next_off) = if rem.len() <= max_cols {
+                            let body: String = rem.iter().collect();
+                            if seg_idx > 0 {
+                                (format!("{hang_indent}{}", body.trim_start()), chars.len())
+                            } else {
+                                (body, chars.len())
+                            }
+                        } else if seg_idx == 0 {
+                            // Prefer breaking on whitespace or punctuation near the wrap edge.
+                            let slice = &rem[..max_cols];
+                            let brk = slice
+                                .iter()
+                                .rposition(|c| matches!(c, ' ' | ',' | '(' | '.' | ':'))
+                                .filter(|&p| p * 10 >= max_cols * 5)
+                                .map(|p| p + 1)
+                                .unwrap_or(max_cols);
+                            (rem[..brk].iter().collect::<String>(), offset + brk)
                         } else {
-                            t.fg
+                            let rest_s = format!("{hang_indent}{}", rem.iter().collect::<String>().trim_start());
+                            let (el, _) = self.elide_text(scale, &rest_s, &mono, code_sz, Weight::NORMAL, code_w - 8.0);
+                            (el, chars.len())
                         };
-                        self.draw_text(
-                            pm, scale, rest, &mono, 10.5, Weight::NORMAL, Style::Normal, None,
-                            rhs_col, code_x + lhs_w, ly, (code_w - lhs_w).max(0.0), false,
-                        );
-                    } else {
-                        self.draw_text(
-                            pm,
-                            scale,
-                            &elided_line,
-                            &mono,
-                            10.5,
-                            Weight::NORMAL,
-                            Style::Normal,
-                            None,
-                            line_col,
-                            code_x,
-                            ly,
-                            code_w,
-                            false,
-                        );
+                        let draw_x = if seg_idx == 0 { code_x } else { code_x + 8.0 };
+                        let draw_w = if seg_idx == 0 { code_w } else { (code_w - 8.0).max(24.0) };
+                        if seg_idx == 0
+                            && line_col == t.fg
+                            && let Some((lhs, rhs)) = chunk_str.split_once('=')
+                            && !lhs.trim().is_empty()
+                            && !lhs.contains('"')
+                            && !rhs.starts_with('=')
+                        {
+                            let lhs_w = self.measure_text(scale, lhs, &mono, code_sz, Weight::NORMAL, None);
+                            self.draw_text(
+                                pm, scale, lhs, &mono, code_sz, Weight::NORMAL, Style::Normal, None,
+                                t.accent, draw_x, ly, lhs_w + 2.0, false,
+                            );
+                            let rest = &chunk_str[lhs.len()..];
+                            let rhs_col = if rhs.trim_start().starts_with('"') || rhs.trim_start().starts_with('\'') {
+                                t.secondary
+                            } else {
+                                t.fg
+                            };
+                            self.draw_text(
+                                pm, scale, rest, &mono, code_sz, Weight::NORMAL, Style::Normal, None,
+                                rhs_col, draw_x + lhs_w, ly, (draw_w - lhs_w).max(0.0), false,
+                            );
+                        } else {
+                            self.draw_text(
+                                pm,
+                                scale,
+                                &chunk_str,
+                                &mono,
+                                code_sz,
+                                Weight::NORMAL,
+                                Style::Normal,
+                                None,
+                                line_col,
+                                draw_x,
+                                ly,
+                                draw_w,
+                                false,
+                            );
+                        }
+                        ly += line_h;
+                        drawn_rows += 1;
+                        offset = next_off;
+                        seg_idx += 1;
                     }
-                    ly += line_h;
                 }
                 let sz = crate::sources::human_bytes(*total_bytes);
-                footer_meta = if lines.len() > max_lines || start > 0 {
+                footer_meta = if lines.len() > max_rows || start > 0 {
                     format!(
-                        "Lines {}–{} of {} · {sz}  (Alt+↑↓)",
+                        "Lines {}–{} of {} · {sz}",
                         start + 1,
-                        (start + max_lines).min(lines.len()),
+                        last_src_line.max(start + 1).min(lines.len()),
                         lines.len()
                     )
                 } else {

@@ -218,16 +218,8 @@ impl Renderer {
                 let has_icon = !chip_icon.is_empty();
                 let icon_space = if has_icon { 20. } else { 0. };
                 let chip_w = (label_w + icon_space + 16.).min((sw * 0.40).max(96.));
-                let chip_bg = if armed {
-                    t.bar_alert.alpha(0.14)
-                } else {
-                    t.fg.alpha(0.065)
-                };
-                let chip_border = if armed {
-                    t.bar_alert.alpha(0.32)
-                } else {
-                    t.fg.alpha(0.11)
-                };
+                let chip_bg = t.fg.alpha(0.065);
+                let chip_border = t.fg.alpha(0.11);
                 fill_rounded_rect(pixmap, scale, cx, cy - 12.5, chip_w, 25., 7., chip_bg);
                 stroke_rounded_rect(
                     pixmap,
@@ -249,7 +241,7 @@ impl Renderer {
                         14.5,
                         tx + 7.,
                         cy,
-                        if armed { t.bar_alert } else { t.dim },
+                        t.dim,
                     );
                     tx += 20.;
                 }
@@ -265,7 +257,7 @@ impl Renderer {
                     Weight::MEDIUM,
                     Style::Normal,
                     None,
-                    if armed { t.bar_alert } else { t.fg },
+                    t.fg,
                     tx,
                     cy - 7.5,
                     avail_lbl + 2.,
@@ -281,7 +273,7 @@ impl Renderer {
                 20.,
                 ox + 29.,
                 cy,
-                if armed { t.bar_alert } else { t.dim },
+                t.dim,
             );
         }
 
@@ -480,8 +472,9 @@ impl Renderer {
         let in_line_h = (in_size * 1.25).round();
         let in_y = oy + (input_h - in_line_h) * 0.5;
 
-        // On Dashboard, focus belongs to the bento controls (typing still jumps straight to search).
-        let show_main_caret = state.panel.is_none() && !state.show_help && !state.dashboard();
+        // On Dashboard focus belongs to bento controls; while armed, focus belongs to the confirmation.
+        let show_main_caret =
+            state.panel.is_none() && !state.show_help && !state.dashboard() && !armed;
         let caret = t
             .text_strong
             .alpha(if show_main_caret { frame.caret } else { 0. });

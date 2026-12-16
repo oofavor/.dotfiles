@@ -289,8 +289,8 @@ impl LauncherState {
         let Some(item) = self.items.get(self.selected) else { return String::new() };
         match &item.action {
             ItemAction::None if self.locked_section == "wifi" && self.locked_action == "connect" => {
-                if item.badge == "Connected" {
-                    "↓  Choose another network".into()
+                if item.detail == "Connected" {
+                    "↓  Switch network".into()
                 } else {
                     String::new()
                 }
@@ -300,6 +300,22 @@ impl LauncherState {
             ItemAction::SetLevel { .. } => "Shift+↵  Keep open".into(),
             ItemAction::ClipEntry { .. } if item.clip_format.is_empty() => "Ctrl+Space  Mark".into(),
             ItemAction::NoticeOp { .. } if self.action_notice.is_none() => "Del  Dismiss".into(),
+            ItemAction::OpenFile { path, .. }
+                if self.preview_visible()
+                    && matches!(
+                        self.file_previews.get(path),
+                        Some(
+                            crate::sources::FilePreviewContent::Text { .. }
+                                | crate::sources::FilePreviewContent::Directory { .. }
+                        )
+                    ) =>
+            {
+                "Alt+↑↓  Scroll preview".into()
+            }
+            _ if !self.dashboard() && self.input.is_empty() && self.mode() == Mode::Search => {
+                "Tab  Commands".into()
+            }
+            _ if self.controls_root() && self.input.is_empty() => "Tab  Search".into(),
             _ => String::new(),
         }
     }
@@ -447,12 +463,16 @@ impl LauncherState {
             ("Navigation", "Ctrl+H / Shift+Tab", "Step back one level"),
             ("Navigation", super::shortcuts::HISTORY, "Jump back in history"),
             ("Navigation", "Esc", "Cancel overlay or close"),
-            ("Modes", "Tab", "Switch Search / Commands"),
-            ("Modes", "Alt+1 / 2 / 3", "Search / Commands / Dashboard"),
+            ("Modes", "Tab", "Switch Search & Commands"),
+            ("Modes", "Alt+1 / 2 / 3", "Search, Commands, Dashboard"),
             ("Modes", "?", "Find files"),
-            ("Modes", "; / :", "Clipboard / Emoji"),
-            ("Modes", "= / > / +", "Calculator / Shell / Note"),
-            ("Modes", "Super+D / N", "Dashboard / Notifications"),
+            ("Modes", ";", "Clipboard history"),
+            ("Modes", ":", "Symbols & emoji"),
+            ("Modes", "=", "Calculator"),
+            ("Modes", ">", "Run shell command"),
+            ("Modes", "+", "Quick note"),
+            ("Files & Levels", "Alt+↑ / ↓", "Scroll file preview"),
+            ("Files & Levels", "Alt+← / →", "Adjust volume or brightness"),
             ("Actions", "↵ / Ctrl+L", "Open selection"),
             ("Actions", super::shortcuts::ACTIONS, "Contextual actions"),
             ("Actions", "Ctrl+Y", "Copy selection"),
@@ -466,14 +486,12 @@ impl LauncherState {
             ("Clipboard", "Shift+↵", "Delete clipboard entry"),
             ("Notifications", "Tab", "Notification actions"),
             ("Notifications", "Del", "Dismiss notification"),
-            ("Files", "Alt+↑ / ↓", "Scroll file preview"),
-            ("Levels", "Alt+← / →", "Adjust volume or brightness"),
         ];
         let current = match self.mode() {
             Mode::Clip => "Clipboard",
-            Mode::Files => "Files",
+            Mode::Files => "Files & Levels",
             _ if self.inbox() => "Notifications",
-            _ if matches!(self.locked_section.as_str(), "audio" | "display") => "Levels",
+            _ if matches!(self.locked_section.as_str(), "audio" | "display") => "Files & Levels",
             _ => "",
         };
         if !current.is_empty() {
