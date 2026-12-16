@@ -540,6 +540,24 @@ impl LauncherState {
             let words = if self.sys.wifi.enabled { "wifi off disable wifi" } else { "wifi on enable wifi" };
             list.push((self.wifi_switch(), words.into()));
         }
+        // Require vault intent in Search so “lock” still leads to the screen lock.
+        // Never learn these operations or promote them to Home.
+        let query = self.arg().to_lowercase();
+        if self.controls_root() && query.is_empty()
+            || ["va", "bitw", "rbw"].iter().any(|token| query.contains(token))
+        {
+            for (op, verb, detail, icon) in [
+                ("lock", "Lock", "Require a password next time", "lock"),
+                ("unlock", "Unlock", "Use the system password prompt", "lock_open"),
+                ("sync", "Sync", "Update the local vault", "sync"),
+            ] {
+                let Some(path) = self.prefs.vault.get(op).filter(|path| !path.is_empty()) else { continue };
+                let mut row = cmd_item(verb, "Vaultwarden", "Vault", detail, icon, false,
+                    ItemAction::ExecDetached(vec![path.clone()]));
+                row.key = format!("vault:{op}");
+                list.push((row, format!("{op} vaultwarden bitwarden rbw")));
+            }
+        }
         for (name, args) in &self.prefs.commands {
             if args.first().is_none_or(String::is_empty) { continue; }
             let mut item = cmd_item("Run", name, "Custom", &args[0], "terminal", false,

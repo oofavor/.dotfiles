@@ -16,6 +16,12 @@ under Enter. A connector is the destination labeled **Control** in Search.
 | `themes` or an available palette name | Themes | Apply the palette |
 | `focus mode`, `dnd` | Standalone commands | The notification inbox contains messages, not these switches. |
 
+When Home Manager enables `programs.rbw`, type `vault`, `bitwarden` or `rbw`
+for **Lock**, **Unlock** and **Sync**. Use `unlock vault` to select Unlock
+immediately. A bare `lock` still targets the screen. These actions manage the
+local `rbw` session only. Authentication uses pinentry; Folio never lists
+vault entries or copies passwords. Check the notification inbox for the result.
+
 Search also includes apps, windows and projects. Tab limits discovery to controls
 and commands. `@` and Super+P are alternative entries to Tab. A path such as
 `@wifi off` is **already inside Wi-Fi**; it is not the same as searching for

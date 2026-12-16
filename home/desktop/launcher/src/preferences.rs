@@ -14,6 +14,7 @@ struct Config {
     favorites: Vec<String>,
     aliases: HashMap<String, String>,
     commands: BTreeMap<String, Vec<String>>,
+    vault: BTreeMap<String, String>,
     #[serde(rename = "webSearches")]
     web_searches: BTreeMap<String, String>,
 }
@@ -29,6 +30,8 @@ pub struct Preferences {
     pub managed: HashMap<String, String>,
     #[serde(skip)]
     pub commands: BTreeMap<String, Vec<String>>,
+    #[serde(skip)]
+    pub vault: BTreeMap<String, String>,
     #[serde(skip)]
     pub web_searches: BTreeMap<String, String>,
     // Newest first. Only successful selections contribute to search history.
@@ -80,6 +83,7 @@ impl Preferences {
 
     fn configure(&mut self, config: Config) {
         self.commands = config.commands;
+        self.vault = config.vault;
         self.web_searches = config.web_searches.into_iter()
             .filter(|(_, url)| url.starts_with("https://"))
             .map(|(key, url)| (key.to_lowercase(), url)).collect();

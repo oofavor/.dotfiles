@@ -45,6 +45,21 @@ let
     }
   );
   cfg = config.ofavor.desktop.launcher;
+
+  # Authentication stays in rbw's pinentry. No vault values or diagnostics
+  # travel through Folio, the desktop notification service or the journal.
+  vaultCommand =
+    operation: success:
+    (toString (
+      pkgs.writeShellScript "folio-vault-${operation}" ''
+        if ${lib.getExe' config.programs.rbw.package "rbw"} ${operation} </dev/null >/dev/null 2>&1; then
+          message='${success}'
+        else
+          message='Could not ${operation} the vault. Check rbw in a terminal.'
+        fi
+        exec ${lib.getExe' pkgs.libnotify "notify-send"} -a Folio Vaultwarden "$message"
+      ''
+    ));
 in
 {
   options.ofavor.desktop.launcher = {
@@ -80,6 +95,11 @@ in
     xdg.configFile."folio-launcher/search.json".text = builtins.toJSON {
       favorites = lib.unique cfg.favorites;
       inherit (cfg) aliases commands webSearches;
+      vault = lib.optionalAttrs config.programs.rbw.enable {
+        lock = vaultCommand "lock" "Vault locked.";
+        unlock = vaultCommand "unlock" "Vault unlocked.";
+        sync = vaultCommand "sync" "Vault synced.";
+      };
     };
 
     systemd.user.services.folio-launcher = {

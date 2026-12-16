@@ -1134,6 +1134,22 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         state.start(query);
         assert_eq!(state.help_bindings()[0].1, key, "{query}");
     }
+    for op in ["lock", "unlock", "sync"] {
+        state.prefs.vault.insert(op.into(), format!("/mock/vault-{op}"));
+    }
+    for query in ["vaultwarden", "@vault", "rbw", "bitwarden"] {
+        state.start(query);
+        assert_eq!(state.items.iter().filter(|i| i.key.starts_with("vault:")).count(), 3, "{query}");
+    }
+    state.start("unlock vaultwarden");
+    assert_eq!(state.items[0].key, "vault:unlock");
+    assert!(!state.items[0].personal());
+    assert_eq!(state.primary_action_label(), "Unlock");
+    for query in ["", "lock", "@lock"] {
+        state.start(query);
+        assert!(!state.items.iter().any(|i| i.key.starts_with("vault:")));
+    }
+    state.prefs.vault.clear();
     state.start("=12+3");
     let narrow = compute_layout(&state, 320, 340);
     let (_, hits) = renderer.render_sheet(&state, &narrow, 1.);

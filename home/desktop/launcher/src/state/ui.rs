@@ -128,7 +128,7 @@ impl LauncherState {
         match item.kind {
             ItemKind::App => "Open".into(),
             ItemKind::Window => "Focus".into(),
-            ItemKind::Command if item.verb == "Open" => "Open".into(),
+            ItemKind::Command if item.verb == "Open" || item.key.starts_with("vault:") => item.verb.clone(),
             ItemKind::Command => "Run command".into(),
             ItemKind::Setting if matches!(item.action, ItemAction::None) => String::new(),
             ItemKind::Setting if matches!(&item.action, ItemAction::WifiConnect { name, .. }
