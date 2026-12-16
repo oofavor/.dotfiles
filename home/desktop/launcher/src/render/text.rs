@@ -201,7 +201,7 @@ impl Renderer {
         y + end_y_offset
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub(super) fn measure_wrapped_height(
         &mut self,
         scale: f32,
@@ -489,36 +489,6 @@ impl Renderer {
             }
         }
         self.elide_text(scale, clean, family, size, weight, max_w)
-    }
-
-    /// Elide commands or phrases at whitespace boundaries when feasible so flags
-    /// and tokens do not break awkwardly mid-word (`--comma…`).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn elide_token(
-        &mut self,
-        scale: f32,
-        text: &str,
-        family: &str,
-        size: f32,
-        weight: Weight,
-        max_w: f32,
-    ) -> (String, f32) {
-        let (elided, w) = self.elide_text(scale, text, family, size, weight, max_w);
-        if elided == text || !elided.ends_with('…') {
-            return (elided, w);
-        }
-        let body = elided.trim_end_matches('…');
-        if let Some((prefix, _)) = body.rsplit_once(' ') {
-            let trimmed = prefix.trim_end();
-            if trimmed.len() * 10 >= body.len() * 6 {
-                let cand = format!("{trimmed} …");
-                let cw = self.measure_text(scale, &cand, family, size, weight, None);
-                if cw <= max_w + 0.25 {
-                    return (cand, cw);
-                }
-            }
-        }
-        (elided, w)
     }
 
     #[allow(clippy::too_many_arguments)]

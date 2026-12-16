@@ -239,8 +239,8 @@ impl Renderer {
                 pm,
                 scale,
                 mode_meta,
-                &mono,
-                11.0,
+                &sans,
+                11.5,
                 Weight::NORMAL,
                 Style::Normal,
                 None,
@@ -418,7 +418,7 @@ impl Renderer {
                 pm,
                 scale,
                 &fmt,
-                &mono,
+                &sans,
                 11.5,
                 Weight::MEDIUM,
                 Style::Normal,
@@ -437,10 +437,7 @@ impl Renderer {
             } else {
                 item.name.as_str()
             };
-            let avail_h = (max_y - cy - 28.0).max(52.0);
-            let max_avail_lines = ((avail_h - 18.0) / 18.5).floor().max(1.0) as usize;
-            let text_h = self.measure_wrapped_height(scale, raw, &mono, 12.5, inner_w - 18.0, max_avail_lines);
-            let box_h = (text_h + 18.0).clamp(52.0, avail_h);
+            let box_h = (max_y - cy - 26.0).max(72.0);
             fill_rounded_rect(
                 pm,
                 scale,
@@ -462,7 +459,7 @@ impl Renderer {
                 1.0,
                 t.fg.alpha(0.08),
             );
-            let max_lines = ((box_h - 16.0) / 18.5).floor().max(1.0) as usize;
+            let max_lines = ((box_h - 20.0) / 18.5).floor().max(1.0) as usize;
             self.draw_wrapped_text(
                 pm,
                 scale,
@@ -470,9 +467,9 @@ impl Renderer {
                 &mono,
                 12.5,
                 t.fg,
-                inner_x + 9.0,
-                cy + 9.0,
-                inner_w - 18.0,
+                inner_x + 10.0,
+                cy + 10.0,
+                inner_w - 20.0,
                 max_lines,
             );
             let chars = raw.chars().count();
@@ -486,14 +483,14 @@ impl Renderer {
                 pm,
                 scale,
                 &meta,
-                &mono,
-                11.0,
+                &sans,
+                11.5,
                 Weight::NORMAL,
                 Style::Normal,
                 None,
                 t.dim,
                 inner_x,
-                cy + box_h + 8.0,
+                cy + box_h + 7.0,
                 inner_w,
                 true,
             );
@@ -646,7 +643,29 @@ impl Renderer {
             );
             cy += 10.0;
             if !item.body.is_empty() {
-                let rem_lines = ((max_y - cy) / 20.0).floor().max(1.0) as usize;
+                let box_h = (max_y - cy - 4.0).max(56.0);
+                fill_rounded_rect(
+                    pm,
+                    scale,
+                    inner_x,
+                    cy,
+                    inner_w,
+                    box_h,
+                    6.0,
+                    t.fg.alpha(if t.is_light { 0.04 } else { 0.045 }),
+                );
+                stroke_rounded_rect(
+                    pm,
+                    scale,
+                    inner_x + 0.5,
+                    cy + 0.5,
+                    inner_w - 1.0,
+                    box_h - 1.0,
+                    5.5,
+                    1.0,
+                    t.fg.alpha(0.08),
+                );
+                let rem_lines = ((box_h - 20.0) / 20.0).floor().max(1.0) as usize;
                 self.draw_wrapped_text(
                     pm,
                     scale,
@@ -654,9 +673,9 @@ impl Renderer {
                     &sans,
                     13.5,
                     t.fg.alpha(0.92),
-                    inner_x,
-                    cy,
-                    inner_w,
+                    inner_x + 10.0,
+                    cy + 10.0,
+                    inner_w - 20.0,
                     rem_lines,
                 );
             }

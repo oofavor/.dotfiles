@@ -152,7 +152,7 @@ impl Motion {
             };
             if nav && !first && !reduced && state.pending_network.is_none() {
                 self.content_fade = Slide {
-                    from: 0.78,
+                    from: 0.18,
                     to: 1.0,
                     start: ms,
                 };
@@ -163,8 +163,8 @@ impl Motion {
         let cursor = if let Some(panel) = &state.panel {
             let opened = *self.panel_start.get_or_insert(ms);
             if !reduced {
-                let p = ease_quad(ms - opened, 110.);
-                f.panel_offset = (10. * (1. - p)).round();
+                let p = ease_quad(ms - opened, 145.);
+                f.panel_offset = (16. * (1. - p)).round();
                 f.panel_alpha = p;
             }
             panel.query.len()
@@ -173,8 +173,8 @@ impl Motion {
         } else if state.show_help {
             let opened = *self.help_start.get_or_insert(ms);
             if !reduced {
-                let p = ease_quad(ms - opened, 115.);
-                f.help_offset = (6. * (1. - p)).round();
+                let p = ease_quad(ms - opened, 120.);
+                f.help_offset = (8. * (1. - p)).round();
                 f.help_alpha = 0.20 + 0.80 * p;
             }
             state.help_query.len()
@@ -197,11 +197,11 @@ impl Motion {
             self.caret_start = ms;
         }
         // Only translate new content. Never resample glyphs or blend two result lists.
-        f.offset = (self.distance * (1. - ease_quad(ms - self.changed, 115.))).round();
+        f.offset = (self.distance * (1. - ease_quad(ms - self.changed, 140.))).round();
         f.content_alpha = if first || reduced {
-            self.content_fade.update(ms, 1.0, 90., true)
+            self.content_fade.update(ms, 1.0, 140., true)
         } else {
-            self.content_fade.update_quad(ms, 1.0, 90., false)
+            self.content_fade.update_quad(ms, 1.0, 140., false)
         };
         let mode_target = if state.dashboard() {
             2.0
@@ -212,7 +212,7 @@ impl Motion {
         };
         f.mode_tab = self
             .mode_tab
-            .update_quad(ms, mode_target, 115., first || reduced);
+            .update_quad(ms, mode_target, 150., first || reduced);
         let open = if reduced { 1. } else { ease(ms, 115.) };
         f.opacity = 1. - 0.55 * (1. - open);
         if !reduced {
@@ -232,25 +232,25 @@ impl Motion {
             f.pulse = false;
         }
         let delta = (self.selection.to - position).abs();
-        let crossed_section = !first && !nav && !typing && !reduced && delta > 54. && delta <= 140.;
+        let crossed_section = !first && !nav && !typing && !reduced && delta > 96. && delta <= 150.;
         let snap = first
             || nav
             || typing
             || reduced
             || !state.armed.is_empty()
-            || delta > 54.;
-        f.selection = self.selection.update(ms, position, 95., snap) - position;
+            || delta > 96.;
+        f.selection = self.selection.update_quad(ms, position, 140., snap) - position;
         if crossed_section {
             self.selection_fade = Slide {
-                from: 0.58,
+                from: 0.45,
                 to: 1.0,
                 start: ms,
             };
         }
         f.selection_alpha = if first || reduced {
-            self.selection_fade.update(ms, 1.0, 90., true)
+            self.selection_fade.update(ms, 1.0, 110., true)
         } else {
-            self.selection_fade.update_quad(ms, 1.0, 90., false)
+            self.selection_fade.update_quad(ms, 1.0, 110., false)
         };
         if self.hovered != state.hovered_row {
             self.hovered = state.hovered_row;

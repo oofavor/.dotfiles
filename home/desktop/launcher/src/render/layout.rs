@@ -180,7 +180,7 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
     // (control submenus, short Notifications inbox, short Clipboard history) so they never
     // leave a large empty void above the footer.
     let max_body = if state.show_help {
-        468
+        480
     } else if state.controls_root() {
         LIST_TOP_PAD + FIRST_HEADER_H + 3 * SUB_HEADER_H + 9 * 36 + LIST_BOTTOM_PAD
     } else if state.inbox()
@@ -232,15 +232,10 @@ pub fn max_rows(state: &LauncherState, screen_h: i32) -> usize {
 
 pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> SheetLayout {
     let preview = state.preview_visible() && !state.show_help;
-    // A preview divides the existing sheet; it never resizes the surface.
+    // A preview divides the existing sheet at one consistent 50/50 split; it never resizes the surface.
     let sheet_w = (screen_w - 32).clamp(320, 760);
     let preview_w = if preview && sheet_w >= MIN_PREVIEW_WIDTH {
-        let ratio = match state.mode() {
-            Mode::Files => 0.52,
-            Mode::Clip => 0.48,
-            _ => 0.44,
-        };
-        (sheet_w as f32 * ratio).round() as i32
+        (sheet_w as f32 * 0.50).round() as i32
     } else {
         0
     };

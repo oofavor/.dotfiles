@@ -44,10 +44,10 @@ impl Renderer {
         );
 
         let narrow = layout.sheet_w < 480;
-        let keycap_fill = t.fg.alpha(if t.is_light { 0.075 } else { 0.08 });
-        let keycap_border = t.fg.alpha(if t.is_light { 0.15 } else { 0.145 });
-        let keycap_fg = t.dim.mix(t.fg, 0.24);
-        let muted_lbl = t.dim.mix(t.fg, 0.12);
+        let keycap_fill = t.fg.alpha(if t.is_light { 0.075 } else { 0.085 });
+        let keycap_border = t.fg.alpha(if t.is_light { 0.15 } else { 0.155 });
+        let keycap_fg = t.dim.mix(t.fg, 0.32);
+        let muted_lbl = t.dim.mix(t.fg, 0.22);
 
         if normal {
             let show_preview_btn = !state.dashboard()
@@ -58,12 +58,13 @@ impl Renderer {
                     || state.mode() == Mode::Calc);
 
             // Consistent `Label [Key]` grammar across both left and right footer controls.
-            // On narrow sheets (<440px), keep a compact clickable `[Ctrl+/]` cap so Help stays discoverable.
-            let help_key = "Ctrl+/";
-            let help_cap_w =
-                (self.measure_text(scale, help_key, &mono, 10.5, Weight::MEDIUM, None) + 10.)
-                    .max(40.);
+            // On narrow sheets (<440px), omit Help instead of emitting an unlabeled orphan keycap
+            // that could be misread as the prefix for the adjacent hint.
             if layout.sheet_w >= 440 {
+                let help_key = "Ctrl+/";
+                let help_cap_w =
+                    (self.measure_text(scale, help_key, &mono, 10.5, Weight::MEDIUM, None) + 10.)
+                        .max(40.);
                 let help_lbl = "Help";
                 let lw = self.measure_text(scale, help_lbl, &font, 12.0, Weight::NORMAL, None);
                 let item_w = lw + 6. + help_cap_w;
@@ -106,31 +107,6 @@ impl Renderer {
                     HitTarget::ToggleHelp,
                 ));
                 left += item_w + 14.;
-            } else {
-                self.draw_keycap_mono(
-                    pixmap,
-                    scale,
-                    left,
-                    cy - 10.,
-                    help_cap_w,
-                    20.,
-                    5.5,
-                    keycap_fill,
-                    keycap_border,
-                    help_key,
-                    10.5,
-                    keycap_fg,
-                );
-                hits.targets.push((
-                    LogicalRect {
-                        x: left - 4.,
-                        y,
-                        w: help_cap_w + 8.,
-                        h,
-                    },
-                    HitTarget::ToggleHelp,
-                ));
-                left += help_cap_w + 8.;
             }
 
             if show_preview_btn {
@@ -190,19 +166,29 @@ impl Renderer {
         if state.show_help {
             buttons.push(("Close", "Esc", HitTarget::ToggleHelp));
         } else if let Some(menu) = panel {
+            if menu.len() > 0 {
+                buttons.push((
+                    if menu.confirming { "Confirm" } else { "Run" },
+                    "↵",
+                    HitTarget::PanelRow(menu.selected),
+                ));
+            }
             if menu.confirming {
                 buttons.push(("Cancel", "Esc", HitTarget::PanelBack));
             } else if menu.has_parent() {
                 buttons.push(("Back", "Esc", HitTarget::PanelBack));
+            } else {
+                buttons.push(("Close", "Esc", HitTarget::TogglePanel));
             }
-            buttons.push(("Close", "Esc", HitTarget::TogglePanel));
         } else {
             if state.armed == "Delete" {
                 buttons.push(("Confirm delete", "Shift+↵", HitTarget::ConfirmDelete));
             } else if !primary_display.is_empty() {
                 buttons.push((primary_display, "↵", HitTarget::ActivateSelected));
             }
-            if armed || prompt {
+            if armed {
+                buttons.push(("Disarm", "Esc", HitTarget::Back));
+            } else if prompt {
                 buttons.push(("Cancel", "Esc", HitTarget::Back));
             } else if state.has_actions() {
                 buttons.push((
@@ -262,6 +248,8 @@ impl Renderer {
                 let color = match target {
                     HitTarget::ActivateSelected if armed => t.bar_alert,
                     HitTarget::ActivateSelected => t.text_strong,
+                    HitTarget::PanelRow(_) if panel.is_some_and(|p| p.confirming) => t.bar_alert,
+                    HitTarget::PanelRow(_) => t.text_strong,
                     _ => muted_lbl,
                 };
                 self.draw_text(

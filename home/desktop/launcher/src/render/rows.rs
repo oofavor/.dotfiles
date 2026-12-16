@@ -87,18 +87,15 @@ impl Renderer {
                     t.fg.alpha(0.05 * frame.hover * content_a),
                 );
             }
-            if state
-                .items
-                .get(state.selected)
-                .is_some_and(|it| it.kind != ItemKind::Hint)
+            if !panel_open
+                && state
+                    .items
+                    .get(state.selected)
+                    .is_some_and(|it| it.kind != ItemKind::Hint)
                 && let Some(sy) = layout.row_y(state.selected, row_h)
             {
                 let sy = sy + frame.selection;
-                if panel_open {
-                    // When the Action Panel owns keyboard focus, keep only a quiet neutral anchor
-                    // on the underlying row so the foreground popover has undisputed priority.
-                    fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 10., t.fg.alpha(0.045));
-                } else {
+                {
                     let sel_a = frame.selection_alpha.clamp(0.0, 1.0) * sel_content_a;
                     let bg = if armed {
                         t.bar_alert.alpha(0.20 * sel_content_a)
@@ -489,7 +486,7 @@ impl Renderer {
                 if is_selected {
                     t.bar_alert
                 } else {
-                    t.bar_alert.alpha(0.76)
+                    t.fg.alpha(0.78)
                 }
             } else if is_selected {
                 t.accent
@@ -788,12 +785,10 @@ impl Renderer {
             } else {
                 t.fg
             };
-            let (elided_title, title_w) = if item.kind == ItemKind::Clip {
-                if title.starts_with("http://") || title.starts_with("https://") {
-                    self.elide_middle_path(scale, &title, t_fam, t_sz, t_w, text_max_w)
-                } else {
-                    self.elide_token(scale, &title, t_fam, t_sz, t_w, text_max_w)
-                }
+            let (elided_title, title_w) = if item.kind == ItemKind::Clip
+                && (title.starts_with("http://") || title.starts_with("https://"))
+            {
+                self.elide_middle_path(scale, &title, t_fam, t_sz, t_w, text_max_w)
             } else {
                 self.elide_text(scale, &title, t_fam, t_sz, t_w, text_max_w)
             };

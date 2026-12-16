@@ -266,19 +266,19 @@ impl LauncherState {
             ItemAction::LaunchApp(app) => {
                 app_actions(&mut rows, app, &self.cfg.terminal_bin);
                 if let Some(bin) = app.command.first() {
-                    rows.push(Choice::copy("Copy Executable", bin));
+                    rows.push(Choice::copy("Copy executable", bin));
                 }
-                rows.push(Choice::copy("Copy Desktop ID", &app.id));
+                rows.push(Choice::copy("Copy desktop ID", &app.id));
             }
             ItemAction::FocusWindow { win_id, app } => {
                 if let Some(app) = app {
                     app_actions(&mut rows, app, &self.cfg.terminal_bin);
                     if !app.actions.iter().any(|action| action.id == "new-window") {
-                        rows.push(alternate("Launch Application Again", "open_in_new"));
+                        rows.push(alternate("Launch application again", "open_in_new"));
                     }
                 }
                 rows.push(Choice::new(
-                    "Toggle Fullscreen",
+                    "Toggle fullscreen",
                     "fullscreen",
                     Operation::Fullscreen(*win_id),
                 ));
@@ -290,49 +290,49 @@ impl LauncherState {
                         .get(win_id)
                         .and_then(|w| w.title.clone())
                 {
-                    rows.push(Choice::copy("Copy Window Title", &title));
+                    rows.push(Choice::copy("Copy window title", &title));
                 }
                 rows.push(
-                    Choice::new("Close Window", "close", Operation::Close(*win_id)).destructive(),
+                    Choice::new("Close window", "close", Operation::Close(*win_id)).destructive(),
                 );
             }
             ItemAction::OpenProject(entry) => {
-                rows.push(alternate("Open on This Workspace", "open_in_new"));
+                rows.push(alternate("Open on this workspace", "open_in_new"));
                 if !entry.path.is_empty() {
                     rows.push(Choice::new(
-                        "Open in File Manager",
+                        "Open in file manager",
                         "folder_open",
                         Operation::Spawn(vec!["xdg-open".into(), entry.path.clone()]),
                     ));
                     rows.push(Choice::new(
-                        "Open Terminal Here",
+                        "Open terminal here",
                         "terminal",
                         Operation::Spawn(vec![
                             self.cfg.terminal_bin.clone(),
                             format!("--working-directory={}", entry.path),
                         ]),
                     ));
-                    rows.push(Choice::copy("Copy Path", &entry.path));
+                    rows.push(Choice::copy("Copy path", &entry.path));
                 }
                 if entry.is_session {
-                    rows.push(Choice::copy("Copy Session Name", &entry.name));
+                    rows.push(Choice::copy("Copy session name", &entry.name));
                 }
             }
             ItemAction::SshConnect { host, copy_value } => {
-                rows.push(alternate("Copy Address", "content_copy"));
+                rows.push(alternate("Copy address", "content_copy"));
                 if host != copy_value {
-                    rows.push(Choice::copy("Copy Host", host));
+                    rows.push(Choice::copy("Copy host", host));
                 }
             }
             ItemAction::CopyValue(value) if item.kind == ItemKind::Sum => {
-                rows.push(Choice::copy("Copy Expression", self.arg()));
+                rows.push(Choice::copy("Copy expression", self.arg()));
                 rows.push(Choice::copy(
-                    "Copy Equation",
+                    "Copy equation",
                     &format!("{} = {value}", self.arg()),
                 ));
             }
             ItemAction::ClipEntry { .. } => {
-                rows.push(alternate("Delete from History", "delete").destructive());
+                rows.push(alternate("Delete from history", "delete").destructive());
             }
             ItemAction::OpenFile {
                 path,
@@ -349,11 +349,11 @@ impl LauncherState {
                         .unwrap_or_else(|| path.clone())
                 };
                 if *is_dir {
-                    rows.push(alternate("Open in File Manager", "folder_open"));
+                    rows.push(alternate("Open in file manager", "folder_open"));
                 } else if *is_text {
-                    rows.push(alternate("Open with Default App", "open_in_new"));
+                    rows.push(alternate("Open with default app", "open_in_new"));
                     rows.push(Choice::new(
-                        "Open Folder in Terminal",
+                        "Open folder in terminal",
                         "terminal",
                         Operation::Spawn(vec![
                             self.cfg.terminal_bin.clone(),
@@ -361,12 +361,12 @@ impl LauncherState {
                         ]),
                     ));
                     rows.push(Choice::new(
-                        "Reveal in File Manager",
+                        "Reveal in file manager",
                         "folder_open",
                         Operation::Spawn(vec!["xdg-open".into(), parent_dir]),
                     ));
                 } else {
-                    rows.push(alternate("Open Folder in Terminal", "terminal"));
+                    rows.push(alternate("Open folder in terminal", "terminal"));
                     rows.push(Choice::new(
                         "Open in Neovim",
                         "edit_note",
@@ -378,14 +378,14 @@ impl LauncherState {
                         ]),
                     ));
                     rows.push(Choice::new(
-                        "Reveal in File Manager",
+                        "Reveal in file manager",
                         "folder_open",
                         Operation::Spawn(vec!["xdg-open".into(), parent_dir]),
                     ));
                 }
-                rows.push(Choice::copy("Copy Path", path).shortcut("Ctrl+Y"));
+                rows.push(Choice::copy("Copy path", path).shortcut("Ctrl+Y"));
                 if rel_path != path {
-                    rows.push(Choice::copy("Copy Relative Path", rel_path));
+                    rows.push(Choice::copy("Copy relative path", rel_path));
                 }
             }
             ItemAction::NoticeOp { notice, .. } => {
@@ -397,7 +397,7 @@ impl LauncherState {
                     ));
                 }
                 rows.push(
-                    Choice::new("Copy Text", "content_copy", Operation::Notice(NoticeOp::Copy))
+                    Choice::new("Copy text", "content_copy", Operation::Notice(NoticeOp::Copy))
                         .shortcut("Ctrl+Y"),
                 );
                 rows.push(
@@ -410,11 +410,11 @@ impl LauncherState {
                 );
             }
             ItemAction::RunShell(cmd) => {
-                rows.push(alternate("Run in Background", "play_arrow"));
-                rows.push(Choice::copy("Copy Command", cmd).shortcut("Ctrl+Y"));
+                rows.push(alternate("Run in background", "play_arrow"));
+                rows.push(Choice::copy("Copy command", cmd).shortcut("Ctrl+Y"));
             }
             ItemAction::AppendNote(note) => {
-                rows.push(Choice::copy("Copy Note", note).shortcut("Ctrl+Y"));
+                rows.push(Choice::copy("Copy note", note).shortcut("Ctrl+Y"));
             }
             ItemAction::EnterPrefix(prefix) => {
                 // Use the same Control paths as the keyboard, including the password
@@ -424,59 +424,59 @@ impl LauncherState {
                 };
                 match prefix.as_str() {
                     "@wifi " => {
-                        rows.push(go("Browse Nearby Networks", "wifi", "@wifi connect "));
+                        rows.push(go("Browse nearby networks", "wifi", "@wifi connect "));
                         if !self.sys.wifi.active.is_empty() && !self.qs.privacy {
-                            rows.push(Choice::copy("Copy Network Name", &self.sys.wifi.active));
+                            rows.push(Choice::copy("Copy network name", &self.sys.wifi.active));
                         }
                     }
                     "@bluetooth " => {
                         rows.push(go(
-                            "Connect Paired Device",
+                            "Connect paired device",
                             "bluetooth_connected",
                             "@bluetooth connect ",
                         ));
                         rows.push(go(
-                            "Pair New Device",
+                            "Pair new device",
                             "bluetooth_searching",
                             "@bluetooth pair ",
                         ));
                         if self.sys.bluetooth.devices.iter().any(|d| d.connected) {
                             rows.push(go(
-                                "Choose Device to Disconnect",
+                                "Choose device to disconnect",
                                 "link_off",
                                 "@bluetooth disconnect ",
                             ));
                         }
                     }
-                    "@power " => rows.push(go("Choose Power Profile", "speed", "@power profile ")),
+                    "@power " => rows.push(go("Choose power profile", "speed", "@power profile ")),
                     "@notifications " => rows.push(go(
-                        "Show Unread",
+                        "Show unread",
                         "mark_email_unread",
                         "@notifications unread",
                     )),
                     "@theme " => {
                         let c = self.theme.accent;
                         rows.push(Choice::copy(
-                            "Copy Current Accent Color",
+                            "Copy current accent color",
                             &format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b),
                         ));
                     }
                     _ => {}
                 }
-                rows.push(Choice::copy("Copy Search Prefix", prefix));
+                rows.push(Choice::copy("Copy search prefix", prefix));
             }
             ItemAction::SetTheme(_) => {
                 if let Some(swatch) = item.swatch {
                     let c = swatch.accent;
                     rows.push(Choice::copy(
-                        "Copy Accent Color",
+                        "Copy accent color",
                         &format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b),
                     ));
                 }
-                rows.push(Choice::copy("Copy Theme Name", &item.name));
+                rows.push(Choice::copy("Copy theme name", &item.name));
             }
             ItemAction::WifiConnect { name, .. } => {
-                rows.push(Choice::copy("Copy Network Name", name))
+                rows.push(Choice::copy("Copy network name", name))
             }
             ItemAction::AdjustLevel { kind, value, .. } => {
                 let (icon, presets): (&'static str, &[u8]) = match kind {
@@ -484,7 +484,7 @@ impl LauncherState {
                     LevelKind::Volume => ("volume_up", &[0, 25, 50, 75, 100]),
                 };
                 if *kind == LevelKind::Brightness {
-                    rows.push(alternate("−5% Brightness", "brightness_low"));
+                    rows.push(alternate("−5% brightness", "brightness_low"));
                 }
                 for &pct in presets {
                     rows.push(Choice::new(
@@ -493,58 +493,58 @@ impl LauncherState {
                         Operation::SetLevel(*kind, pct),
                     ));
                 }
-                rows.push(Choice::copy("Copy Level", &format!("{value}%")));
+                rows.push(Choice::copy("Copy level", &format!("{value}%")));
             }
             ItemAction::SetLevel { value, .. } => {
-                rows.push(alternate("Apply and Keep Open", "check"));
-                rows.push(Choice::copy("Copy Level", &format!("{value}%")));
+                rows.push(alternate("Apply and keep open", "check"));
+                rows.push(Choice::copy("Copy level", &format!("{value}%")));
             }
             ItemAction::QsCall { .. } | ItemAction::System { .. } if !item.prefix.is_empty() => {
-                rows.push(Choice::copy("Copy Search Prefix", &item.prefix))
+                rows.push(Choice::copy("Copy search prefix", &item.prefix))
             }
-            _ => rows.push(Choice::copy("Copy Name", &item.name)),
+            _ => rows.push(Choice::copy("Copy name", &item.name)),
         }
         if item.personal() && !self.qs.privacy {
             let id = &item.key;
             if self.prefs.hidden.contains(id) {
                 rows.push(Choice::new(
-                    "Restore in Search",
+                    "Restore in search",
                     "visibility",
                     Operation::Restore(id.clone()),
                 ));
             } else {
                 if let Some(index) = self.prefs.favorites.iter().position(|k| k == id) {
-                    rows.push(Choice::new("Unpin from Favorites", "star", Operation::Pin));
+                    rows.push(Choice::new("Unpin from favorites", "star", Operation::Pin));
                     if index > 0 {
                         rows.push(Choice::new(
-                            "Move Favorite Up",
+                            "Move favorite up",
                             "arrow_upward",
                             Operation::MovePin(-1),
                         ));
                     }
                     if index + 1 < self.prefs.favorites.len() {
                         rows.push(Choice::new(
-                            "Move Favorite Down",
+                            "Move favorite down",
                             "arrow_downward",
                             Operation::MovePin(1),
                         ));
                     }
                 } else {
-                    rows.push(Choice::new("Pin to Favorites", "star", Operation::Pin));
+                    rows.push(Choice::new("Pin to favorites", "star", Operation::Pin));
                 }
                 rows.push(Choice::new(
-                    "Hide from Search",
+                    "Hide from search",
                     "visibility_off",
                     Operation::Hide,
                 ));
             }
             rows.push(Choice::new(
-                "Edit Search Alias",
+                "Edit search alias",
                 "edit",
                 Operation::EditAlias,
             ));
-            rows.push(Choice::new("Reset Ranking", "restart_alt", Operation::Reset).destructive());
-            rows.push(Choice::copy("Copy Result ID", id));
+            rows.push(Choice::new("Reset ranking", "restart_alt", Operation::Reset).destructive());
+            rows.push(Choice::copy("Copy result ID", id));
         }
         self.hovered_row = None;
         self.panel = Some(ActionPanel::new(item.display_title(), rows));

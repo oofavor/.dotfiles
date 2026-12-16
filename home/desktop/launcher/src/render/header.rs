@@ -23,7 +23,6 @@ impl Renderer {
         let t = &state.theme;
         let armed = !state.armed.is_empty();
         let sans = self.sans_family.clone();
-        let mono = self.mono_code_family.clone();
         let placeholder_col = t.dim;
         let input_h = INPUT_H as f32;
         let cy = oy + input_h * 0.5;
@@ -97,21 +96,21 @@ impl Renderer {
             } else {
                 format!("{} shortcuts", bindings.len())
             };
-            let cw = self.measure_text(scale, &count_txt, &mono, 11.5, Weight::NORMAL, None);
+            let cw = self.measure_text(scale, &count_txt, &sans, 12.0, Weight::NORMAL, None);
             if input_right - cx > cw + 140. {
                 let count_x = input_right - cw;
                 self.draw_text(
                     pixmap,
                     scale,
                     &count_txt,
-                    &mono,
-                    11.5,
+                    &sans,
+                    12.0,
                     Weight::NORMAL,
                     Style::Normal,
                     None,
                     t.dim,
                     count_x,
-                    cy - 7.,
+                    cy - 7.5,
                     cw + 2.,
                     false,
                 );
@@ -133,12 +132,12 @@ impl Renderer {
                     Style::Normal,
                     None,
                     placeholder_col,
-                    cx,
+                    cx + 4.,
                     in_y,
-                    input_w,
+                    (input_w - 4.).max(20.),
                     true,
                 );
-                cx - 2.
+                cx
             } else {
                 self.draw_input(
                     pixmap,
@@ -186,10 +185,15 @@ impl Renderer {
                 );
             }
             hits.targets.push((leading, HitTarget::Back));
+            let leading_icon = if state.controls_root() && !state.hovered_back {
+                "search"
+            } else {
+                "arrow_back"
+            };
             self.draw_icon_centered(
                 pixmap,
                 scale,
-                "arrow_back",
+                leading_icon,
                 19.,
                 ox + 29.,
                 cy,
@@ -382,19 +386,15 @@ impl Renderer {
                 && (state.mode() == Mode::Search || state.controls_root() || state.dashboard())
             {
                 // Unified top-level segmented mode switcher: Search | Commands | Dashboard
-                // Compact labels on narrow viewports keep all three destinations visible and reachable.
+                // Keep full unabbreviated labels even on narrow sheets with tighter horizontal padding.
                 let compact_tabs = sw < 540.;
                 let tabs = [
                     ("Search", "", state.mode() == Mode::Search && !state.dashboard()),
-                    (
-                        if compact_tabs { "Cmds" } else { "Commands" },
-                        "@",
-                        state.controls_root(),
-                    ),
+                    ("Commands", "@", state.controls_root()),
                     ("Dashboard", "dashboard", state.dashboard()),
                 ];
-                let tab_sz = if compact_tabs { 11.5 } else { 12.0 };
-                let tab_pad = if compact_tabs { 12.0 } else { 18.0 };
+                let tab_sz = if compact_tabs { 11.0 } else { 12.0 };
+                let tab_pad = if compact_tabs { 10.0 } else { 18.0 };
                 let mut tab_widths = [0.0_f32; 3];
                 let mut tab_xs = [0.0_f32; 3];
                 let mut total_w = 6.0_f32;
@@ -455,7 +455,18 @@ impl Renderer {
                     pill_w,
                     track_h - 6.0,
                     5.5,
-                    t.fg.alpha(0.13),
+                    t.accent.mix(t.fg, 0.25).alpha(0.18),
+                );
+                stroke_rounded_rect(
+                    pixmap,
+                    scale,
+                    pill_x + 0.5,
+                    track_y + 3.5,
+                    pill_w - 1.0,
+                    track_h - 7.0,
+                    5.0,
+                    1.0,
+                    t.accent.alpha(0.32),
                 );
                 for (i, (label, mode_pref, active)) in tabs.iter().enumerate() {
                     let seg = LogicalRect {
@@ -520,16 +531,16 @@ impl Renderer {
                     Style::Normal,
                     None,
                     placeholder_col,
-                    cx,
+                    cx + 4.0,
                     in_y,
-                    input_w,
+                    (input_w - 4.0).max(20.0),
                     true,
                 );
                 if show_main_caret {
                     self.draw_caret(
                         pixmap,
                         scale,
-                        cx - 2.0,
+                        cx,
                         oy + (input_h - 24.0) * 0.5,
                         2.0,
                         24.0,
@@ -597,6 +608,8 @@ impl Renderer {
                 true,
             );
         } else if state.input.is_empty() {
+            let ph_x = if show_main_caret { cx + 4.0 } else { cx };
+            let ph_w = (input_right - ph_x).max(24.0);
             let full_ph = state.placeholder();
             let placeholder = if self.measure_text(
                 scale,
@@ -605,7 +618,7 @@ impl Renderer {
                 in_size,
                 Weight::NORMAL,
                 None,
-            ) <= input_w
+            ) <= ph_w
             {
                 full_ph
             } else if self.measure_text(
@@ -615,7 +628,7 @@ impl Renderer {
                 in_size,
                 Weight::NORMAL,
                 None,
-            ) <= input_w
+            ) <= ph_w
             {
                 "Search apps…".into()
             } else {
@@ -627,7 +640,7 @@ impl Renderer {
                 in_family,
                 in_size,
                 Weight::NORMAL,
-                input_w,
+                ph_w,
             );
             self.draw_text(
                 pixmap,
@@ -639,16 +652,16 @@ impl Renderer {
                 Style::Normal,
                 None,
                 placeholder_col,
-                cx,
+                ph_x,
                 in_y,
-                input_w,
+                ph_w,
                 true,
             );
             if show_main_caret {
                 self.draw_caret(
                     pixmap,
                     scale,
-                    cx - 2.0,
+                    cx,
                     oy + (input_h - 24.0) * 0.5,
                     2.0,
                     24.0,

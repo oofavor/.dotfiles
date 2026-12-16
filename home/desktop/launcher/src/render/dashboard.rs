@@ -24,7 +24,8 @@ impl Renderer {
         let x = SHADOW_PAD_X as f32 + 12.;
         let y = (SHADOW_PAD_TOP + INPUT_H) as f32;
         let w = layout.sheet_w as f32 - 24.;
-        let right = x + w - 10.;
+        let right = x + w;
+        let inner_right = right - 12.;
         let gap = 6.;
         let col = (w - gap * 2.) / 3.;
         let media = state.items.len() > MEDIA;
@@ -33,6 +34,10 @@ impl Renderer {
         let compact = k < 0.82;
         let card_bg = t.fg.alpha(if t.is_light { 0.028 } else { 0.032 });
         let card_border = t.fg.alpha(if t.is_light { 0.065 } else { 0.055 });
+        let focus_fill = t.selection().mix(t.accent, 0.04);
+        let focus_border = t.accent.alpha(0.38);
+        let switch_off_fill = t.fg.alpha(0.28);
+        let switch_off_border = t.fg.alpha(0.22);
         macro_rules! text {
             ($str:expr,$x:expr,$cy:expr,$width:expr,$sz:expr,$weight:expr,$color:expr) => {{
                 let (label, _) = self.elide_text(s, $str, &font, $sz, $weight, $width);
@@ -53,15 +58,13 @@ impl Renderer {
                 );
             }};
         }
-        // Strictly separate keyboard focus (high-contrast bright focus ring + leading focus rail)
-        // from enabled state (calm filled switch track only, neutral card surface) so focus never
-        // competes visually with enabled toggles.
-        let focus_ring = t.text_strong.mix(t.accent, 0.42).alpha(0.92);
+        // Unified calm focus grammar matching list rows: tinted selection fill, inset accent
+        // leading rail, and subtle 1px accent hairline (no stacked high-contrast white outline).
         let card = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect, bordered: bool| {
             let selected = state.selected == i;
             let hovered = state.hovered_row == Some(i);
             let fill = if selected {
-                t.selection().mix(t.accent, 0.04)
+                focus_fill
             } else if hovered {
                 t.fg.alpha(0.06)
             } else {
@@ -72,13 +75,13 @@ impl Renderer {
                 stroke_rounded_rect(
                     pm,
                     s,
-                    r.x + 0.75,
-                    r.y + 0.75,
-                    r.w - 1.5,
-                    r.h - 1.5,
-                    8.25,
-                    1.5,
-                    focus_ring,
+                    r.x + 0.5,
+                    r.y + 0.5,
+                    r.w - 1.0,
+                    r.h - 1.0,
+                    8.5,
+                    1.0,
+                    focus_border,
                 );
                 let rail_h = (r.h - 18.).max(14.);
                 fill_rounded_rect(
@@ -112,36 +115,77 @@ impl Renderer {
         } else {
             &stats.time
         };
-        text!(clock, x + 6., header, 82., 22., Weight::MEDIUM, t.text_strong);
+        let clock_sz = if narrow { 19.5 } else { 22. };
+        let clock_w = self.measure_text(s, clock, &font, clock_sz, Weight::MEDIUM, None);
+        text!(clock, x, header, clock_w + 4., clock_sz, Weight::MEDIUM, t.text_strong);
         let mut edge = right;
         if !narrow {
-            for (symbol, value, space) in [
-                ("thermostat", &stats.temperature, 71.),
-                ("storage", &stats.memory, 105.),
-                ("memory", &stats.cpu, 70.),
+            // Lay out stats right-to-left using measured widths for uniform 16px rhythm flush with x + w.
+            for (symbol, value) in [
+                ("thermostat", &stats.temperature),
+                ("storage", &stats.memory),
+                ("memory", &stats.cpu),
             ] {
                 if value.is_empty() && symbol == "thermostat" {
                     continue;
                 }
-                edge -= space;
-                self.draw_icon_centered(pm, s, symbol, 15.5, edge + 9., header, t.dim.mix(t.fg, 0.16));
+                let val_str = if value.is_empty() { "-" } else { value.as_str() };
+                let vw = self.measure_text(s, val_str, &font, 12.5, Weight::NORMAL, None);
+                let item_w = 15.5 + 5. + vw;
+                edge -= item_w;
+                self.draw_icon_centered(pm, s, symbol, 15.5, edge + 7.75, header, t.dim.mix(t.fg, 0.16));
                 text!(
-                    if value.is_empty() { "-" } else { value },
-                    edge + 24.,
+                    val_str,
+                    edge + 20.5,
                     header,
-                    space - 24.,
+                    vw + 2.,
                     12.5,
                     Weight::NORMAL,
                     t.dim.mix(t.fg, 0.16)
                 );
+                edge -= 16.;
+            }
+        } else {
+            // Preserve live system metrics on narrow viewports in a compact right-aligned readout.
+            let mut parts: Vec<&str> = Vec::with_capacity(3);
+            if !stats.cpu.is_empty() {
+                parts.push(stats.cpu.as_str());
+            }
+            if !stats.memory.is_empty() {
+                parts.push(stats.memory.as_str());
+            }
+            if !stats.temperature.is_empty() {
+                parts.push(stats.temperature.as_str());
+            }
+            if !parts.is_empty() {
+                let compact_stats = parts.join(" · ");
+                let sw_txt = self.measure_text(s, &compact_stats, &font, 11.5, Weight::NORMAL, None);
+                let sx = (right - sw_txt).max(x + clock_w + 88.);
+                let avail = (right - sx).max(20.);
+                text!(
+                    &compact_stats,
+                    sx,
+                    header,
+                    avail,
+                    11.5,
+                    Weight::NORMAL,
+                    t.dim.mix(t.fg, 0.16)
+                );
+                edge = sx - 10.;
             }
         }
+        let date_str = if narrow {
+            compact_date(&stats.date)
+        } else {
+            stats.date.clone()
+        };
+        let date_x = x + clock_w + (if narrow { 8. } else { 12. });
         text!(
-            &stats.date,
-            x + 88.,
+            &date_str,
+            date_x,
             header,
-            (edge - x - 94.).max(40.),
-            13.,
+            (edge - date_x - 4.).max(36.),
+            if narrow { 12. } else { 13. },
             Weight::NORMAL,
             t.dim.mix(t.fg, 0.16)
         );
@@ -154,9 +198,9 @@ impl Renderer {
         ] {
             text!(
                 title,
-                x + 4.,
+                x,
                 ly,
-                w - 8.,
+                w,
                 12.,
                 Weight::SEMIBOLD,
                 t.dim.mix(t.fg, 0.36)
@@ -172,38 +216,56 @@ impl Renderer {
             };
             card(pm, hits, i, r, true);
             let cy = r.y + r.h / 2.;
-            let mut left = r.x + if state.selected == i { 13. } else { 11. };
+            let mut left = r.x + 12.;
             if !narrow {
                 icon(self, pm, i, left, cy);
-                left += 32.;
+                left += 30.;
             }
             let mut width = r.x + r.w - 10. - left;
-            if !narrow && !compact {
-                self.draw_icon_centered(pm, s, "chevron_right", 15., r.x + r.w - 15., cy, t.dim.alpha(0.8));
-                width -= 18.;
+            if !compact {
+                if !narrow {
+                    self.draw_icon_centered(
+                        pm,
+                        s,
+                        "chevron_right",
+                        15.,
+                        r.x + r.w - 15.,
+                        cy,
+                        t.dim.alpha(0.8),
+                    );
+                    width -= 18.;
+                } else {
+                    self.draw_icon_centered(
+                        pm,
+                        s,
+                        "chevron_right",
+                        13.,
+                        r.x + r.w - 12.,
+                        cy - 10.,
+                        t.dim.alpha(0.68),
+                    );
+                }
             }
             let mut detail = item.detail.clone();
             if i == 2 && !item.badge.is_empty() {
                 let pct = item.badge.split(" · ").next().unwrap_or_default();
-                detail = if narrow {
-                    pct.into()
+                let full_power = format!("{detail} · {pct}");
+                if !narrow
+                    || self.measure_text(s, &full_power, &font, 11.5, Weight::NORMAL, None)
+                        <= width + 2.
+                {
+                    detail = full_power;
                 } else {
-                    format!("{detail} · {pct}")
-                };
-            }
-            if narrow
-                && i == 1
-                && let Some((name, battery)) = detail.rsplit_once(" · ")
-                && battery.ends_with('%')
-            {
-                detail = name.into();
+                    detail = pct.into();
+                }
             }
             if !compact {
+                let title_w = if narrow { width - 12. } else { width };
                 text!(
                     &item.name,
                     left,
                     cy - 10.,
-                    width,
+                    title_w.max(24.),
                     if narrow { 13. } else { 14. },
                     Weight::MEDIUM,
                     if state.selected == i { t.text_strong } else { t.fg }
@@ -214,8 +276,8 @@ impl Renderer {
                     _ => false,
                 };
                 if online {
-                    let dot_r = if narrow { 2.3 } else { 2.6 };
-                    let dot_step = if narrow { 9. } else { 11. };
+                    let dot_r = if narrow { 2.2 } else { 2.6 };
+                    let dot_step = if narrow { 8. } else { 11. };
                     fill_circle(
                         pm,
                         s,
@@ -236,12 +298,19 @@ impl Renderer {
                         detail.push_str(&item.badge);
                     }
                 }
+                if narrow
+                    && i == 1
+                    && self.measure_text(s, &detail, &font, 11.5, Weight::NORMAL, None) > width
+                    && let Some((head, _)) = detail.split_once(" · ")
+                {
+                    detail = head.to_string();
+                }
                 text!(
                     &detail,
                     left,
                     cy + 10.,
                     width,
-                    if narrow { 12. } else { 12.5 },
+                    if narrow { 11.5 } else { 12.5 },
                     Weight::NORMAL,
                     t.dim.mix(t.fg, 0.14)
                 );
@@ -299,17 +368,17 @@ impl Renderer {
             let selected = state.selected == i;
             let hovered = state.hovered_row == Some(i);
             if selected {
-                fill_rounded_rect(pm, s, r.x + 1., r.y + 1., r.w - 2., r.h - 2., 8., t.selection());
+                fill_rounded_rect(pm, s, r.x + 1., r.y + 1., r.w - 2., r.h - 2., 8., focus_fill);
                 stroke_rounded_rect(
                     pm,
                     s,
-                    r.x + 1.,
-                    r.y + 1.,
-                    r.w - 2.,
-                    r.h - 2.,
-                    7.5,
-                    1.5,
-                    focus_ring,
+                    r.x + 0.5,
+                    r.y + 0.5,
+                    r.w - 1.0,
+                    r.h - 1.0,
+                    8.0,
+                    1.0,
+                    focus_border,
                 );
                 let rail_h = (r.h - 14.).max(14.);
                 fill_rounded_rect(
@@ -327,14 +396,14 @@ impl Renderer {
             }
             hits.targets.push((r, HitTarget::Row(i)));
             let cy = r.y + r.h / 2.;
-            icon(self, pm, i, x + 11., cy);
+            icon(self, pm, i, x + 12., cy);
             let bx = x + if narrow { 112. } else { w * 0.48 };
-            let end = right - 48.;
+            let end = inner_right - 46.;
             if narrow {
                 // Keep slider identity explicit on narrow layouts.
                 text!(
                     &item.name,
-                    x + 39.,
+                    x + 38.,
                     cy,
                     68.,
                     12.5,
@@ -344,7 +413,7 @@ impl Renderer {
             } else {
                 text!(
                     &item.name,
-                    x + 43.,
+                    x + 42.,
                     cy,
                     102.,
                     14.,
@@ -403,7 +472,7 @@ impl Renderer {
             let tw = self.measure_text(s, &badge_label, &font, 12.5, Weight::NORMAL, None);
             text!(
                 &badge_label,
-                right - tw,
+                inner_right - tw,
                 cy,
                 tw + 1.,
                 12.5,
@@ -433,9 +502,9 @@ impl Renderer {
                 } else if on {
                     t.fg
                 } else {
-                    t.dim.mix(t.fg, 0.20)
+                    t.dim.mix(t.fg, 0.22)
                 };
-                self.draw_icon_centered(pm, s, item.fallback_icon(), 16.5, r.x + 18., top_cy, icon_col);
+                self.draw_icon_centered(pm, s, item.fallback_icon(), 16.5, r.x + 20., top_cy, icon_col);
                 let sw_w = 24.;
                 let sw_h = 14.;
                 let sx = r.x + r.w - sw_w - 10.;
@@ -450,8 +519,21 @@ impl Renderer {
                         sw_w,
                         sw_h,
                         sw_h * 0.5,
-                        if on { t.accent } else { t.fg.alpha(0.18) },
+                        if on { t.accent } else { switch_off_fill },
                     );
+                    if !on {
+                        stroke_rounded_rect(
+                            pm,
+                            s,
+                            sx + 0.5,
+                            top_cy - sw_h * 0.5 + 0.5,
+                            sw_w - 1.0,
+                            sw_h - 1.0,
+                            sw_h * 0.5 - 0.5,
+                            1.0,
+                            switch_off_border,
+                        );
+                    }
                     fill_circle(
                         pm,
                         s,
@@ -464,18 +546,18 @@ impl Renderer {
                 let label = ["Do not disturb", "Night light", "Keep awake"][i - 5];
                 text!(
                     label,
-                    r.x + 10.,
+                    r.x + 12.,
                     bot_cy,
-                    r.w - 20.,
+                    r.w - 22.,
                     11.5,
                     Weight::MEDIUM,
                     if state.selected == i { t.text_strong } else { t.fg }
                 );
             } else {
                 let cy = r.y + r.h / 2.;
-                icon(self, pm, i, r.x + 11., cy);
-                let left = r.x + 43.;
-                let sx = r.x + r.w - 37.;
+                icon(self, pm, i, r.x + 12., cy);
+                let left = r.x + 42.;
+                let sx = r.x + r.w - 38.;
                 text!(
                     &item.name,
                     left,
@@ -496,8 +578,21 @@ impl Renderer {
                         26.,
                         14.,
                         7.,
-                        if on { t.accent } else { t.fg.alpha(0.18) },
+                        if on { t.accent } else { switch_off_fill },
                     );
+                    if !on {
+                        stroke_rounded_rect(
+                            pm,
+                            s,
+                            sx + 0.5,
+                            cy - 6.5,
+                            25.0,
+                            13.0,
+                            6.5,
+                            1.0,
+                            switch_off_border,
+                        );
+                    }
                     fill_circle(
                         pm,
                         s,
@@ -510,14 +605,28 @@ impl Renderer {
             }
         }
         if media {
-            // Render Now Playing without an extra filled container, separated by a single calm hairline.
-            let rule_y = quick_y + quick_h + (if narrow { 14. } else { 18. }) * k;
-            super::primitives::fill_rect(pm, s, x + 2., rule_y, w - 4., 1., t.fg.alpha(0.08));
-            let cy = rule_y + (if narrow { 24. } else { 28. }) * k;
-            let start = right - 108.;
+            // Frame Now Playing inside a calm matching card aligned to x..x+w so its left edge
+            // and icon center match every tile above it.
+            let media_y = quick_y + quick_h + (if narrow { 12. } else { 14. }) * k;
+            let media_h = (if narrow { 40. } else { 42. }) * k;
+            fill_rounded_rect(pm, s, x, media_y, w, media_h, 9., card_bg);
+            stroke_rounded_rect(
+                pm,
+                s,
+                x + 0.5,
+                media_y + 0.5,
+                w - 1.0,
+                media_h - 1.0,
+                8.5,
+                1.0,
+                card_border,
+            );
+            let cy = media_y + media_h * 0.5;
+            let start = inner_right - 104.;
             let play = &state.items[MEDIA + 1];
-            self.draw_icon_centered(pm, s, "music_note", 18., x + 16., cy, t.dim.mix(t.fg, 0.18));
-            let avail = (start - x - 44.).max(40.);
+            self.draw_icon_centered(pm, s, "music_note", 18., x + 22., cy, t.dim.mix(t.fg, 0.18));
+            let text_x = x + 42.;
+            let avail = (start - text_x - 10.).max(40.);
             let (track, track_w) =
                 self.elide_text(s, &play.detail, &font, 13.5, Weight::MEDIUM, avail);
             self.draw_text(
@@ -530,7 +639,7 @@ impl Renderer {
                 Style::Normal,
                 None,
                 t.fg,
-                x + 36.,
+                text_x,
                 cy - 13.5 * 0.625,
                 avail + 1.,
                 true,
@@ -540,7 +649,7 @@ impl Renderer {
                 let artist_avail = avail - track_w;
                 text!(
                     &artist_text,
-                    x + 36. + track_w,
+                    text_x + track_w,
                     cy,
                     artist_avail,
                     12.5,
@@ -549,7 +658,7 @@ impl Renderer {
                 );
             }
             for i in MEDIA..MEDIA + 3 {
-                let cx = start + 18. + (i - MEDIA) as f32 * 36.;
+                let cx = start + 16. + (i - MEDIA) as f32 * 36.;
                 let btn = LogicalRect {
                     x: cx - 16.,
                     y: cy - 14.,
@@ -567,20 +676,20 @@ impl Renderer {
                         btn.w,
                         btn.h,
                         7.,
-                        if selected { t.selection() } else { t.fg.alpha(0.06) },
+                        if selected { focus_fill } else { t.fg.alpha(0.06) },
                     );
                 }
                 if selected {
                     stroke_rounded_rect(
                         pm,
                         s,
-                        btn.x + 0.75,
-                        btn.y + 0.75,
-                        btn.w - 1.5,
-                        btn.h - 1.5,
-                        6.25,
-                        1.4,
-                        focus_ring,
+                        btn.x + 0.5,
+                        btn.y + 0.5,
+                        btn.w - 1.0,
+                        btn.h - 1.0,
+                        6.5,
+                        1.0,
+                        focus_border,
                     );
                 }
                 hits.targets.push((btn, HitTarget::Row(i)));
@@ -595,5 +704,18 @@ impl Renderer {
                 );
             }
         }
+    }
+}
+
+fn compact_date(date: &str) -> String {
+    let Some((weekday, rest)) = date.split_once(", ") else {
+        return date.to_string();
+    };
+    let short_day: String = weekday.chars().take(3).collect();
+    if let Some((month, day)) = rest.split_once(' ') {
+        let short_mon: String = month.chars().take(3).collect();
+        format!("{short_day}, {short_mon} {day}")
+    } else {
+        format!("{short_day}, {rest}")
     }
 }

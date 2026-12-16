@@ -83,10 +83,10 @@ impl Renderer {
             }
         }
 
-        let row_step = 22.5_f32;
-        let hdr_h = 20.5_f32;
-        let sec_gap = 10.0_f32;
-        let key_h = 19.0_f32;
+        let row_step = 21.0_f32;
+        let hdr_h = 19.0_f32;
+        let sec_gap = 8.0_f32;
+        let key_h = 18.5_f32;
         let group_h = |count: usize, is_first: bool| -> f32 {
             (if is_first { 0.0 } else { sec_gap }) + hdr_h + count as f32 * row_step
         };
@@ -338,18 +338,18 @@ impl Renderer {
         let font = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         let raw_alpha = frame.panel_alpha.clamp(0.0, 1.0);
-        // Keep foreground popover text, caret and selection at full crisp contrast from frame 0
-        // so the newly focused action menu immediately dominates over the dimmed backdrop.
-        let alpha = 1.0_f32;
+        // Ramp popover opacity and backdrop scrim together smoothly across the 145ms rise
+        // while keeping settled rest frames (raw_alpha == 1.0) at full crisp contrast.
+        let alpha = (0.12 + 0.88 * raw_alpha).clamp(0.0, 1.0);
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
 
-        // Dim BOTH the inactive search header and underlying result list immediately from frame 0,
+        // Dim BOTH the inactive search header and underlying result list smoothly,
         // leaving the popover's own footer crisp below `layout.footer_y`.
         let scrim_a = if t.is_light {
-            0.10 + 0.06 * raw_alpha
+            0.03 + 0.13 * raw_alpha
         } else {
-            0.40 + 0.12 * raw_alpha
+            0.06 + 0.50 * raw_alpha
         };
         let scrim = Rgba::new(0, 0, 0, 255).alpha(scrim_a);
         let scrim_h = (layout.footer_y as f32 - 1.0).max(0.0);
@@ -416,12 +416,11 @@ impl Renderer {
         let height = 74.0 + count as f32 * row_h + sep_extra;
         let y = bottom - height;
 
-        // Keep the floating surface opaque from frame 0; subtly deepen elevation during the 10px rise.
         let mut surface = t
             .panel_bg
             .mix(t.fg, if t.is_light { 0.015 } else { 0.07 });
-        surface.a = 255;
-        let shadow_a = 0.45 + 0.55 * raw_alpha;
+        surface.a = (255.0 * alpha).round().clamp(0.0, 255.0) as u8;
+        let shadow_a = raw_alpha;
         for (spread, s_alpha) in [(10.0, 0.055), (5.0, 0.105), (2.0, 0.18)] {
             fill_rounded_rect(
                 pm,
@@ -444,7 +443,7 @@ impl Renderer {
             height - 1.0,
             9.5,
             1.0,
-            t.fg.alpha(0.16),
+            t.fg.alpha(0.16 * alpha),
         );
         hits.targets.push((
             LogicalRect {
@@ -475,19 +474,19 @@ impl Renderer {
         );
         if has_scroll {
             let position = format!("{} / {}", panel.selected + 1, panel.len());
-            let pw = self.measure_text(scale, &position, &mono, 10.5, Weight::NORMAL, None);
+            let pw = self.measure_text(scale, &position, &font, 11.5, Weight::NORMAL, None);
             self.draw_text(
                 pm,
                 scale,
                 &position,
-                &mono,
-                10.5,
+                &font,
+                11.5,
                 Weight::NORMAL,
                 Style::Normal,
                 None,
                 t.dim.alpha(alpha),
                 x + width - pw - 14.0,
-                y + 9.0,
+                y + 8.5,
                 pw + 4.0,
                 true,
             );
@@ -516,17 +515,36 @@ impl Renderer {
             panel.query.as_str()
         };
         let available_q = width - 46.0;
-        let caret_x = self.draw_input(
-            pm,
-            scale,
-            query,
-            if empty { 0 } else { query.len() },
-            13.0,
-            (if empty { t.dim } else { t.fg }).alpha(alpha),
-            x + 32.0,
-            filter_cy - 8.0,
-            available_q,
-        );
+        let caret_x = if empty {
+            self.draw_text(
+                pm,
+                scale,
+                query,
+                &font,
+                13.0,
+                Weight::NORMAL,
+                Style::Normal,
+                None,
+                t.dim.alpha(alpha),
+                x + 35.0,
+                filter_cy - 8.0,
+                (available_q - 3.0).max(20.0),
+                true,
+            );
+            x + 32.0
+        } else {
+            self.draw_input(
+                pm,
+                scale,
+                query,
+                query.len(),
+                13.0,
+                t.fg.alpha(alpha),
+                x + 32.0,
+                filter_cy - 8.0,
+                available_q,
+            )
+        };
         self.draw_caret(
             pm,
             scale,
@@ -717,6 +735,7 @@ impl Renderer {
         }
 
         if has_scroll {
+            let track_y = rows_top + 2.0;
             let track_h = (count as f32 * row_h + sep_extra - 4.0).max(24.0);
             let thumb_h = (track_h * (capacity as f32 / panel.len() as f32)).max(20.0);
             let max_off = (panel.len() - capacity) as f32;
@@ -725,7 +744,17 @@ impl Renderer {
             } else {
                 0.0
             };
-            let thumb_y = rows_top + 2.0 + frac * (track_h - thumb_h);
+            let thumb_y = track_y + frac * (track_h - thumb_h);
+            fill_rounded_rect(
+                pm,
+                scale,
+                x + width - 6.0,
+                track_y,
+                2.5,
+                track_h,
+                1.25,
+                t.fg.alpha(0.06 * alpha),
+            );
             fill_rounded_rect(
                 pm,
                 scale,
@@ -734,7 +763,7 @@ impl Renderer {
                 2.5,
                 thumb_h,
                 1.25,
-                t.fg.alpha(0.22 * alpha),
+                t.fg.alpha(0.24 * alpha),
             );
         }
     }

@@ -75,7 +75,7 @@ fn mock_system_state() -> SystemState {
                     known: true,
                     secure: true,
                     changing: false,
-                    icon: "wifi".into(),
+                    icon: "signal_wifi_4_bar".into(),
                 },
                 WifiNet {
                     name: "CoffeeShop_Guest".into(),
@@ -84,7 +84,7 @@ fn mock_system_state() -> SystemState {
                     known: false,
                     secure: true,
                     changing: false,
-                    icon: "wifi_2_bar".into(),
+                    icon: "network_wifi_3_bar".into(),
                 },
                 WifiNet {
                     name: "iPhone Hotspot".into(),
@@ -93,7 +93,7 @@ fn mock_system_state() -> SystemState {
                     known: true,
                     secure: true,
                     changing: false,
-                    icon: "wifi_2_bar".into(),
+                    icon: "network_wifi_2_bar".into(),
                 },
             ],
         },
@@ -377,7 +377,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             Box::new(|s| {
                 s.start("@wifi connect ");
                 s.pending_network = Some("CoffeeShop_Guest".into());
-                s.insert_text("hunter2");
+                s.insert_text("studio5g2026");
                 s.rebuild_items();
             }),
         ),
@@ -1373,19 +1373,20 @@ fn render_motion_strip(
     let t0 = Instant::now();
     let settled = t0 + Duration::from_millis(500);
 
-    // Row 0: Selection glide (row 0 -> row 2)
+    // Row 0: Intra-section selection glide (row 2 -> row 4 inside Applications, 84px)
     {
         state.start("");
         let layout = compute_layout(state, 1280, 800);
         let row_h = state.active_row_height() as f32;
         let mut m = motion::Motion::default();
-        let p0 = layout.row_y(0, row_h).unwrap_or(0.);
-        let _ = m.frame(t0, state, p0, false);
-        let _ = m.frame(settled, state, p0, false);
         state.selected = 2;
         let p2 = layout.row_y(2, row_h).unwrap_or(0.);
+        let _ = m.frame(t0, state, p2, false);
+        let _ = m.frame(settled, state, p2, false);
+        state.selected = 4;
+        let p4 = layout.row_y(4, row_h).unwrap_or(0.);
         for (c, &dt) in times_ms.iter().enumerate() {
-            let f = m.frame(settled + Duration::from_millis(dt), state, p2, false);
+            let f = m.frame(settled + Duration::from_millis(dt), state, p4, false);
             let (pm, _) = renderer.render_frame(state, &layout, 1.0, &f);
             blit_cell(&mut sheet, pm, c as u32, 0, 1.0);
         }

@@ -194,12 +194,12 @@ impl Renderer {
                                 (body, chars.len())
                             }
                         } else if seg_idx == 0 {
-                            // Prefer breaking on whitespace or punctuation near the wrap edge.
+                            // Prefer breaking on whitespace, path separators, or punctuation near the wrap edge.
                             let slice = &rem[..max_cols];
                             let brk = slice
                                 .iter()
-                                .rposition(|c| matches!(c, ' ' | ',' | '(' | '.' | ':'))
-                                .filter(|&p| p * 10 >= max_cols * 5)
+                                .rposition(|c| matches!(c, ' ' | ',' | '(' | '.' | ':' | '/'))
+                                .filter(|&p| p * 10 >= max_cols * 4)
                                 .map(|p| p + 1)
                                 .unwrap_or(max_cols);
                             (rem[..brk].iter().collect::<String>(), offset + brk)
@@ -457,12 +457,13 @@ impl Renderer {
 
         let _ = (is_dir, is_text);
         if !footer_meta.is_empty() {
+            let sans = self.sans_family.clone();
             self.draw_text(
                 pm,
                 scale,
                 &footer_meta,
-                &mono,
-                10.5,
+                &sans,
+                11.5,
                 Weight::NORMAL,
                 Style::Normal,
                 None,

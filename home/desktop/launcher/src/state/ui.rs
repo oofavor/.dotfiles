@@ -270,7 +270,7 @@ impl LauncherState {
     pub fn footer_hint(&self) -> String {
         if self.show_help || self.panel.is_some() { return String::new(); }
         if !self.armed.is_empty() { return String::new(); }
-        if self.pending_network.is_some() { return "Alt+H  Show / hide".into(); }
+        if self.pending_network.is_some() { return "Alt+V  Show / hide".into(); }
         if let Some(status) = self.effects.status() { return status; }
         if self.dashboard() {
             return match self.selected {
@@ -289,11 +289,7 @@ impl LauncherState {
         let Some(item) = self.items.get(self.selected) else { return String::new() };
         match &item.action {
             ItemAction::None if self.locked_section == "wifi" && self.locked_action == "connect" => {
-                if item.detail == "Connected" {
-                    "Already connected · ↑↓  Select network".into()
-                } else {
-                    String::new()
-                }
+                String::new()
             }
             ItemAction::AdjustLevel { .. } if self.input.is_empty() => "←→  Adjust".into(),
             ItemAction::AdjustLevel { .. } => "Alt+←→  Adjust".into(),
@@ -470,14 +466,14 @@ impl LauncherState {
             ("Navigation", "Esc", "Cancel overlay or close"),
             ("Modes", "Tab", "Switch Search & Commands"),
             ("Modes", "Alt+1 / Alt+2 / Alt+3", "Search, Commands, Dashboard"),
-            ("Modes", "?", "Find files"),
-            ("Modes", ";", "Clipboard history"),
-            ("Modes", ":", "Symbols & emoji"),
-            ("Modes", "=", "Calculator"),
-            ("Modes", ">", "Run shell command"),
-            ("Modes", "+", "Quick note"),
-            ("Files & Levels", "Alt+↑ / Alt+↓", "Scroll file preview"),
-            ("Files & Levels", "Alt+← / Alt+→", "Adjust volume or brightness"),
+            ("Query Prefixes (at start)", "?", "Find files"),
+            ("Query Prefixes (at start)", ";", "Clipboard history"),
+            ("Query Prefixes (at start)", ":", "Symbols & emoji"),
+            ("Query Prefixes (at start)", "=", "Calculator"),
+            ("Query Prefixes (at start)", ">", "Run shell command"),
+            ("Query Prefixes (at start)", "+", "Quick note"),
+            ("Files & Sliders", "Alt+↑ / Alt+↓", "Scroll file preview"),
+            ("Files & Sliders", "Alt+← / Alt+→", "Adjust volume or brightness"),
             ("Actions", "↵ / Ctrl+L", "Open selection"),
             ("Actions", super::shortcuts::ACTIONS, "Contextual actions"),
             ("Actions", "Ctrl+Y", "Copy selection"),
@@ -487,6 +483,9 @@ impl LauncherState {
             ("Editing", "Ctrl+A / Ctrl+E", "Start or end of input"),
             ("Editing", "Ctrl+R", "Recent searches"),
             ("Editing", "Ctrl+Z / Alt+H", "Undo or restore hidden"),
+            ("Dashboard", "↑↓←→", "Move across tiles"),
+            ("Dashboard", "Space", "Toggle switch or mute"),
+            ("Dashboard", "← / →", "Adjust focused slider"),
             ("Clipboard", "Ctrl+Space", "Mark clipboard text"),
             ("Clipboard", "Shift+↵", "Delete clipboard entry"),
             ("Notifications", "Tab", "Notification actions"),
@@ -494,9 +493,9 @@ impl LauncherState {
         ];
         let current = match self.mode() {
             Mode::Clip => "Clipboard",
-            Mode::Files => "Files & Levels",
+            Mode::Files => "Files & Sliders",
             _ if self.inbox() => "Notifications",
-            _ if matches!(self.locked_section.as_str(), "audio" | "display") => "Files & Levels",
+            _ if matches!(self.locked_section.as_str(), "audio" | "display") => "Files & Sliders",
             _ => "",
         };
         if !current.is_empty() {

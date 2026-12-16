@@ -406,7 +406,7 @@ impl DaemonApp {
             Keysym::C if ctrl && shift && !alt && self.state.pending_network.is_none() => {
                 self.state.copy_selected_quick();
             }
-            Keysym::h if alt && !ctrl => {
+            Keysym::v | Keysym::h if alt && !ctrl => {
                 if self.state.pending_network.is_some() {
                     self.state.show_password = !self.state.show_password;
                 }
