@@ -1,6 +1,10 @@
 use crate::config::AppConfig;
 use std::fs;
+use std::io::Read;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use std::process::{Command, Stdio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,10 +63,10 @@ pub fn volume_icon(pct: u8, muted: bool) -> &'static str {
 
 /// Reads current backlight percentage directly from `/sys/class/backlight/*` (zero subprocesses).
 pub fn probe_brightness() -> Option<u8> {
-    probe_brightness_in(Path::new("/sys/class/backlight"))
+    probe_brightness_in(Path::new("/sys/class/backlight")).map(|(_, pct)| pct)
 }
 
-fn probe_brightness_in(dir: &Path) -> Option<u8> {
+fn probe_brightness_in(dir: &Path) -> Option<(String, u8)> {
     let entries = fs::read_dir(dir).ok()?;
     let mut best: Option<(u64, String, u8)> = None;
     for entry in entries.flatten() {
@@ -89,7 +93,7 @@ fn probe_brightness_in(dir: &Path) -> Option<u8> {
             best = Some((max, name, pct));
         }
     }
-    best.map(|(_, _, pct)| pct)
+    best.map(|(_, name, pct)| (name, pct))
 }
 
 /// Parses `wpctl get-volume` output like `"Volume: 0.50"` or `"Volume: 0.50 [MUTED]"`.
@@ -98,7 +102,7 @@ pub fn parse_wpctl_volume(raw: &str) -> Option<(u8, bool)> {
     let rest = line.strip_prefix("Volume:")?.trim();
     let num_str = rest.split_whitespace().next()?;
     let val: f64 = num_str.parse().ok()?;
-    if !val.is_finite() {
+    if !val.is_finite() || val < 0.0 {
         return None;
     }
     let pct = (val * 100.0).round().clamp(0.0, 100.0) as u8;
@@ -142,6 +146,9 @@ pub fn parse_wpctl_sinks(raw: &str) -> Vec<AudioOutput> {
         let Ok(id) = id_str.trim().parse::<u32>() else {
             continue;
         };
+        if id == 0 || id == u32::MAX {
+            continue;
+        }
         let label = tail
             .rsplit_once("[vol:")
             .map(|(head, _)| head)
@@ -155,38 +162,70 @@ pub fn parse_wpctl_sinks(raw: &str) -> Vec<AudioOutput> {
     out
 }
 
-fn read_wpctl_node(wpctl_bin: &str, target: &str) -> Option<(u8, bool)> {
-    let out = Command::new(wpctl_bin)
-        .args(["get-volume", target])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+const COMMAND_TIMEOUT: Duration = Duration::from_millis(750);
+const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
+
+// A socket lets us drain stdout while the child runs, with a deadline even
+// if a descendant inherits stdout. Never wait for exit with a full pipe.
+fn read_output(mut stream: UnixStream, deadline: Instant) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut buf = [0; 8192];
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        stream.set_read_timeout(Some(remaining)).ok()?;
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 {
+            return Some(bytes);
+        }
+        if bytes.len() + n > 1024 * 1024 {
+            return None;
+        }
+        bytes.extend_from_slice(&buf[..n]);
     }
-    parse_wpctl_volume(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn run_control(bin: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    let (reader, writer) = UnixStream::pair().ok()?;
+    let mut child = Command::new(bin)
+        .args(args)
+        .env("LC_ALL", "C.UTF-8")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(output) = read_output(reader, deadline) {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success().then_some(output),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                _ => break,
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+fn read_wpctl_node(wpctl_bin: &str, target: &str) -> Option<(u8, bool)> {
+    let out = run_control(wpctl_bin, &["get-volume", target])?;
+    parse_wpctl_volume(&String::from_utf8_lossy(&out))
 }
 
 fn read_wpctl_sinks(wpctl_bin: &str) -> Vec<AudioOutput> {
-    let Ok(out) = Command::new(wpctl_bin)
-        .arg("status")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    parse_wpctl_sinks(&String::from_utf8_lossy(&out.stdout))
+    let out = run_control(wpctl_bin, &["status"]).unwrap_or_default();
+    parse_wpctl_sinks(&String::from_utf8_lossy(&out))
 }
 
 pub fn probe_all(wpctl_bin: &str) -> SystemLevels {
     let brightness = probe_brightness();
-    let sink = read_wpctl_node(wpctl_bin, "@DEFAULT_AUDIO_SINK@");
-    let source = read_wpctl_node(wpctl_bin, "@DEFAULT_AUDIO_SOURCE@");
+    let sink = read_wpctl_node(wpctl_bin, SINK);
+    let source = read_wpctl_node(wpctl_bin, SOURCE);
     let audio_outputs = read_wpctl_sinks(wpctl_bin);
     let audio_device_name = audio_outputs
         .iter()
@@ -206,57 +245,42 @@ pub fn probe_all(wpctl_bin: &str) -> SystemLevels {
     }
 }
 
-pub fn apply_level(cfg: &AppConfig, kind: LevelKind, pct: u8) {
-    let val = clamp_level(kind, pct as i32);
+pub fn apply_level(cfg: &AppConfig, kind: LevelKind, pct: u8) -> bool {
+    if pct != clamp_level(kind, i32::from(pct)) {
+        return false;
+    }
     match kind {
         LevelKind::Brightness => {
-            let _ = Command::new(&cfg.brightnessctl_bin)
-                .args(["-q", "set", &format!("{val}%")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            // Match the exact backlight chosen by the probe, not an arbitrary LED.
+            let Some((device, _)) = probe_brightness_in(Path::new("/sys/class/backlight")) else {
+                return false;
+            };
+            run_control(
+                &cfg.brightnessctl_bin,
+                &["-q", "-c", "backlight", "-d", &device, "set", &format!("{pct}%")],
+            ).is_some()
         }
-        LevelKind::Volume => {
-            let _ = Command::new(&cfg.wpctl_bin)
-                .args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &format!("{val}%")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            if val > 0 {
-                let _ = Command::new(&cfg.wpctl_bin)
-                    .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
-        }
+        LevelKind::Volume => set_volume(pct, |args| run_control(&cfg.wpctl_bin, args).is_some()),
     }
 }
 
-pub fn toggle_mute(cfg: &AppConfig, mic: bool) {
-    let target = if mic {
-        "@DEFAULT_AUDIO_SOURCE@"
-    } else {
-        "@DEFAULT_AUDIO_SINK@"
-    };
-    let _ = Command::new(&cfg.wpctl_bin)
-        .args(["set-mute", target, "toggle"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+fn set_volume(pct: u8, mut run: impl FnMut(&[&str]) -> bool) -> bool {
+    run(&["set-volume", "-l", "1.0", SINK, &format!("{pct}%")])
+        && (pct == 0 || run(&["set-mute", SINK, "0"]))
 }
 
-pub fn select_audio_output(cfg: &AppConfig, id: u32) {
-    let _ = Command::new(&cfg.wpctl_bin)
-        .args(["set-default", &id.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+pub fn toggle_mute(cfg: &AppConfig, mic: bool) -> bool {
+    let target = if mic { SOURCE } else { SINK };
+    let Some((_, muted)) = read_wpctl_node(&cfg.wpctl_bin, target) else { return false };
+    run_control(&cfg.wpctl_bin, &["set-mute", target, if muted { "0" } else { "1" }]).is_some()
+        && read_wpctl_node(&cfg.wpctl_bin, target).is_some_and(|(_, now)| now != muted)
+}
+
+pub fn select_audio_output(cfg: &AppConfig, id: u32) -> bool {
+    // Node IDs are transient and may now refer to e.g. a microphone.
+    id != 0 && id != u32::MAX
+        && read_wpctl_sinks(&cfg.wpctl_bin).iter().any(|sink| sink.id == id)
+        && run_control(&cfg.wpctl_bin, &["set-default", &id.to_string()]).is_some()
 }
 
 fn parse_pct_token(tok: &str) -> Option<u8> {
@@ -328,6 +352,33 @@ pub fn parse_level_query(q: &str, section: &str, levels: &SystemLevels) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_requires_all_requested_steps() {
+        let mut calls = Vec::new();
+        assert!(!set_volume(30, |args| {
+            calls.push(args.join(" "));
+            false
+        }));
+        assert_eq!(calls, ["set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 30%"]);
+        assert!(!set_volume(30, |args| args[0] != "set-mute"));
+        assert!(set_volume(0, |args| args[0] == "set-volume"));
+        assert!(set_volume(30, |_| true));
+    }
+
+    #[test]
+    fn partial_command_output_is_discarded_on_timeout() {
+        use std::io::Write;
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"Volume: 1.00").unwrap();
+        assert_eq!(read_output(reader, Instant::now() + Duration::from_millis(10)), None);
+    }
+
+    #[test]
+    fn ignores_reserved_sink_ids_and_invalid_volume() {
+        assert!(parse_wpctl_sinks("Audio\n Sinks:\n 0. Core\n 4294967295. Invalid").is_empty());
+        assert_eq!(parse_wpctl_volume("Volume: -1"), None);
+    }
 
     #[test]
     fn parses_wpctl_volume_lines() {

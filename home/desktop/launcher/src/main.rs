@@ -10,6 +10,8 @@ mod preferences;
 mod qs_ipc;
 mod render;
 mod render_test;
+mod reliability;
+mod visual_test;
 mod sources;
 mod state;
 mod system;

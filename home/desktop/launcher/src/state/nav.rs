@@ -4,6 +4,7 @@ use crate::system::SystemAction;
 
 impl LauncherState {
     pub fn open_with(&mut self, prefix: &str) {
+        self.effects.interact();
         self.theme.reload_if_changed(&self.cfg.theme_file);
         if self.open && prefix == self.current_prefix_sig() {
             self.close();
@@ -18,7 +19,7 @@ impl LauncherState {
         }
         self.open = true;
         self.pending_requests.push(AsyncRequest::QsState);
-        self.pending_requests.push(AsyncRequest::SystemState { wifi_epoch: self.wifi_epoch });
+        self.pending_requests.push(AsyncRequest::SystemState { epoch: self.effects.system_epoch, wifi_epoch: self.wifi_epoch });
         self.pending_requests.push(AsyncRequest::SystemLevels);
         self.pending_requests.push(AsyncRequest::DisplayInfo {
             prev_choice: self.display.choice,
@@ -46,6 +47,9 @@ impl LauncherState {
     }
 
     pub fn close(&mut self) {
+        self.effects.end_session();
+        self.items.clear();
+        self.clip_epoch = self.clip_epoch.wrapping_add(1);
         self.leave_inbox();
         self.undo_hidden = None;
         self.failed_wifi = None;
@@ -379,6 +383,21 @@ impl LauncherState {
         }
     }
 
+    pub fn accept_clip(&self, epoch: u64) -> bool {
+        self.open && !self.qs.privacy && self.mode() == Mode::Clip && self.clip_epoch == epoch
+    }
+
+    pub fn request_clips(&mut self) {
+        self.clip_entries.clear();
+        self.clip_thumbs.clear();
+        self.clip_thumb_requested.clear();
+        self.clip_epoch = self.clip_epoch.wrapping_add(1);
+        self.loading_clip = !self.qs.privacy;
+        if self.loading_clip {
+            self.pending_requests.push(AsyncRequest::Cliphist(self.clip_epoch));
+        }
+    }
+
     pub(super) fn trigger_probes(&mut self) {
         let want_wifi_scan =
             self.mode() == Mode::Controls && self.locked_section == "wifi" && self.locked_action == "connect" && self.sys.wifi.enabled;
@@ -387,11 +406,7 @@ impl LauncherState {
         self.set_scan_states(want_wifi_scan, want_bt_disc);
 
         if self.mode() == Mode::Clip {
-            self.loading_clip = true;
-            self.clip_entries.clear();
-            self.clip_thumbs.clear();
-            self.clip_thumb_requested.clear();
-            self.pending_requests.push(AsyncRequest::Cliphist);
+            self.request_clips();
         } else if self.mode() == Mode::Files {
             let stale = self
                 .files_loaded_at
@@ -415,7 +430,7 @@ impl LauncherState {
             self.pending_requests.push(AsyncRequest::Ssh);
         } else if self.mode() == Mode::Controls {
             self.pending_requests.push(AsyncRequest::QsState);
-            self.pending_requests.push(AsyncRequest::SystemState { wifi_epoch: self.wifi_epoch });
+            self.pending_requests.push(AsyncRequest::SystemState { epoch: self.effects.system_epoch, wifi_epoch: self.wifi_epoch });
         }
     }
 
@@ -423,6 +438,7 @@ impl LauncherState {
         if self.scanning_wifi != wifi {
             self.scanning_wifi = wifi;
             self.pending_requests.push(AsyncRequest::SystemAction {
+                epoch: self.effects.system_epoch, ticket: None,
                 wifi_epoch: self.wifi_epoch,
                 action: SystemAction::WifiScan(wifi),
                 snapshot: self.sys.clone(),
@@ -431,6 +447,7 @@ impl LauncherState {
         if self.discovering_bt != bt {
             self.discovering_bt = bt;
             self.pending_requests.push(AsyncRequest::SystemAction {
+                epoch: self.effects.system_epoch, ticket: None,
                 wifi_epoch: self.wifi_epoch,
                 action: SystemAction::BtDiscover(bt),
                 snapshot: self.sys.clone(),
@@ -495,8 +512,9 @@ impl LauncherState {
     }
 
     pub fn scroll_wheel(&mut self, delta_rows: isize, max_visible: usize) {
+        if max_visible == 0 { return; }
         let max_off = self.items.len().saturating_sub(max_visible) as isize;
-        let next = (self.scroll_offset as isize + delta_rows).clamp(0, max_off);
+        let next = (self.scroll_offset as isize).saturating_add(delta_rows).clamp(0, max_off);
         self.scroll_offset = next as usize;
         if !self.items.is_empty() {
             let last = (self.scroll_offset + max_visible.max(1)).min(self.items.len()) - 1;

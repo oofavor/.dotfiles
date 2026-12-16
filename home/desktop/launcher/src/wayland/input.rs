@@ -24,6 +24,7 @@ impl DaemonApp {
         let max_rows = self.max_visible_rows();
         self.dragging_level = None;
         self.state.hovered_row = None;
+        self.state.effects.interact();
         self.dispatch_key(keysym, utf8, max_rows);
         self.flush_async_requests();
         if !self.state.open {

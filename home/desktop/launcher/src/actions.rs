@@ -661,11 +661,9 @@ impl LauncherState {
             }
             Operation::Copy(value) => {
                 self.wl_copy(&value);
-                self.close();
             }
             Operation::Spawn(cmd) => {
-                self.niri.spawn(&cmd);
-                self.close();
+                self.launch(&cmd);
             }
             Operation::Notice(op) => {
                 if let ItemAction::NoticeOp { notice, .. } =

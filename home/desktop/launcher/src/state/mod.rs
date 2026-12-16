@@ -1,3 +1,5 @@
+pub mod effects;
+use effects::Ticket;
 mod activate;
 mod commands;
 mod controls;
@@ -23,26 +25,34 @@ use std::time::Instant;
 #[derive(Clone, Debug)]
 pub enum AsyncRequest {
     Qalc(String),
-    Cliphist,
-    CopyClips(Vec<String>),
-    ClipThumb { clip_id: String, format: String },
+    Cliphist(u64),
+    CopyClips(Ticket, Vec<String>),
+    CopyText(Ticket, String),
+    ClipAction { ticket: Ticket, id: String, delete: bool },
+    Note(Ticket, String),
+    Theme(Ticket, String),
+    Launch(Ticket, Vec<String>, bool),
+    ClipThumb { epoch: u64, clip_id: String, format: String },
     Files,
     FilePreview { path: String },
     Tmux,
     Ssh,
     QsState,
-    SystemState { wifi_epoch: u64 },
+    SystemState { epoch: u64, wifi_epoch: u64 },
+    Shell { ticket: Ticket, target: &'static str, func: &'static str, args: Vec<String> },
     SystemAction {
+        epoch: u64,
+        ticket: Option<Ticket>,
         wifi_epoch: u64,
         action: SystemAction,
         snapshot: SystemState,
     },
     SystemLevels,
-    SetLevel { kind: LevelKind, value: u8 },
-    ToggleMute { mic: bool },
-    SelectAudioOutput { id: u32 },
+    SetLevel { ticket: Ticket, kind: LevelKind, value: u8 },
+    ToggleMute { ticket: Ticket, mic: bool },
+    SelectAudioOutput { ticket: Ticket, id: u32 },
     DisplayInfo { prev_choice: i32 },
-    SetDisplayRefresh { info: DisplayInfo, rate: i32 },
+    SetDisplayRefresh { ticket: Ticket, info: DisplayInfo, rate: i32 },
     RefreshApps,
     ReadNotices(String),
     SavePreferences(Box<crate::preferences::Preferences>),
@@ -58,6 +68,8 @@ pub struct NavEntry {
 }
 
 pub struct LauncherState {
+    pub effects: effects::Effects,
+    pub clip_epoch: u64,
     pub prefs: crate::preferences::Preferences,
     pub password_cursor: usize,
     pub wifi_error: bool,
@@ -205,6 +217,8 @@ impl LauncherState {
             wifi_error: false,
             failed_wifi: None,
             connecting_wifi: None,
+            effects: Default::default(),
+            clip_epoch: 0,
             wifi_epoch: 0,
             report_wifi_failure: false,
             help_query: String::new(),
@@ -387,6 +401,7 @@ impl LauncherState {
         // A notification submenu owns a snapshot, including the sender in its
         // breadcrumb. Drop it before building the privacy-mode surface.
         if self.qs.privacy {
+            self.request_clips();
             self.action_notice = None;
             self.undo_hidden = None;
             self.recent_dirs.clear();
@@ -520,6 +535,7 @@ impl LauncherState {
                     && self.clip_thumb_requested.insert(item.clip_id.clone())
                 {
                     self.pending_requests.push(AsyncRequest::ClipThumb {
+                        epoch: self.clip_epoch,
                         clip_id: item.clip_id.clone(),
                         format: item.clip_format.clone(),
                     });

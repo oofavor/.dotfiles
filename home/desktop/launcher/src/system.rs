@@ -1,8 +1,12 @@
 use crate::config::AppConfig;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemState {
@@ -111,18 +115,66 @@ pub enum SystemAction {
     WifiToggle,
     WifiEnable,
     WifiScan(bool),
-    WifiConnect { ssid: String, psk: Option<WifiPassword> },
+    WifiConnect {
+        ssid: String,
+        psk: Option<WifiPassword>,
+    },
     WifiDisconnect,
     CopyIp,
     BtToggle,
     BtEnable,
     BtDiscover(bool),
-    BtConnect { address: String },
-    BtDisconnect { address: String },
-    BtPair { address: String },
+    BtConnect {
+        address: String,
+    },
+    BtDisconnect {
+        address: String,
+    },
+    BtPair {
+        address: String,
+    },
     PowerSet(String),
     MediaTogglePlaying,
     MediaNext,
+}
+
+#[derive(Clone, Copy)]
+pub enum Subsystem { Wifi, Bluetooth, Power, Media }
+
+impl SystemAction {
+    pub fn subsystem(&self) -> Subsystem {
+        match self {
+            Self::WifiToggle | Self::WifiEnable | Self::WifiScan(_) | Self::WifiConnect { .. }
+            | Self::WifiDisconnect | Self::CopyIp => Subsystem::Wifi,
+            Self::BtToggle | Self::BtEnable | Self::BtDiscover(_) | Self::BtConnect { .. }
+            | Self::BtDisconnect { .. } | Self::BtPair { .. } => Subsystem::Bluetooth,
+            Self::PowerSet(_) => Subsystem::Power,
+            Self::MediaNext | Self::MediaTogglePlaying => Subsystem::Media,
+        }
+    }
+}
+
+impl Subsystem {
+    pub fn merge(self, current: &SystemState, update: SystemState) -> SystemState {
+        let mut next = current.clone();
+        match self {
+            Self::Wifi => next.wifi = update.wifi,
+            Self::Bluetooth => next.bluetooth = update.bluetooth,
+            Self::Power => next.power = update.power,
+            Self::Media => next.media = update.media,
+        }
+        next
+    }
+
+    pub fn refresh(self, mut state: SystemState) -> SystemState {
+        match self {
+            Self::Wifi => state.wifi = probe_wifi(),
+            Self::Bluetooth => state.bluetooth = probe_bluetooth(),
+            Self::Power => state.power = probe_power(),
+            Self::Media => state.media = probe_media(),
+        }
+        state
+    }
 }
 
 pub fn probe_all() -> SystemState {
@@ -135,126 +187,165 @@ pub fn probe_all() -> SystemState {
     }
 }
 
-pub fn execute(action: &SystemAction, cfg: &AppConfig, current: &SystemState) -> Result<Option<SystemState>, ()> {
-    Ok(match action {
-        SystemAction::WifiToggle => {
-            let next = if current.wifi.enabled { "false" } else { "true" };
-            set_wifi_enabled(next);
-            Some(probe_all())
+/// Only the acted-on subsystem is refreshed. Merge that field into the latest
+/// snapshot, not the unrelated fields carried over from `current`. `Ok(None)`
+/// means no state update; `Err(())` includes failed or unconfirmed changes.
+pub fn execute(
+    action: &SystemAction,
+    cfg: &AppConfig,
+    current: &SystemState,
+) -> Result<Option<SystemState>, ()> {
+    let mut next = current.clone();
+    match action {
+        SystemAction::WifiToggle | SystemAction::WifiEnable => {
+            let on = matches!(action, SystemAction::WifiEnable) || !current.wifi.enabled;
+            run(
+                "busctl",
+                &[
+                    "set-property",
+                    "org.freedesktop.NetworkManager",
+                    "/org/freedesktop/NetworkManager",
+                    "org.freedesktop.NetworkManager",
+                    "WirelessEnabled",
+                    "b",
+                    boolean(on),
+                ],
+                SHORT,
+            )
+            .or_else(|_| {
+                run(
+                    "nmcli",
+                    &["radio", "wifi", if on { "on" } else { "off" }],
+                    SHORT,
+                )
+            })?;
+            next.wifi = readback(probe_wifi, |w| w.available && w.enabled == on)?;
         }
-        SystemAction::WifiEnable => {
-            set_wifi_enabled("true");
-            Some(probe_all())
-        }
-        SystemAction::WifiScan(on) => {
-            if *on && !current.wifi.dev_path.is_empty() {
-                let _ = Command::new("busctl")
-                    .args([
-                        "call",
-                        "org.freedesktop.NetworkManager",
-                        &current.wifi.dev_path,
-                        "org.freedesktop.NetworkManager.Device.Wireless",
-                        "RequestScan",
-                        "a{sv}",
-                        "0",
-                    ])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                Some(probe_all())
-            } else {
-                None
-            }
-        }
-        SystemAction::WifiConnect { ssid, psk } => {
-            let mut cmd = Command::new("nmcli");
-            cmd.args(["--wait", "30"]).stdout(Stdio::null()).stderr(Stdio::null());
-            if psk.is_some() {
-                // Keep secrets out of argv, diagnostics and the process environment.
-                cmd.arg("--ask").stdin(Stdio::piped());
-            } else {
-                cmd.stdin(Stdio::null());
-            }
-            let mut child = cmd.args(["device", "wifi", "connect", ssid]).spawn().map_err(|_| ())?;
-            if let (Some(mut input), Some(secret)) = (child.stdin.take(), psk) {
-                let _ = writeln!(input, "{}", secret.0);
-            }
-            if !child.wait().is_ok_and(|status| status.success()) {
+        SystemAction::WifiScan(false) => return Ok(None), // RequestScan is one-shot.
+        SystemAction::WifiScan(true) => {
+            let path = &current.wifi.dev_path;
+            if path.is_empty() {
                 return Err(());
             }
-            Some(probe_all())
+            run(
+                "busctl",
+                &[
+                    "call",
+                    "org.freedesktop.NetworkManager",
+                    path,
+                    "org.freedesktop.NetworkManager.Device.Wireless",
+                    "RequestScan",
+                    "a{sv}",
+                    "0",
+                ],
+                SHORT,
+            )?;
+            next.wifi = readback(probe_wifi, |w| w.available && w.enabled)?;
+        }
+        SystemAction::WifiConnect { ssid, psk } => {
+            if ssid.is_empty() {
+                return Err(());
+            }
+            let mut cmd = Command::new("nmcli");
+            cmd.args(["--wait", "30"]);
+            // Never place a password in argv, the environment or diagnostics.
+            let input = match psk {
+                Some(secret) => {
+                    cmd.arg("--ask");
+                    if secret.0.len() > 4095 || secret.0.contains(['\r', '\n']) {
+                        return Err(());
+                    }
+                    Some(format!("{}\n", secret.0))
+                }
+                None => None,
+            };
+            cmd.args(["device", "wifi", "connect", ssid]);
+            if !current.wifi.iface.is_empty() {
+                cmd.args(["ifname", &current.wifi.iface]);
+            }
+            command(&mut cmd, 32, input.as_deref(), false, || false)?;
+            next.wifi = readback(probe_wifi, |w| w.enabled && w.active == *ssid)?;
         }
         SystemAction::WifiDisconnect => {
-            if !current.wifi.iface.is_empty() {
-                let _ = Command::new("nmcli")
-                    .args(["device", "disconnect", &current.wifi.iface])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+            let iface = &current.wifi.iface;
+            if iface.is_empty() {
+                return Err(());
             }
-            Some(probe_all())
+            run("nmcli", &["--wait", "8", "device", "disconnect", iface], 10)?;
+            next.wifi = readback(probe_wifi, |w| {
+                w.available && w.iface == *iface && w.active.is_empty()
+            })?;
         }
         SystemAction::CopyIp => {
-            copy_global_ip(&cfg.wl_copy_bin);
-            None
+            copy_global_ip(&cfg.wl_copy_bin)?;
+            return Ok(None);
         }
-        SystemAction::BtToggle => {
-            let target = !current.bluetooth.enabled;
-            set_bt_enabled(&current.bluetooth.adapter_path, target);
-            Some(probe_all())
-        }
-        SystemAction::BtEnable => {
-            set_bt_enabled(&current.bluetooth.adapter_path, true);
-            Some(probe_all())
+        SystemAction::BtToggle | SystemAction::BtEnable => {
+            let on = matches!(action, SystemAction::BtEnable) || !current.bluetooth.enabled;
+            if on {
+                // Optional: some hosts have no rfkill or no permission to unblock.
+                let _ = run("rfkill", &["unblock", "bluetooth"], SHORT);
+            }
+            let mut path = current.bluetooth.adapter_path.clone();
+            if path.is_empty() {
+                path = readback(probe_bluetooth, |b| b.available)?.adapter_path;
+            }
+            run(
+                "busctl",
+                &[
+                    "set-property",
+                    "org.bluez",
+                    &path,
+                    "org.bluez.Adapter1",
+                    "Powered",
+                    "b",
+                    boolean(on),
+                ],
+                SHORT,
+            )?;
+            next.bluetooth = readback(probe_bluetooth, |b| {
+                b.available && b.adapter_path == path && b.enabled == on
+            })?;
         }
         SystemAction::BtDiscover(on) => {
-            let adapter = bt_adapter_path(&current.bluetooth.adapter_path);
-            let method = if *on {
-                "StartDiscovery"
-            } else {
-                "StopDiscovery"
-            };
-            let _ = Command::new("busctl")
-                .args(["call", "org.bluez", adapter, "org.bluez.Adapter1", method])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            if *on { Some(probe_all()) } else { None }
+            // BlueZ releases discovery when the requesting D-Bus client exits.
+            // Keep one bounded client alive; stopping must release OUR session.
+            static SCAN: AtomicU64 = AtomicU64::new(0);
+            let id = SCAN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            if !*on {
+                return Ok(None);
+            }
+            let cancelled = || SCAN.load(Ordering::SeqCst) != id;
+            let result = command(
+                Command::new("bluetoothctl").args(["--timeout", "5", "scan", "on"]),
+                7,
+                None,
+                false,
+                cancelled,
+            );
+            if cancelled() {
+                return Ok(None);
+            }
+            result?;
+            next.bluetooth = readback(probe_bluetooth, |b| b.available && b.enabled)?;
         }
-        SystemAction::BtConnect { address } => {
-            run_bt_device_op(current, address, "Connect", "connect");
-            Some(probe_all())
-        }
-        SystemAction::BtDisconnect { address } => {
-            run_bt_device_op(current, address, "Disconnect", "disconnect");
-            Some(probe_all())
-        }
-        SystemAction::BtPair { address } => {
-            let _ = Command::new("bluetoothctl")
-                .args(["pair", address])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let _ = Command::new("bluetoothctl")
-                .args(["trust", address])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let _ = Command::new("bluetoothctl")
-                .args(["connect", address])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            Some(probe_all())
+        SystemAction::BtConnect { address }
+        | SystemAction::BtDisconnect { address }
+        | SystemAction::BtPair { address } => {
+            let pair = matches!(action, SystemAction::BtPair { .. });
+            let connect = !matches!(action, SystemAction::BtDisconnect { .. });
+            next.bluetooth = bt_device_action(&current.bluetooth, address, pair, connect)?;
         }
         SystemAction::PowerSet(key) => {
-            let profile = match key.to_ascii_lowercase().as_str() {
-                "silent" | "power-saver" | "saver" => "power-saver",
-                "performance" | "perf" => "performance",
-                _ => "balanced",
+            let (profile, mode) = match key.to_ascii_lowercase().as_str() {
+                "silent" | "power-saver" | "saver" => ("power-saver", "silent"),
+                "performance" | "perf" => ("performance", "performance"),
+                "balanced" => ("balanced", "balanced"),
+                _ => return Err(()),
             };
-            let _ = Command::new("busctl")
-                .args([
+            run(
+                "busctl",
+                &[
                     "set-property",
                     "org.freedesktop.UPower.PowerProfiles",
                     "/org/freedesktop/UPower/PowerProfiles",
@@ -262,153 +353,243 @@ pub fn execute(action: &SystemAction, cfg: &AppConfig, current: &SystemState) ->
                     "ActiveProfile",
                     "s",
                     profile,
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            Some(probe_all())
+                ],
+                SHORT,
+            )?;
+            next.power = readback(probe_power, |p| {
+                p.modes.iter().any(|m| m.key == mode && m.active)
+            })?;
         }
-        SystemAction::MediaTogglePlaying => {
-            run_playerctl(&current.media.player, "play-pause");
-            Some(probe_all())
+        SystemAction::MediaTogglePlaying | SystemAction::MediaNext => {
+            let toggle = matches!(action, SystemAction::MediaTogglePlaying);
+            let mut cmd = Command::new("playerctl");
+            if !current.media.player.is_empty() {
+                cmd.arg(format!("--player={}", current.media.player));
+            }
+            cmd.arg(if toggle { "play-pause" } else { "next" });
+            command(&mut cmd, SHORT, None, false, || false)?;
+            // Next can legitimately leave metadata unchanged (repeat, streams).
+            next.media = readback(
+                || probe_player(&current.media.player),
+                |m| m.active && (!toggle || m.playing != current.media.playing),
+            )?;
         }
-        SystemAction::MediaNext => {
-            run_playerctl(&current.media.player, "next");
-            Some(probe_all())
-        }
-    })
+    }
+    Ok(Some(next))
 }
 
-fn set_wifi_enabled(val: &str) {
-    let ok = Command::new("busctl")
-        .args([
-            "set-property",
-            "org.freedesktop.NetworkManager",
-            "/org/freedesktop/NetworkManager",
-            "org.freedesktop.NetworkManager",
-            "WirelessEnabled",
-            "b",
-            val,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
-        let state = if val == "true" { "on" } else { "off" };
-        let _ = Command::new("nmcli")
-            .args(["radio", "wifi", state])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+fn boolean(on: bool) -> &'static str {
+    if on { "true" } else { "false" }
+}
+
+// Give asynchronous properties a brief chance to settle without repeating the
+// action. A slow/failed probe consumes the grace period, not another full cycle.
+fn readback<T>(mut probe: impl FnMut() -> T, confirmed: impl Fn(&T) -> bool) -> Result<T, ()> {
+    let deadline = Instant::now() + Duration::from_millis(650);
+    loop {
+        let state = probe();
+        if confirmed(&state) {
+            return Ok(state);
+        }
+        if Instant::now() >= deadline {
+            return Err(());
+        }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
-fn bt_adapter_path(path: &str) -> &str {
-    if path.is_empty() {
-        "/org/bluez/hci0"
-    } else {
-        path
-    }
+fn valid_bt_address(address: &str) -> bool {
+    address.len() == 17
+        && address
+            .split(':')
+            .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn set_bt_enabled(adapter_path: &str, on: bool) {
-    if on {
-        let _ = Command::new("rfkill")
-            .args(["unblock", "bluetooth"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+fn bt_device<'a>(bt: &'a BluetoothState, address: &str) -> Option<&'a BtDevice> {
+    if !valid_bt_address(address) {
+        return None;
     }
-    let adapter = bt_adapter_path(adapter_path);
-    let _ = Command::new("busctl")
-        .args([
-            "set-property",
-            "org.bluez",
-            adapter,
-            "org.bluez.Adapter1",
-            "Powered",
-            "b",
-            if on { "true" } else { "false" },
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-fn run_bt_device_op(current: &SystemState, address: &str, dbus_method: &str, cli_op: &str) {
-    let dev_path = current
-        .bluetooth
-        .devices
+    bt.devices
         .iter()
-        .find(|d| d.address == address || d.name == address)
-        .map(|d| d.path.as_str())
-        .filter(|p| !p.is_empty());
+        .find(|d| d.address.eq_ignore_ascii_case(address))
+}
 
-    if let Some(path) = dev_path {
-        let ok = Command::new("busctl")
-            .args(["call", "org.bluez", path, "org.bluez.Device1", dbus_method])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            return;
+fn bt_device_action(
+    current: &BluetoothState,
+    address: &str,
+    pair: bool,
+    connect: bool,
+) -> Result<BluetoothState, ()> {
+    // Never hand a display name to bluetoothctl, or re-pair an existing bond:
+    // recent bluetoothctl versions remove the bond first when asked to pair.
+    if !valid_bt_address(address) {
+        return Err(());
+    }
+    let live = probe_bluetooth();
+    let dev = bt_device(&live, address).ok_or(())?;
+    if !live.enabled
+        || (!current.adapter_path.is_empty() && current.adapter_path != live.adapter_path)
+    {
+        return Err(());
+    }
+    let path = &dev.path;
+    let verify = |require_connection: bool| {
+        readback(probe_bluetooth, |b| {
+            b.enabled
+                && b.adapter_path == live.adapter_path
+                && bt_device(b, address).is_some_and(|d| {
+                    d.path == *path
+                        && (!pair || d.paired)
+                        && (!require_connection || d.connected == connect)
+                })
+        })
+    };
+    let mut connected = dev.connected;
+    if pair {
+        if !dev.paired {
+            run(
+                "bluetoothctl",
+                &["--timeout", "25", "pair", &dev.address],
+                27,
+            )?;
+            let paired = verify(false)?;
+            connected = bt_device(&paired, address).ok_or(())?.connected;
         }
+        run(
+            "busctl",
+            &[
+                "set-property",
+                "org.bluez",
+                path,
+                "org.bluez.Device1",
+                "Trusted",
+                "b",
+                "true",
+            ],
+            SHORT,
+        )?;
     }
-    let _ = Command::new("bluetoothctl")
-        .args([cli_op, address])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    if connected != connect {
+        let method = if connect { "Connect" } else { "Disconnect" };
+        run(
+            "busctl",
+            &["call", "org.bluez", path, "org.bluez.Device1", method],
+            15,
+        )?;
+    }
+    verify(true)
 }
 
-fn run_playerctl(player: &str, action: &str) {
-    let mut cmd = Command::new("playerctl");
-    if !player.is_empty() {
-        cmd.arg(format!("--player={player}"));
-    }
-    let _ = cmd
-        .arg(action)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+const SHORT: u64 = 3;
+
+pub(crate) fn run(bin: &str, args: &[&str], seconds: u64) -> Result<(), ()> {
+    command(Command::new(bin).args(args), seconds, None, false, || false).map(drop)
 }
 
-fn copy_global_ip(wl_copy_bin: &str) {
-    let Ok(out) = Command::new("ip")
-        .args(["-4", "-o", "addr", "show", "scope", "global"])
-        .output()
-    else {
-        return;
-    };
-    if !out.status.success() {
-        return;
+pub(crate) fn output(bin: &str, args: &[&str]) -> Result<Vec<u8>, ()> {
+    command(Command::new(bin).args(args), SHORT, None, true, || false)
+}
+
+pub(crate) fn clip_command(bin: &str, action: &str, id: &str) -> Result<Vec<u8>, ()> {
+    command(Command::new(bin).arg(action), SHORT, Some(id), action == "decode", || false)
+}
+
+// Drain large ObjectManager replies concurrently: waiting first can deadlock on
+// a full pipe. Also bound EOF waits in case a descendant inherited stdout.
+fn command(
+    cmd: &mut Command,
+    seconds: u64,
+    input: Option<&str>,
+    capture: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<u8>, ()> {
+    // A single small write fits even if the child never reads stdin (Linux PIPE_BUF).
+    if input.is_some_and(|s| s.len() > 4096) {
+        return Err(());
     }
-    let Some(ip) = parse_global_ipv4(&String::from_utf8_lossy(&out.stdout)) else {
-        return;
-    };
-    if let Ok(mut child) = Command::new(wl_copy_bin)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut child = cmd
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(if capture {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::null())
         .spawn()
-        && let Some(mut stdin) = child.stdin.take()
-    {
-        let _ = stdin.write_all(ip.as_bytes());
+        .map_err(|_| ())?;
+    let result = (|| {
+        let (tx, rx) = mpsc::channel();
+        if let Some(stdout) = child.stdout.take() {
+            thread::Builder::new()
+                .spawn(move || {
+                    let mut bytes = Vec::new();
+                    const LIMIT: u64 = 16 * 1024 * 1024;
+                    if stdout.take(LIMIT + 1).read_to_end(&mut bytes).is_ok()
+                        && bytes.len() <= LIMIT as usize
+                    {
+                        let _ = tx.send(bytes);
+                    }
+                })
+                .map_err(|_| ())?;
+        }
+        if let Some(data) = input {
+            child
+                .stdin
+                .take()
+                .ok_or(())?
+                .write_all(data.as_bytes())
+                .map_err(|_| ())?;
+        }
+        loop {
+            if cancelled() || Instant::now() >= deadline {
+                return Err(());
+            }
+            if let Some(status) = child.try_wait().map_err(|_| ())? {
+                if !status.success() {
+                    return Err(());
+                }
+                return if capture {
+                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .map_err(|_| ())
+                } else {
+                    Ok(Vec::new())
+                };
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    let _ = Command::new("notify-send")
-        .args(["-a", "Network", "IP copied", &ip])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    result
+}
+
+fn copy_global_ip(wl_copy_bin: &str) -> Result<(), ()> {
+    let bytes = output("ip", &["-4", "-o", "addr", "show", "scope", "global"])?;
+    let ip = parse_global_ipv4(&String::from_utf8_lossy(&bytes)).ok_or(())?;
+    command(
+        &mut Command::new(wl_copy_bin),
+        SHORT,
+        Some(&ip),
+        false,
+        || false,
+    )?;
+    let _ = run("notify-send", &["-a", "Network", "IP copied", &ip], SHORT);
+    Ok(())
 }
 
 fn parse_global_ipv4(output: &str) -> Option<String> {
     for line in output.lines() {
         let mut parts = line.split_whitespace();
-        let _idx = parts.next()?;
-        let iface = parts.next()?;
+        let Some(iface) = parts.nth(1) else {
+            continue;
+        };
         if iface == "tailscale0" || iface.contains("docker") || iface.starts_with("br-") {
             continue;
         }
@@ -417,7 +598,7 @@ fn parse_global_ipv4(output: &str) -> Option<String> {
                 && let Some(cidr) = parts.next()
             {
                 let ip = cidr.split('/').next().unwrap_or("");
-                if !ip.is_empty() {
+                if let Ok(ip) = ip.parse::<std::net::Ipv4Addr>() {
                     return Some(ip.to_string());
                 }
             }
@@ -429,11 +610,8 @@ fn parse_global_ipv4(output: &str) -> Option<String> {
 // ── D-Bus JSON helpers ────────────────────────────────────────────────────────
 
 fn busctl_json(args: &[&str]) -> Option<Value> {
-    let out = Command::new("busctl").args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let root: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let out = output("busctl", args).ok()?;
+    let root: Value = serde_json::from_slice(&out).ok()?;
     root.get("data")?.get(0).cloned()
 }
 
@@ -449,7 +627,9 @@ fn dbus_str(props: &Value, key: &str) -> String {
 }
 
 fn dbus_bool(props: &Value, key: &str) -> bool {
-    dbus_prop(props, key).and_then(Value::as_bool).unwrap_or(false)
+    dbus_prop(props, key)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 fn dbus_u64(props: &Value, key: &str) -> u64 {
@@ -468,7 +648,7 @@ fn dbus_bytes_string(props: &Value, key: &str) -> String {
         .iter()
         .filter_map(|v| v.as_u64().map(|n| n as u8))
         .collect();
-    String::from_utf8_lossy(&bytes).trim().to_string()
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 // ── Wi-Fi + VPN (NetworkManager) ─────────────────────────────────────────────
@@ -492,10 +672,14 @@ fn parse_wifi_objects(objects: &Value) -> WifiState {
         return WifiState::default();
     };
 
-    let enabled = map
+    let Some(enabled) = map
         .get("/org/freedesktop/NetworkManager")
         .and_then(|ifaces| ifaces.get("org.freedesktop.NetworkManager"))
-        .is_some_and(|nm| dbus_bool(nm, "WirelessEnabled"));
+        .and_then(|nm| dbus_prop(nm, "WirelessEnabled"))
+        .and_then(Value::as_bool)
+    else {
+        return WifiState::default();
+    };
 
     let mut available = false;
     let mut dev_path = String::new();
@@ -592,9 +776,7 @@ fn parse_wifi_objects(objects: &Value) -> WifiState {
             .then_with(|| a.name.cmp(&b.name))
     });
 
-    if wifi_changing
-        && let Some(first) = networks.iter_mut().find(|n| n.connected)
-    {
+    if wifi_changing && let Some(first) = networks.iter_mut().find(|n| n.connected) {
         first.changing = true;
     }
 
@@ -683,20 +865,20 @@ fn parse_bluetooth_objects(objects: &Value) -> BluetoothState {
         return BluetoothState::default();
     };
 
-    let mut available = false;
-    let mut enabled = false;
-    let mut adapter_path = String::new();
+    // A missing Powered/Connected property is not evidence that an off or
+    // disconnect request succeeded. Never mix devices from different adapters.
+    let Some((adapter_path, enabled)) = map.iter().find_map(|(path, ifaces)| {
+        let adapter = ifaces.get("org.bluez.Adapter1")?;
+        Some((path.clone(), dbus_prop(adapter, "Powered")?.as_bool()?))
+    }) else {
+        return BluetoothState::default();
+    };
     let mut devices = Vec::new();
-
     for (path, ifaces) in map {
-        if let Some(adapter) = ifaces.get("org.bluez.Adapter1")
-            && !available
-        {
-            available = true;
-            enabled = dbus_bool(adapter, "Powered");
-            adapter_path = path.clone();
-        }
         if let Some(dev) = ifaces.get("org.bluez.Device1") {
+            if path.rsplit_once('/').map(|(parent, _)| parent) != Some(adapter_path.as_str()) {
+                continue;
+            }
             let name = {
                 let n = dbus_str(dev, "Name");
                 if n.is_empty() {
@@ -709,8 +891,15 @@ fn parse_bluetooth_objects(objects: &Value) -> BluetoothState {
                 continue;
             }
             let address = dbus_str(dev, "Address");
-            let paired = dbus_bool(dev, "Paired");
-            let connected = dbus_bool(dev, "Connected");
+            if !valid_bt_address(&address) {
+                continue;
+            }
+            let Some(paired) = dbus_prop(dev, "Paired").and_then(Value::as_bool) else {
+                continue;
+            };
+            let Some(connected) = dbus_prop(dev, "Connected").and_then(Value::as_bool) else {
+                continue;
+            };
             let icon = bt_device_icon(&dbus_str(dev, "Icon")).into();
             let battery = ifaces
                 .get("org.bluez.Battery1")
@@ -738,7 +927,11 @@ fn parse_bluetooth_objects(objects: &Value) -> BluetoothState {
         b.connected
             .cmp(&a.connected)
             .then_with(|| b.paired.cmp(&a.paired))
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
     });
 
     let any_connected = devices.iter().any(|d| d.connected);
@@ -752,7 +945,7 @@ fn parse_bluetooth_objects(objects: &Value) -> BluetoothState {
     .into();
 
     BluetoothState {
-        available,
+        available: true,
         enabled,
         starting: false,
         adapter_path,
@@ -813,8 +1006,20 @@ fn parse_power_props(props: &Value) -> PowerState {
         .unwrap_or_default();
 
     let specs = [
-        ("power-saver", "silent", "Silent", "low-power · 2.0 GHz", "eco"),
-        ("balanced", "balanced", "Balanced", "balanced · boost", "balance"),
+        (
+            "power-saver",
+            "silent",
+            "Silent",
+            "low-power · 2.0 GHz",
+            "eco",
+        ),
+        (
+            "balanced",
+            "balanced",
+            "Balanced",
+            "balanced · boost",
+            "balance",
+        ),
         (
             "performance",
             "performance",
@@ -912,21 +1117,27 @@ fn format_battery_status(state: u64, time_to_empty: i64, time_to_full: i64) -> S
 // ── Media (MPRIS via playerctl) ──────────────────────────────────────────────
 
 pub fn probe_media() -> MediaState {
-    let Ok(out) = Command::new("playerctl")
-        .args([
-            "-a",
+    probe_player("")
+}
+
+fn probe_player(player: &str) -> MediaState {
+    let selector = if player.is_empty() {
+        "-a".to_owned()
+    } else {
+        format!("--player={player}")
+    };
+    let Ok(out) = output(
+        "playerctl",
+        &[
+            &selector,
             "metadata",
             "--format",
             "{{status}}\t{{title}}\t{{artist}}\t{{playerName}}",
-        ])
-        .output()
-    else {
+        ],
+    ) else {
         return MediaState::default();
     };
-    if !out.status.success() {
-        return MediaState::default();
-    }
-    parse_playerctl(&String::from_utf8_lossy(&out.stdout))
+    parse_playerctl(&String::from_utf8_lossy(&out))
 }
 
 fn parse_playerctl(output: &str) -> MediaState {
@@ -993,7 +1204,10 @@ mod tests {
     #[test]
     fn formats_battery_status_matching_upower_states() {
         assert_eq!(format_battery_status(4, 0, 0), "Fully charged");
-        assert_eq!(format_battery_status(1, 0, 3900), "Charging · full in 1h 5m");
+        assert_eq!(
+            format_battery_status(1, 0, 3900),
+            "Charging · full in 1h 5m"
+        );
         assert_eq!(format_battery_status(2, 1800, 0), "30m remaining");
         assert_eq!(format_battery_status(2, 0, 0), "On battery");
         assert_eq!(format_battery_status(0, 0, 0), "Plugged in");
@@ -1001,7 +1215,8 @@ mod tests {
 
     #[test]
     fn parses_playerctl_preferring_playing_player() {
-        let sample = "Paused\tOld Song\tArtist A\tfirefox\nPlaying\tLive Track\tArtist B\tspotify\n";
+        let sample =
+            "Paused\tOld Song\tArtist A\tfirefox\nPlaying\tLive Track\tArtist B\tspotify\n";
         let media = parse_playerctl(sample);
         assert!(media.active);
         assert!(media.playing);
@@ -1084,5 +1299,37 @@ mod tests {
         assert!(parsed_bt.available && parsed_bt.enabled);
         assert_eq!(parsed_bt.devices[0].display_name(), "Headset · 85%");
         assert_eq!(parsed_bt.devices[0].icon, "headphones");
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn bluetooth_completion_cannot_roll_back_other_devices() {
+        let mut current = SystemState::default();
+        current.wifi.active = "new".into();
+        current.media.playing = true;
+        let mut stale = SystemState::default();
+        stale.bluetooth.enabled = true;
+        let next = SystemAction::BtEnable.subsystem().merge(&current, stale);
+        assert!(next.bluetooth.enabled && next.media.playing);
+        assert_eq!(next.wifi.active, "new");
+    }
+
+    #[test]
+    fn bluetooth_rejects_names_and_invalid_addresses_before_io() {
+        assert!(valid_bt_address("01:23:45:67:89:AB"));
+        for id in ["Headset", "", "01:23:45:67:89:GG", "00:00:00:00:00"] {
+            assert!(bt_device_action(&Default::default(), id, true, true).is_err());
+        }
+    }
+
+    #[test]
+    fn failed_and_missing_commands_cannot_report_success() {
+        assert!(run("/nonexistent/folio-test", &[], 1).is_err());
+        assert!(output("sh", &["-c", "printf partial; exit 1"]).is_err());
+        assert!(command(Command::new("sh").args(["-c", "exec sleep 2"]), 1, None, false, || true).is_err());
     }
 }

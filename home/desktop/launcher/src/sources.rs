@@ -58,13 +58,8 @@ pub fn load_emojis(path: &Path) -> Vec<EmojiEntry> {
 }
 
 pub fn probe_cliphist(cliphist_bin: &str) -> Vec<String> {
-    let Ok(out) = Command::new(cliphist_bin).arg("list").output() else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&out.stdout)
+    let Ok(out) = crate::system::output(cliphist_bin, &["list"]) else { return Vec::new() };
+    String::from_utf8_lossy(&out)
         .lines()
         .filter(|l| !l.is_empty())
         .map(str::to_string)
@@ -73,25 +68,44 @@ pub fn probe_cliphist(cliphist_bin: &str) -> Vec<String> {
 
 /// Decode full entries, not the truncated previews, in marking order.
 /// Do not replace the clipboard if any entry is unavailable or binary.
-pub fn copy_clips(cfg: &AppConfig, ids: &[String]) -> std::io::Result<()> {
-    use std::io::{Error, Write};
-    use std::process::Stdio;
+pub fn copy_clips(cfg: &AppConfig, ids: &[String]) -> Result<(), ()> {
+    if ids.is_empty() { return Err(()); }
     let mut text = String::new();
     for (i, id) in ids.iter().enumerate() {
-        let mut child = Command::new(&cfg.cliphist_bin).arg("decode")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-        child.stdin.take().unwrap().write_all(id.as_bytes())?;
-        let output = child.wait_with_output()?;
-        if !output.status.success() || output.stdout.contains(&0) {
-            return Err(Error::other("Unavailable text entry"));
-        }
+        let bytes = crate::system::clip_command(&cfg.cliphist_bin, "decode", id)?;
+        if bytes.contains(&0) { return Err(()); }
         if i > 0 { text.push('\n'); }
-        text.push_str(std::str::from_utf8(&output.stdout).map_err(Error::other)?);
+        text.push_str(std::str::from_utf8(&bytes).map_err(|_| ())?);
     }
-    let mut child = Command::new(&cfg.wl_copy_bin).stdin(Stdio::piped()).spawn()?;
-    child.stdin.take().unwrap().write_all(text.as_bytes())?;
-    if !child.wait()?.success() { return Err(Error::other("Clipboard unavailable")); }
-    Ok(())
+    copy_bytes(&cfg.wl_copy_bin, text.into_bytes())
+}
+
+pub fn copy_bytes(bin: &str, data: Vec<u8>) -> Result<(), ()> {
+    use std::{io::Write, thread, time::{Instant, Duration}};
+    if data.is_empty() { return Err(()); }
+    let mut child = Command::new(bin).stdin(Stdio::piped()).stdout(Stdio::null())
+        .stderr(Stdio::null()).spawn().map_err(|_| ())?;
+    let mut stdin = child.stdin.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || { let _ = tx.send(stdin.write_all(&data)); });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => return if status.success() && matches!(rx.recv_timeout(deadline.saturating_duration_since(Instant::now())), Ok(Ok(()))) { Ok(()) } else { Err(()) },
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(())
+}
+
+pub fn append_note(path: &Path, note: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() { fs::create_dir_all(parent)?; }
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(format!("- {note}\n").as_bytes())
 }
 
 pub fn decode_clip_thumb(
@@ -795,3 +809,15 @@ pub fn read_file_preview(cfg: &AppConfig, abs_path: &str) -> Option<FilePreviewC
     })
 }
 
+
+#[cfg(test)]
+mod operation_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_copy_and_note_targets_fail() {
+        assert!(copy_bytes("/nonexistent/folio-test", vec![42]).is_err());
+        assert!(copy_bytes("false", vec![42]).is_err());
+        assert!(append_note(Path::new("/dev/null/notes"), "fixture").is_err());
+    }
+}

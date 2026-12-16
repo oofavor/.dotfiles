@@ -1,3 +1,4 @@
+use crate::state::effects::{Lane, Ticket};
 use super::DaemonApp;
 use crate::apps::{AppStore, DecodedImage};
 use crate::config::AppConfig;
@@ -18,8 +19,9 @@ pub(super) enum WorkerResult {
         expr: String,
         res: Option<String>,
     },
-    Cliphist(Vec<String>),
+    Cliphist(u64, Vec<String>),
     ClipThumb {
+        epoch: u64,
         clip_id: String,
         img: Option<DecodedImage>,
     },
@@ -31,7 +33,9 @@ pub(super) enum WorkerResult {
     Tmux(Vec<TmuxEntry>),
     Ssh(Vec<SshEntry>),
     QsState(QsState),
-    SystemState { wifi_epoch: u64, sys: SystemState },
+    Done(Ticket, bool),
+    Deleted(String),
+    SystemState { epoch: u64, wifi_epoch: u64, part: Option<system::Subsystem>, sys: SystemState },
     WifiResult { wifi_epoch: u64, ok: bool, wifi: system::WifiState },
     SystemLevels(SystemLevels),
     DisplayInfo(DisplayInfo),
@@ -56,7 +60,8 @@ impl DaemonApp {
                     self.state.apply_qalc_result(expr, res);
                     changed = true;
                 }
-                WorkerResult::Cliphist(lines) => {
+                WorkerResult::Cliphist(epoch, lines) => {
+                    if !self.state.accept_clip(epoch) { continue; }
                     let was_loading = std::mem::replace(&mut self.state.loading_clip, false);
                     if self.state.clip_entries != lines || was_loading {
                         self.state.clip_entries = lines;
@@ -66,7 +71,8 @@ impl DaemonApp {
                         }
                     }
                 }
-                WorkerResult::ClipThumb { clip_id, img } => {
+                WorkerResult::ClipThumb { epoch, clip_id, img } => {
+                    if !self.state.accept_clip(epoch) { continue; }
                     if let Some(im) = img {
                         self.state.clip_thumbs.insert(clip_id, im);
                         if self.state.mode() == Mode::Clip {
@@ -126,7 +132,11 @@ impl DaemonApp {
                 WorkerResult::QsState(qs) => {
                     if self.state.qs != qs {
                         let bar_changed = self.state.qs.bar_hidden != qs.bar_hidden;
+                        let reload_clip = self.state.qs.privacy && !qs.privacy;
                         self.state.qs = qs;
+                        if reload_clip && self.state.open && self.state.mode() == Mode::Clip {
+                            self.state.request_clips();
+                        }
                         if self.state.open {
                             self.state.rebuild_items();
                             if bar_changed && let Some(ref mut win) = self.window {
@@ -146,7 +156,28 @@ impl DaemonApp {
                         changed = true;
                     }
                 }
-                WorkerResult::SystemState { wifi_epoch, mut sys } => {
+                WorkerResult::Deleted(id) => {
+                    self.state.marked_clips.retain(|v| v != &id);
+                    self.state.clip_entries.retain(|line| !line.split_once('\t').is_some_and(|(key, _)| key == id));
+                    if self.state.open && self.state.mode() == Mode::Clip && self.state.loading_clip {
+                        self.state.request_clips();
+                    }
+                }
+                WorkerResult::Done(ticket, ok) => {
+                    if ok && ticket.lane == Lane::Theme {
+                        self.state.theme.reload_if_changed(&self.state.cfg.theme_file);
+                    }
+                    if !self.state.effects.current(ticket) { continue; }
+                    if self.state.effects.finish(ticket, ok) && self.state.open {
+                        self.close_window();
+                    } else if self.state.open {
+                        self.rebuild_preserving_selected();
+                        changed = true;
+                    }
+                }
+                WorkerResult::SystemState { epoch, wifi_epoch, part, mut sys } => {
+                    if epoch != self.state.effects.system_epoch { continue; }
+                    if let Some(part) = part { sys = part.merge(&self.state.sys, sys); }
                     if wifi_epoch != self.state.wifi_epoch || self.state.connecting_wifi.is_some() {
                         sys.wifi = self.state.sys.wifi.clone();
                     } else if !sys.wifi.enabled || self.state.failed_wifi.as_deref() == Some(sys.wifi.active.as_str()) {
@@ -160,7 +191,17 @@ impl DaemonApp {
                         }
                     }
                 }
-                WorkerResult::SystemLevels(levels) => {
+                WorkerResult::SystemLevels(mut levels) => {
+                    if self.state.effects.busy(Lane::Volume) {
+                        let (bright, available) = (levels.brightness, levels.brightness_available);
+                        levels = self.state.levels.clone();
+                        levels.brightness = bright;
+                        levels.brightness_available = available;
+                    }
+                    if self.state.effects.busy(Lane::Brightness) {
+                        levels.brightness = self.state.levels.brightness;
+                        levels.brightness_available = self.state.levels.brightness_available;
+                    }
                     if self.state.levels != levels {
                         self.state.levels = levels;
                         if self.state.open {
@@ -253,26 +294,48 @@ pub(super) fn spawn_worker(
                         let _ = tx.send(WorkerResult::Qalc { expr, res });
                         ping.ping();
                     }
-                    AsyncRequest::CopyClips(ids) => {
-                        let cfg = cfg.clone();
-                        thread::spawn(move || {
-                            if let Err(e) = sources::copy_clips(&cfg, &ids) {
-                                eprintln!("Folio could not copy the selected entries: {}", e.kind());
-                            }
-                        });
-                    }
-                    AsyncRequest::Cliphist => {
-                        let lines = sources::probe_cliphist(&cfg.cliphist_bin);
-                        let _ = tx.send(WorkerResult::Cliphist(lines));
+                    AsyncRequest::Launch(ticket, cmd, detached) => {
+                        let ok = niri.spawn(&cmd, detached);
+                        let _ = tx.send(WorkerResult::Done(ticket, ok));
                         ping.ping();
                     }
-                    AsyncRequest::ClipThumb { clip_id, format } => {
+                    job @ (AsyncRequest::CopyClips(..) | AsyncRequest::CopyText(..) | AsyncRequest::ClipAction { .. }
+                        | AsyncRequest::Theme(..) | AsyncRequest::Note(..)) => {
+                        let (cfg, tx, ping) = (cfg.clone(), tx.clone(), ping.clone());
+                        thread::spawn(move || {
+                            let (ticket, ok) = match job {
+                                AsyncRequest::Note(t, text) => (t, sources::append_note(&cfg.notes_file, &text).is_ok()),
+                                AsyncRequest::Theme(t, id) => (t, system::run(&cfg.theme_switch_bin, &[&id, "--quiet"], 15).is_ok()),
+                                AsyncRequest::CopyClips(t, ids) => (t, sources::copy_clips(&cfg, &ids).is_ok()),
+                                AsyncRequest::CopyText(t, text) => (t, sources::copy_bytes(&cfg.wl_copy_bin, text.into_bytes()).is_ok()),
+                                AsyncRequest::ClipAction { ticket, id, delete: true } => {
+                                    let ok = system::clip_command(&cfg.cliphist_bin, "delete", &id).is_ok();
+                                    if ok { let _ = tx.send(WorkerResult::Deleted(id)); }
+                                    (ticket, ok)
+                                }
+                                AsyncRequest::ClipAction { ticket, id, delete: false } => {
+                                    let ok = system::clip_command(&cfg.cliphist_bin, "decode", &id)
+                                        .and_then(|bytes| sources::copy_bytes(&cfg.wl_copy_bin, bytes)).is_ok();
+                                    (ticket, ok)
+                                }
+                                _ => unreachable!(),
+                            };
+                            let _ = tx.send(WorkerResult::Done(ticket, ok));
+                            ping.ping();
+                        });
+                    }
+                    AsyncRequest::Cliphist(epoch) => {
+                        let lines = sources::probe_cliphist(&cfg.cliphist_bin);
+                        let _ = tx.send(WorkerResult::Cliphist(epoch, lines));
+                        ping.ping();
+                    }
+                    AsyncRequest::ClipThumb { epoch, clip_id, format } => {
                         let cfg_c = cfg.clone();
                         let tx_c = tx.clone();
                         let ping_c = ping.clone();
                         thread::spawn(move || {
                             let img = sources::decode_clip_thumb(&cfg_c, &clip_id, &format);
-                            let _ = tx_c.send(WorkerResult::ClipThumb { clip_id, img });
+                            let _ = tx_c.send(WorkerResult::ClipThumb { epoch, clip_id, img });
                             ping_c.ping();
                         });
                     }
@@ -316,31 +379,45 @@ pub(super) fn spawn_worker(
                             ping.ping();
                         }
                     }
-                    AsyncRequest::SystemState { wifi_epoch } => {
+                    AsyncRequest::SystemState { epoch, wifi_epoch } => {
                         let tx_c = tx.clone();
                         let ping_c = ping.clone();
                         thread::spawn(move || {
                             let sys = system::probe_all();
-                            let _ = tx_c.send(WorkerResult::SystemState { wifi_epoch, sys });
+                            let _ = tx_c.send(WorkerResult::SystemState { epoch, wifi_epoch, part: None, sys });
                             ping_c.ping();
                         });
                     }
-                    AsyncRequest::SystemAction { wifi_epoch, action, snapshot } => {
-                        let cfg_c = cfg.clone();
-                        let tx_c = tx.clone();
-                        let ping_c = ping.clone();
+                    AsyncRequest::Shell { ticket, target, func, args } => {
+                        let refs: Vec<_> = args.iter().map(String::as_str).collect();
+                        let ok = qs_ipc::call_qs(&cfg.qs_sock, target, func, &refs).as_deref() == Ok("ok");
+                        let _ = tx.send(WorkerResult::Done(ticket, ok));
+                        if let Some(qs) = qs_ipc::fetch_state(&cfg.qs_sock) {
+                            let _ = tx.send(WorkerResult::QsState(qs));
+                        }
+                        ping.ping();
+                    }
+                    AsyncRequest::SystemAction { epoch, ticket, wifi_epoch, action, snapshot } => {
+                        let cfg = cfg.clone();
+                        let tx = tx.clone();
+                        let ping = ping.clone();
                         thread::spawn(move || {
-                            let result = match system::execute(&action, &cfg_c, &snapshot) {
-                                Err(()) => WorkerResult::WifiResult { wifi_epoch, ok: false, wifi: system::probe_wifi() },
-                                Ok(Some(sys)) => match action {
-                                    system::SystemAction::WifiConnect { .. } =>
-                                        WorkerResult::WifiResult { wifi_epoch, ok: true, wifi: sys.wifi },
-                                    _ => WorkerResult::SystemState { wifi_epoch, sys },
-                                },
-                                Ok(None) => return,
-                            };
-                            let _ = tx_c.send(result);
-                            ping_c.ping();
+                            let part = action.subsystem();
+                            let result = system::execute(&action, &cfg, &snapshot);
+                            let ok = result.is_ok();
+                            if matches!(action, system::SystemAction::WifiConnect { .. }) {
+                                let wifi = result.ok().flatten().map(|sys| sys.wifi).unwrap_or_else(system::probe_wifi);
+                                let _ = tx.send(WorkerResult::WifiResult { wifi_epoch, ok, wifi });
+                            } else if let Ok(Some(sys)) = result {
+                                let _ = tx.send(WorkerResult::SystemState { epoch, wifi_epoch, part: Some(part), sys });
+                            } else if !ok && ticket.is_some() {
+                                let sys = part.refresh(snapshot);
+                                let _ = tx.send(WorkerResult::SystemState { epoch, wifi_epoch, part: Some(part), sys });
+                            }
+                            if let Some(ticket) = ticket {
+                                let _ = tx.send(WorkerResult::Done(ticket, ok));
+                            }
+                            ping.ping();
                         });
                     }
                     AsyncRequest::SystemLevels => {
@@ -348,15 +425,34 @@ pub(super) fn spawn_worker(
                         let _ = tx.send(WorkerResult::SystemLevels(levels));
                         ping.ping();
                     }
-                    AsyncRequest::SetLevel { kind, value } => {
-                        levels::apply_level(&cfg, kind, value);
-                    }
-                    AsyncRequest::ToggleMute { mic } => {
-                        levels::toggle_mute(&cfg, mic);
-                    }
-                    AsyncRequest::SelectAudioOutput { id } => {
-                        levels::select_audio_output(&cfg, id);
+                    AsyncRequest::SetLevel { ticket, kind, value } => {
+                        let applied = levels::apply_level(&cfg, kind, value);
                         let levels = levels::probe_all(&cfg.wpctl_bin);
+                        let ok = applied && match kind {
+                            levels::LevelKind::Brightness => levels.brightness_available && levels.brightness.abs_diff(value) <= 1,
+                            levels::LevelKind::Volume => levels.volume_available && levels.volume.abs_diff(value) <= 1 && (value == 0 || !levels.muted),
+                        };
+                        let _ = tx.send(WorkerResult::Done(ticket, ok));
+                        let _ = tx.send(WorkerResult::SystemLevels(levels));
+                        ping.ping();
+                    }
+                    AsyncRequest::ToggleMute { ticket, mic } => {
+                        let ok = levels::toggle_mute(&cfg, mic);
+                        let levels = levels::probe_all(&cfg.wpctl_bin);
+                        let _ = tx.send(WorkerResult::Done(ticket, ok));
+                        let _ = tx.send(WorkerResult::SystemLevels(levels));
+                        ping.ping();
+                    }
+                    AsyncRequest::SelectAudioOutput { ticket, id } => {
+                        let applied = levels::select_audio_output(&cfg, id);
+                        let mut levels = levels::probe_all(&cfg.wpctl_bin);
+                        for _ in 0..3 {
+                            if !applied || levels.audio_outputs.iter().any(|o| o.active && o.id == id) { break; }
+                            thread::sleep(std::time::Duration::from_millis(60));
+                            levels = levels::probe_all(&cfg.wpctl_bin);
+                        }
+                        let ok = applied && levels.audio_outputs.iter().any(|o| o.active && o.id == id);
+                        let _ = tx.send(WorkerResult::Done(ticket, ok));
                         let _ = tx.send(WorkerResult::SystemLevels(levels));
                         ping.ping();
                     }
@@ -367,8 +463,19 @@ pub(super) fn spawn_worker(
                             ping.ping();
                         }
                     }
-                    AsyncRequest::SetDisplayRefresh { info, rate } => {
-                        niri.set_refresh_rate(&info, rate);
+                    AsyncRequest::SetDisplayRefresh { ticket, info, rate } => {
+                        let applied = niri.set_refresh_rate(&info, rate);
+                        let mut display = None;
+                        let mut ok = false;
+                        for _ in 0..4 {
+                            display = niri.probe_display(&info.output, if applied { rate } else { info.choice });
+                            ok = applied && display.as_ref().is_some_and(|d| d.output == info.output && d.choice == rate);
+                            if ok || !applied { break; }
+                            thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        let _ = tx.send(WorkerResult::DisplayInfo(display.unwrap_or_default()));
+                        let _ = tx.send(WorkerResult::Done(ticket, ok));
+                        ping.ping();
                     }
                     AsyncRequest::RefreshApps => {
                         apps.refresh_if_changed(Some(refresh_ping.clone()));

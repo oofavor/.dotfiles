@@ -23,6 +23,34 @@ fn is_ascii_word_sep(b: u8) -> bool {
     b.is_ascii_whitespace() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':')
 }
 
+// A single edit of a whole declared word, never an approximate substring.
+// Short words are too ambiguous for substitutions (wifi/wife, mute/mule).
+fn intent_typo(typed: &str, word: &str) -> bool {
+    if typed.len() < 4 || word.len() < 4 || typed.len().abs_diff(word.len()) > 1
+        || !typed.bytes().all(|b| b.is_ascii_alphabetic())
+        || !word.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    let common = typed.bytes().zip(word.bytes()).take_while(|(a, b)| a == b).count();
+    let a = &typed.as_bytes()[common..];
+    let b = &word.as_bytes()[common..];
+    if a.len() >= 2 && b.len() >= 2 && a[0] == b[1] && a[1] == b[0] && a[2..] == b[2..] {
+        return true;
+    }
+    if word.len() == 4 && common > 0 && a.len() == b.len() + 1 {
+        return a[0] == typed.as_bytes()[common - 1] && &a[1..] == b;
+    }
+    if common < 2 || word.len() < 5 {
+        return false;
+    }
+    match a.len().cmp(&b.len()) {
+        std::cmp::Ordering::Less => a == &b[1..],
+        std::cmp::Ordering::Greater => &a[1..] == b,
+        std::cmp::Ordering::Equal => !a.is_empty() && a[1..] == b[1..],
+    }
+}
+
 impl<'a> PreparedQuery<'a> {
     pub fn new(query_lower: &'a str) -> Self {
         let words: Vec<&'a str> = query_lower.split_whitespace().collect();
@@ -50,6 +78,30 @@ impl<'a> PreparedQuery<'a> {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.query.is_empty() || self.words.is_empty()
+    }
+
+    /// Match one short, declared intent. Consume exact words first, leaving
+    /// at most one unfinished or misspelled word. No cross-phrase matches.
+    pub(crate) fn intent_phrase(&self, phrase: &str, allow_typo: bool) -> Option<i32> {
+        let n = self.words.len();
+        if !(1..=4).contains(&n) || phrase.split_ascii_whitespace().count() != n {
+            return None;
+        }
+        let mut used = [false; 4];
+        let mut unmatched = None;
+        for word in phrase.split_ascii_whitespace() {
+            if let Some(i) = (0..n).find(|&i| !used[i] && self.words[i] == word) {
+                used[i] = true;
+            } else if unmatched.replace(word).is_some() {
+                return None;
+            }
+        }
+        let Some(word) = unmatched else { return Some(-12) };
+        let typed = self.words[(0..n).find(|&i| !used[i])?];
+        if typed.len() >= (if n == 1 { 3 } else { 2 }) && word.starts_with(typed) {
+            return Some(if n == 1 { 3 } else { -4 });
+        }
+        (allow_typo && intent_typo(typed, word)).then_some(6)
     }
 
     /// Score already-lowercased candidate fields with zero heap allocations.

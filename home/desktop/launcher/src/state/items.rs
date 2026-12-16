@@ -162,37 +162,61 @@ fn intent_phrases(section: &str) -> &'static [&'static str] {
             "wi fi", "wi fi on", "wi fi off", "wlan", "network settings", "wifi settings", "wifi on", "wifi off",
             "wi-fi on", "wi-fi off", "turn on wifi", "turn off wifi", "toggle wifi",
             "connect to network", "copy ip", "ip address", "local ip", "ipv4", "my ip",
-            "enable wifi", "disable wifi", "turn wifi on", "turn wifi off",
+            "enable wifi", "disable wifi", "turn off wi-fi", "turn on wi-fi",
+            "connect wifi", "disconnect wifi", "disconnect network", "wireless settings",
+            "wifi networks", "wifi connection", "network connection", "wireless network",
+            "copy ip address", "local ip address", "copy local ip", "copy my ip", "show ip address",
+            "network address", "ipv4 address", "copy ipv4 address", "internet settings",
         ],
         "bluetooth" => &[
             "blue tooth", "bluetooth on", "bluetooth off", "bt on", "bt off",
             "turn on bluetooth", "turn off bluetooth", "toggle bluetooth", "pair device",
             "pair new device", "add device", "paired devices", "scan for devices",
-            "enable bluetooth", "disable bluetooth", "turn bluetooth on", "turn bluetooth off",
+            "enable bluetooth", "disable bluetooth", "bluetooth settings",
+            "connect bluetooth", "disconnect bluetooth", "pair bluetooth", "bluetooth devices",
+            "pair bluetooth device", "add bluetooth device", "connect bluetooth device",
+            "disconnect bluetooth device", "connect headphones", "pair headphones",
+            "disconnect headphones", "bluetooth headphones", "scan bluetooth", "pair bt device",
         ],
         "power" => &[
             "lock", "lock screen", "suspend", "sleep", "restart", "reboot", "shutdown", "shut down",
             "power off", "poweroff", "logout", "log out", "sign out", "signout",
-            "end session", "battery saver", "power saver", "power profile", "balanced",
+            "end session", "battery saver", "power saver", "power profile", "balanced", "power settings",
+            "power mode", "performance mode", "battery status", "battery level", "battery life",
+            "power saving", "battery saving mode", "energy saver", "lock computer", "lock session",
+            "restart computer", "reboot computer", "shutdown computer", "shut down computer",
+            "restart system", "shut down system", "sleep computer", "suspend system",
         ],
         "display" => &[
             "refresh rate", "hertz", "night light", "nightlight", "night shift",
             "blue light", "blue light filter", "color temperature", "colour temperature", "screen brightness",
+            "display settings", "monitor settings", "screen settings", "screen refresh rate",
+            "display refresh rate", "monitor refresh rate", "change refresh rate", "display brightness",
+            "adjust brightness", "change brightness", "night light on", "night light off", "warm screen",
         ],
         "audio" => &[
             "mic", "mute mic", "unmute mic", "mute microphone", "unmute microphone",
-            "mic mute", "mic off", "mute speakers", "unmute", "audio input", "sound settings",
+            "mic off", "mute speakers", "unmute", "audio input", "sound settings",
             "mixer", "volume mixer", "output device", "switch output", "headset", "earphones",
+            "audio settings", "audio output", "audio mixer", "sound output", "sound input",
+            "sound mixer", "input device", "audio output device", "sound output device",
+            "switch audio output", "change audio output", "switch speakers", "speaker volume",
+            "mute speaker", "mute sound", "mute audio", "unmute speakers", "unmute audio",
+            "microphone off", "microphone on", "microphone settings", "adjust volume", "change volume",
         ],
         "theme" => &[
             "dark mode", "light mode", "dark theme", "light theme", "color scheme",
-            "colour scheme", "colours",
+            "colour scheme", "colours", "change theme", "switch theme", "theme settings",
+            "color palette", "colour palette", "change color scheme", "change colour scheme",
+            "dark appearance", "light appearance", "switch dark mode", "switch light mode",
         ],
         "notifications" => &[
             "alerts", "unread", "notification center", "notification centre", "notification history",
+            "unread notifications", "recent notifications", "notification inbox", "show notifications",
+            "read notifications", "unread alerts", "notification list",
         ],
-        "tms" => &["tmux sessions", "project folders"],
-        "ssh" => &["remote login", "remote hosts", "servers"],
+        "tms" => &["tmux sessions", "project folders", "tmux projects", "open project", "switch session"],
+        "ssh" => &["remote login", "remote hosts", "servers", "ssh hosts", "ssh login", "ssh server", "tailscale peers"],
         _ => &[],
     }
 }
@@ -266,13 +290,12 @@ impl LauncherItem {
 
     // Below connector prefixes and direct levels/rates, above incidental
     // title matches. Only promote whole registry keywords, not substrings.
-    fn intent_score(&self, q: &str) -> Option<f64> {
+    fn intent_score(&self, pq: &crate::fuzzy::PreparedQuery<'_>) -> Option<f64> {
+        let mut keywords = "";
         let phrases: &[&str] = match self.action {
             ItemAction::EnterPrefix(_) => {
                 let dest = self.destination()?;
-                if dest.keywords.split_ascii_whitespace().any(|term| term == q) {
-                    return Some(-12.);
-                }
+                keywords = dest.keywords;
                 intent_phrases(dest.key)
             }
             ItemAction::QsCall { target: "notifications", func: "toggleDnd", .. } => &[
@@ -284,14 +307,11 @@ impl LauncherItem {
             ],
             _ => return None,
         };
-        if phrases.contains(&q) {
-            return Some(-12.);
-        }
-        // Avoid introducing Display for “blue” just because of “blue light”.
-        let partial = q.len() >= 3 && phrases.iter().any(|phrase| {
-            phrase.starts_with(q) && (q.contains(' ') || !phrase.contains(' '))
-        });
-        partial.then_some(3.)
+        // Typo recovery can open a destination, never a standalone switch.
+        let destination = !keywords.is_empty();
+        phrases.iter().copied().chain(keywords.split_ascii_whitespace())
+            .filter_map(|phrase| pq.intent_phrase(phrase, destination))
+            .min().map(f64::from)
     }
 
     pub(super) fn command_score(&self, pq: &crate::fuzzy::PreparedQuery<'_>, words: &str) -> Option<f64> {
@@ -328,7 +348,7 @@ impl LauncherItem {
                 return Some(0.);
             }
         }
-        if let Some(score) = self.intent_score(q) {
+        if let Some(score) = self.intent_score(pq) {
             return Some(score);
         }
         // Status strings (SSID, battery, device, song, etc.) are not search terms.
@@ -618,9 +638,9 @@ mod tests {
             assert!(!row.direct_shortcut(q));
             assert_eq!(row.command_score(&PreparedQuery::new("private status"), words), None);
         }
-        assert_eq!(destination("display").intent_score("blue"), None);
-        assert!(destination("display").intent_score("blue li").is_some());
-        assert_eq!(destination("wifi").intent_score("off"), None);
+        assert_eq!(destination("display").intent_score(&PreparedQuery::new("blue")), None);
+        assert!(destination("display").intent_score(&PreparedQuery::new("blue li")).is_some());
+        assert_eq!(destination("wifi").intent_score(&PreparedQuery::new("off")), None);
     }
 
     #[test]
@@ -632,7 +652,7 @@ mod tests {
             let row = simple_setting("", "", "", "", false, action);
             assert_eq!(row.connector(), None);
             assert!(row.command_score(&PreparedQuery::new(q), "").is_some());
-            assert_eq!(destination("notifications").intent_score(q), None);
+            assert_eq!(destination("notifications").intent_score(&PreparedQuery::new(q)), None);
         }
     }
 }

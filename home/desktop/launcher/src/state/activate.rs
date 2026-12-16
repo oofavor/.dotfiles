@@ -1,12 +1,9 @@
+use super::effects::{self, Lane};
 use super::{AsyncRequest, ItemAction, ItemKind, LauncherState, NoticeOp};
 use crate::apps::DesktopApp;
-use crate::config::Theme;
 use crate::levels::{self, LevelKind};
 use crate::qs_ipc::{self, QsNotice};
 use crate::system::SystemAction;
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::process::{Command, Stdio};
 
 impl LauncherState {
     pub fn submit_password(&mut self) {
@@ -32,6 +29,7 @@ impl LauncherState {
         self.connecting_wifi = Some(ssid.clone());
         self.report_wifi_failure = true;
         self.pending_requests.push(AsyncRequest::SystemAction {
+            epoch: self.effects.system_epoch, ticket: None,
             wifi_epoch: self.wifi_epoch,
             action: SystemAction::WifiConnect { ssid, psk },
             snapshot: self.sys.clone(),
@@ -115,8 +113,10 @@ impl LauncherState {
 
     pub fn copy_selected_quick(&mut self) -> bool {
         if self.mode() == super::Mode::Clip && !self.qs.privacy && !self.marked_clips.is_empty() {
-            self.pending_requests.push(AsyncRequest::CopyClips(std::mem::take(&mut self.marked_clips)));
-            self.close();
+            if !self.effects.busy(Lane::Clipboard) {
+                let ticket = self.effects.begin(Lane::Clipboard, "Copy", true);
+                self.pending_requests.push(AsyncRequest::CopyClips(ticket, self.marked_clips.clone()));
+            }
             return true;
         }
         if self.inbox() {
@@ -132,12 +132,10 @@ impl LauncherState {
         match &item.action {
             ItemAction::CopyValue(v) => {
                 self.wl_copy(v);
-                self.close();
                 true
             }
             ItemAction::SshConnect { copy_value, .. } => {
                 self.wl_copy(copy_value);
-                self.close();
                 true
             }
             ItemAction::ClipEntry { .. } => {
@@ -146,7 +144,6 @@ impl LauncherState {
             }
             ItemAction::OpenFile { path, .. } => {
                 self.wl_copy(path);
-                self.close();
                 true
             }
             ItemAction::OpenProject(entry) => {
@@ -156,7 +153,6 @@ impl LauncherState {
                     entry.name.as_str()
                 };
                 self.wl_copy(value);
-                self.close();
                 true
             }
             ItemAction::LaunchApp(app) => {
@@ -166,7 +162,6 @@ impl LauncherState {
                     .map(String::as_str)
                     .unwrap_or(app.name.as_str());
                 self.wl_copy(value);
-                self.close();
                 true
             }
             ItemAction::FocusWindow { win_id, .. } => {
@@ -181,7 +176,6 @@ impl LauncherState {
                         .unwrap_or_else(|| item.name.clone())
                 };
                 self.wl_copy(&value);
-                self.close();
                 true
             }
             ItemAction::RunShell(cmd) => {
@@ -189,7 +183,6 @@ impl LauncherState {
                     return false;
                 }
                 self.wl_copy(cmd);
-                self.close();
                 true
             }
             ItemAction::AppendNote(note) => {
@@ -197,12 +190,10 @@ impl LauncherState {
                     return false;
                 }
                 self.wl_copy(note);
-                self.close();
                 true
             }
             ItemAction::EnterPrefix(pref) => {
                 self.wl_copy(pref);
-                self.close();
                 true
             }
             ItemAction::SetTheme(_) => {
@@ -212,12 +203,10 @@ impl LauncherState {
                     item.name.clone()
                 };
                 self.wl_copy(&value);
-                self.close();
                 true
             }
             ItemAction::AdjustLevel { value, .. } | ItemAction::SetLevel { value, .. } => {
                 self.wl_copy(&format!("{value}%"));
-                self.close();
                 true
             }
             _ => false,
@@ -247,8 +236,9 @@ impl LauncherState {
             self.pending_requests.retain(|req| {
                 !matches!(req, AsyncRequest::SetLevel { kind: k, .. } if *k == kind)
             });
-            self.pending_requests
-                .push(AsyncRequest::SetLevel { kind, value: val });
+            let label = if kind == LevelKind::Volume { "Volume change" } else { "Brightness change" };
+            let ticket = self.effects.begin(kind.into(), label, !keep_open);
+            self.pending_requests.push(AsyncRequest::SetLevel { ticket, kind, value: val });
         }
         if keep_open {
             if changed {
@@ -261,8 +251,6 @@ impl LauncherState {
                     self.selected = pos;
                 }
             }
-        } else {
-            self.close();
         }
         changed
     }
@@ -279,24 +267,9 @@ impl LauncherState {
     }
 
     pub fn toggle_mute(&mut self, mic: bool, keep_open: bool) {
-        if mic {
-            self.levels.mic_muted = !self.levels.mic_muted;
-        } else {
-            self.levels.muted = !self.levels.muted;
-        }
-        self.pending_requests.push(AsyncRequest::ToggleMute { mic });
-        if keep_open {
-            let keep_key = self.items.get(self.selected).map(|i| i.key.clone());
-            self.rebuild_items();
-            if let Some(key) = keep_key
-                && !key.is_empty()
-                && let Some(pos) = self.items.iter().position(|i| i.key == key)
-            {
-                self.selected = pos;
-            }
-        } else {
-            self.close();
-        }
+        if self.effects.busy(Lane::Volume) { return; }
+        let ticket = self.effects.begin(Lane::Volume, if mic { "Microphone change" } else { "Mute change" }, !keep_open);
+        self.pending_requests.push(AsyncRequest::ToggleMute { ticket, mic });
     }
 
     pub fn activate(&mut self, idx: usize, shift: bool) {
@@ -307,7 +280,7 @@ impl LauncherState {
         let Some(item) = self.items.get(idx).cloned() else {
             return;
         };
-        if item.kind == ItemKind::Hint {
+        if item.kind == ItemKind::Hint || self.effects.blocks(&item.action) {
             return;
         }
         // Pointer activation can skip the selection movement that disarms a row.
@@ -347,12 +320,10 @@ impl LauncherState {
                     self.close();
                 } else if let Some(a) = app {
                     self.launch_app(&a);
-                    self.close();
                 }
             }
             ItemAction::LaunchApp(app) => {
                 self.launch_app(&app);
-                self.close();
             }
             ItemAction::QsCall {
                 target,
@@ -360,13 +331,8 @@ impl LauncherState {
                 args,
                 keep_open,
             } => {
-                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                let _ = qs_ipc::call_qs(&self.cfg.qs_sock, target, func, &refs);
-                if keep_open {
-                    self.pending_requests.push(AsyncRequest::QsState);
-                } else {
-                    self.close();
-                }
+                let ticket = self.effects.begin(Lane::Shell, "Shell request", !keep_open);
+                self.pending_requests.push(AsyncRequest::Shell { ticket, target, func, args });
             }
             ItemAction::System { action, keep_open } => {
                 let snapshot = self.sys.clone();
@@ -375,122 +341,22 @@ impl LauncherState {
                     self.connecting_wifi = None;
                     self.failed_wifi = None;
                 }
-                match &action {
-                    SystemAction::WifiToggle => {
-                        self.sys.wifi.enabled = !self.sys.wifi.enabled;
-                        if !self.sys.wifi.enabled {
-                            self.sys.wifi.active.clear();
-                        }
-                    }
-                    SystemAction::WifiEnable => {
-                        self.sys.wifi.enabled = true;
-                    }
-                    SystemAction::WifiDisconnect => {
-                        self.sys.wifi.active.clear();
-                        for n in &mut self.sys.wifi.networks {
-                            n.connected = false;
-                        }
-                    }
-                    SystemAction::BtToggle => {
-                        self.sys.bluetooth.enabled = !self.sys.bluetooth.enabled;
-                        self.sys.bluetooth.starting = self.sys.bluetooth.enabled;
-                    }
-                    SystemAction::BtEnable => {
-                        self.sys.bluetooth.enabled = true;
-                        self.sys.bluetooth.starting = true;
-                    }
-                    SystemAction::BtConnect { address } | SystemAction::BtDisconnect { address } => {
-                        if let Some(d) = self
-                            .sys
-                            .bluetooth
-                            .devices
-                            .iter_mut()
-                            .find(|d| d.address == *address || d.name == *address)
-                        {
-                            d.connecting = true;
-                        }
-                    }
-                    SystemAction::BtPair { address } => {
-                        if let Some(d) = self
-                            .sys
-                            .bluetooth
-                            .devices
-                            .iter_mut()
-                            .find(|d| d.address == *address || d.name == *address)
-                        {
-                            d.pairing = true;
-                        }
-                    }
-                    SystemAction::PowerSet(key) => {
-                        for m in &mut self.sys.power.modes {
-                            m.active = m.key == *key;
-                            if m.active {
-                                self.sys.power.active_name = m.name.clone();
-                                self.sys.power.active_icon = m.icon.clone();
-                            }
-                        }
-                    }
-                    SystemAction::MediaTogglePlaying => {
-                        self.sys.media.playing = !self.sys.media.playing;
-                    }
-                    _ => {}
-                }
-                self.pending_requests
-                    .push(AsyncRequest::SystemAction { wifi_epoch: self.wifi_epoch, action, snapshot });
-                if keep_open {
-                    let keep_key = self.items.get(self.selected).map(|i| i.key.clone());
-                    self.rebuild_items();
-                    if let Some(key) = keep_key
-                        && !key.is_empty()
-                        && let Some(pos) = self.items.iter().position(|i| i.key == key)
-                    {
-                        self.selected = pos;
-                    }
-                } else {
-                    self.close();
-                }
+                let ticket = self.effects.begin(Lane::System, effects::operation(&action), !keep_open);
+                self.pending_requests.push(AsyncRequest::SystemAction {
+                    epoch: self.effects.system_epoch, ticket: Some(ticket), wifi_epoch: self.wifi_epoch, action, snapshot,
+                });
             }
             ItemAction::SetTheme(id) => {
-                let _ = Command::new(&self.cfg.theme_switch_bin)
-                    .args([&id, "--quiet"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-                self.theme = Theme::preset(&id);
-                self.close();
+                let ticket = self.effects.begin(Lane::Theme, "Theme change", true);
+                self.pending_requests.push(AsyncRequest::Theme(ticket, id));
             }
             ItemAction::CopyValue(v) => {
                 self.wl_copy(&v);
-                self.close();
             }
-            ItemAction::ClipEntry { line } => {
-                if shift {
-                    let _ = Command::new("sh")
-                        .args([
-                            "-c",
-                            r#"printf "%s" "$1" | "$2" delete"#,
-                            "sh",
-                            &line,
-                            &self.cfg.cliphist_bin,
-                        ])
-                        .spawn();
-                    self.marked_clips.retain(|id| id != &item.clip_id);
-                    self.clip_entries.retain(|l| l != &line);
-                    self.rebuild_items();
-                } else {
-                    let _ = Command::new("sh")
-                        .args([
-                            "-c",
-                            r#"printf "%s" "$1" | "$2" decode | "$3""#,
-                            "sh",
-                            &line,
-                            &self.cfg.cliphist_bin,
-                            &self.cfg.wl_copy_bin,
-                        ])
-                        .spawn();
-                    self.close();
-                }
+            ItemAction::ClipEntry { .. } => {
+                if self.qs.privacy || item.clip_id.is_empty() { return; }
+                let ticket = self.effects.begin(Lane::Clipboard, if shift { "Delete" } else { "Copy" }, !shift);
+                self.pending_requests.push(AsyncRequest::ClipAction { ticket, id: item.clip_id, delete: shift });
             }
             ItemAction::OpenFile {
                 path,
@@ -505,18 +371,18 @@ impl LauncherState {
                         self.recent_dirs.truncate(8);
                     }
                     if shift {
-                        self.niri.spawn(&["xdg-open".into(), path]);
+                        self.launch(&["xdg-open".into(), path]);
                     } else {
-                        self.niri.spawn(&[
+                        self.launch(&[
                             self.cfg.terminal_bin.clone(),
                             format!("--working-directory={path}"),
                         ]);
                     }
                 } else if is_text {
                     if shift {
-                        self.niri.spawn(&["xdg-open".into(), path]);
+                        self.launch(&["xdg-open".into(), path]);
                     } else {
-                        self.niri.spawn(&[
+                        self.launch(&[
                             self.cfg.terminal_bin.clone(),
                             "-e".into(),
                             self.cfg.editor_bin.clone(),
@@ -528,24 +394,23 @@ impl LauncherState {
                         .parent()
                         .map(|p| p.to_string_lossy().to_string())
                         .unwrap_or(path);
-                    self.niri.spawn(&[
+                    self.launch(&[
                         self.cfg.terminal_bin.clone(),
                         format!("--working-directory={parent}"),
                     ]);
                 } else {
-                    self.niri.spawn(&["xdg-open".into(), path]);
+                    self.launch(&["xdg-open".into(), path]);
                 }
-                self.close();
             }
             ItemAction::RunShell(cmd) => {
                 if cmd.is_empty() {
                     return;
                 }
                 if shift {
-                    self.niri.spawn(&["sh".into(), "-c".into(), cmd]);
+                    self.launch(&["sh".into(), "-c".into(), cmd]);
                 } else {
                     let shell_cmd = format!(r#"{cmd}; exec "${{SHELL:-sh}}""#);
-                    self.niri.spawn(&[
+                    self.launch(&[
                         self.cfg.terminal_bin.clone(),
                         "-e".into(),
                         "sh".into(),
@@ -553,22 +418,12 @@ impl LauncherState {
                         shell_cmd,
                     ]);
                 }
-                self.close();
             }
             ItemAction::AppendNote(note) => {
                 if !note.is_empty() {
-                    if let Some(parent) = self.cfg.notes_file.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Ok(mut f) = OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&self.cfg.notes_file)
-                    {
-                        let _ = writeln!(f, "- {note}");
-                    }
+                    let ticket = self.effects.begin(Lane::Note, "Save note", true);
+                    self.pending_requests.push(AsyncRequest::Note(ticket, note));
                 }
-                self.close();
             }
             ItemAction::OpenProject(entry) => {
                 let niri = self.niri.snapshot();
@@ -605,33 +460,21 @@ impl LauncherState {
                         entry.path,
                     ]);
                 }
-                self.niri.spawn(&cmd);
-                self.close();
+                self.launch(&cmd);
             }
             ItemAction::SshConnect { host, copy_value } => {
                 if shift {
                     self.wl_copy(&copy_value);
                 } else {
-                    self.niri.spawn(&[
+                    self.launch(&[
                         self.cfg.terminal_bin.clone(),
                         "-e".into(),
                         "ssh".into(),
                         host,
                     ]);
                 }
-                self.close();
             }
-            ItemAction::ExecDetached(cmd) => {
-                if !cmd.is_empty() {
-                    let _ = Command::new(&cmd[0])
-                        .args(&cmd[1..])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
-                }
-                self.close();
-            }
+            ItemAction::ExecDetached(cmd) => self.queue_launch(&cmd, true),
             ItemAction::WifiConnect { name, needs_psk } => {
                 if self.connecting_wifi.is_some() {
                     return;
@@ -666,23 +509,14 @@ impl LauncherState {
                 self.toggle_mute(true, false);
             }
             ItemAction::AudioSelectOutput { id } => {
-                for out in &mut self.levels.audio_outputs {
-                    out.active = out.id == id;
-                    if out.active {
-                        self.levels.audio_device_name = out.label.clone();
-                    }
-                }
-                self.pending_requests
-                    .push(AsyncRequest::SelectAudioOutput { id });
-                self.close();
+                let ticket = self.effects.begin(Lane::Volume, "Audio output change", true);
+                self.pending_requests.push(AsyncRequest::SelectAudioOutput { ticket, id });
             }
             ItemAction::DisplaySetRefresh { rate } => {
-                self.display.choice = rate;
+                let ticket = self.effects.begin(Lane::Display, "Refresh rate change", true);
                 self.pending_requests.push(AsyncRequest::SetDisplayRefresh {
-                    info: self.display.clone(),
-                    rate,
+                    ticket, info: self.display.clone(), rate,
                 });
-                self.close();
             }
         }
     }
@@ -704,7 +538,6 @@ impl LauncherState {
                     format!("{}\n{}", notice.summary, notice.body)
                 };
                 self.wl_copy(&text);
-                self.close();
             }
             NoticeOp::Dismiss => {
                 let id_s = notice.id.to_string();
@@ -736,27 +569,28 @@ impl LauncherState {
         }
     }
 
-    fn launch_app(&self, app: &DesktopApp) {
+    fn launch_app(&mut self, app: &DesktopApp) {
         if !self.qs.privacy { self.apps.bump_usage(&app.id); }
         if app.terminal {
             let mut cmd = vec![self.cfg.terminal_bin.clone(), "-e".into()];
             cmd.extend(app.command.clone());
-            self.niri.spawn(&cmd);
+            self.launch(&cmd);
         } else {
-            self.niri.spawn(&app.command);
+            self.launch(&app.command);
         }
     }
 
-    pub(crate) fn wl_copy(&self, text: &str) {
-        if let Ok(mut child) = Command::new(&self.cfg.wl_copy_bin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-        }
+    pub(crate) fn wl_copy(&mut self, text: &str) {
+        if self.effects.busy(Lane::Clipboard) { return; }
+        let ticket = self.effects.begin(Lane::Clipboard, "Copy", true);
+        self.pending_requests.push(AsyncRequest::CopyText(ticket, text.into()));
+    }
+
+    pub(crate) fn launch(&mut self, cmd: &[String]) { self.queue_launch(cmd, false); }
+
+    fn queue_launch(&mut self, cmd: &[String], detached: bool) {
+        if self.effects.busy(Lane::Launch) { return; }
+        let ticket = self.effects.begin(Lane::Launch, "Launch request", true);
+        self.pending_requests.push(AsyncRequest::Launch(ticket, cmd.to_vec(), detached));
     }
 }

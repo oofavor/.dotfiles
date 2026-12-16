@@ -488,6 +488,9 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         state.action_notice = None;
         state.nav_history.clear();
         setup(&mut state);
+        if matches!(filename, "07_iris_themes.png" | "18_paper_vim_themes.png") {
+            crate::visual_test::check(&mut renderer, &state, out_dir)?;
+        }
         let pm = render_full_preview(&mut renderer, &state, 1280, 800, 2.0, state.theme.bg);
         save_png(&out_dir.join(filename), &pm)?;
         println!(
@@ -608,6 +611,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         assert_eq!(state.items.iter().filter(|r| r.connector() == Some(section)).count(), 1);
     }
     state.sys.wifi.label = label;
+    crate::reliability::rankings(&mut state);
     // Child terms find a destination, never a device operation or destructive command.
     for (query, key) in [("copy ip", "cmd:Wi-Fi"), ("wifi off", "cmd:Wi-Fi"),
                          ("airpods", "cmd:Bluetooth"), ("restart", "cmd:Power & display"),
@@ -1096,6 +1100,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         (s[0], s[s.len() / 2], avg, s[s.len() - 1])
     };
 
+    crate::reliability::check(&mut state);
     // 3a. Warm render_sheet (home) @2x
     state.theme = Theme::preset("iris");
     state.open = true;

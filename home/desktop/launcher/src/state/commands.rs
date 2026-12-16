@@ -644,7 +644,7 @@ impl LauncherState {
         // fixed group order. Adding devices does not add top-level rows.
         let mut roots = Vec::with_capacity(super::SECTIONS.len() + commands.len());
         for (dest, row) in self.connector_rows() {
-            let score = if q.is_empty() {
+            let score = if q.is_empty() || alias == Some(&row.key) {
                 0.
             } else if named == Some(dest.key) && (tab || q.len() >= 2) {
                 -60.

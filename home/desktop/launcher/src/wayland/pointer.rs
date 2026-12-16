@@ -231,6 +231,7 @@ impl PointerHandler for DaemonApp {
                     self.dragging_level = None;
                 }
                 PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
+                    self.state.effects.interact();
                     if on_sheet {
                         self.handle_sheet_click(ev.position.0 as f32, ev.position.1 as f32);
                     } else if self.state.show_help {
@@ -260,6 +261,7 @@ impl PointerHandler for DaemonApp {
                         s
                     };
                     if steps != 0 {
+                        self.state.effects.interact();
                         let max_rows = self.max_visible_rows();
                         if self.state.show_help {
                             self.state.scroll_help(steps);

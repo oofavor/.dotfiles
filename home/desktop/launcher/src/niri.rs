@@ -2,11 +2,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::env;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct NiriWorkspace {
@@ -317,35 +317,38 @@ impl NiriClient {
         }));
     }
 
-    pub fn spawn(&self, command: &[String]) {
-        if command.is_empty() {
-            return;
+    // Acknowledges dispatch, not the lifetime or exit code of the launched app.
+    pub fn spawn(&self, command: &[String], detached: bool) -> bool {
+        let Some(bin) = command.first() else { return false };
+        if !detached && self.socket_path.is_some() {
+            let payload = json!({ "Action": { "Spawn": { "command": command } } });
+            return self.request_json(&payload.to_string()).is_some_and(|r| r.get("Ok").is_some());
         }
-        if self.socket_path.is_some() {
-            self.send_request(json!({ "Action": { "Spawn": { "command": command } } }));
-        } else {
-            let _ = std::process::Command::new(&command[0])
-                .args(&command[1..])
-                .spawn();
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new(bin);
+        cmd.args(&command[1..]);
+        if detached { cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()); }
+        match cmd.spawn() {
+            Ok(mut child) => { thread::spawn(move || { let _ = child.wait(); }); true }
+            Err(_) => false,
         }
     }
 
     pub fn request_json(&self, payload: &str) -> Option<Value> {
-        let path = self.socket_path.as_deref()?;
-        let mut stream = UnixStream::connect(path).ok()?;
-        let timeout = Some(Duration::from_millis(200));
-        let _ = stream.set_write_timeout(timeout);
-        let _ = stream.set_read_timeout(timeout);
-        let mut line = payload.to_string();
-        if !line.ends_with('\n') {
-            line.push('\n');
-        }
-        stream.write_all(line.as_bytes()).ok()?;
-        stream.flush().ok()?;
-        let mut reader = BufReader::new(stream);
-        let mut reply = String::new();
-        reader.read_line(&mut reply).ok()?;
-        serde_json::from_str(&reply).ok()
+        let path = self.socket_path.clone()?;
+        let deadline = Instant::now() + Duration::from_millis(400);
+        // UnixStream has no connect_timeout. Bound the worker wait even if
+        // Niri stops accepting connections, without accumulating blocked threads.
+        static CONNECTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        thread::Builder::new().spawn(move || {
+            let Ok(guard) = CONNECTING.try_lock() else { return };
+            let socket = UnixStream::connect(path);
+            drop(guard);
+            let _ = tx.send(socket);
+        }).ok()?;
+        let stream = rx.recv_timeout(deadline.checked_duration_since(Instant::now())?).ok()?.ok()?;
+        exchange_json(stream, payload, deadline)
     }
 
     pub fn probe_display(&self, preferred_output: &str, prev_choice: i32) -> Option<DisplayInfo> {
@@ -354,23 +357,21 @@ impl NiriClient {
         parse_niri_outputs(outputs, preferred_output, prev_choice, is_on_battery())
     }
 
-    pub fn set_refresh_rate(&self, info: &DisplayInfo, rate: i32) {
-        if info.output.is_empty() || info.width == 0 || info.height == 0 || info.rates.is_empty() {
-            return;
-        }
-        let target = if rate == 0 {
-            if is_on_battery() {
-                info.rates[0]
-            } else {
-                *info.rates.last().unwrap_or(&info.rates[0])
-            }
-        } else {
-            rate
+    pub fn set_refresh_rate(&self, info: &DisplayInfo, rate: i32) -> bool {
+        let Some(target) = refresh_target(info, rate, rate == 0 && is_on_battery()) else {
+            return false;
         };
-        if target <= 0 {
-            return;
+        // A connector may have disappeared or changed modes since the menu
+        // opened. Never apply to the probe's fallback output.
+        let Some(live) = self.probe_display(&info.output, rate) else {
+            return false;
+        };
+        if live.output != info.output || live.width != info.width || live.height != info.height
+            || !live.rates.contains(&target)
+        {
+            return false;
         }
-        self.send_request(json!({
+        let request = json!({
             "Output": {
                 "output": info.output,
                 "action": {
@@ -379,13 +380,59 @@ impl NiriClient {
                             "Specific": {
                                 "width": info.width,
                                 "height": info.height,
-                                "refresh": target as f64 / 1000.0,
+                                "refresh": f64::from(target) / 1000.0,
                             }
                         }
                     }
                 }
             }
-        }));
+        });
+        self.request_json(&request.to_string()).is_some_and(|reply| output_applied(&reply))
+    }
+}
+
+fn exchange_json(mut stream: UnixStream, payload: &str, deadline: Instant) -> Option<Value> {
+    let line = format!("{}\n", payload.trim_end_matches('\n'));
+    let mut pending = line.as_bytes();
+    while !pending.is_empty() {
+        stream.set_write_timeout(Some(deadline.checked_duration_since(Instant::now())?)).ok()?;
+        let n = stream.write(pending).ok()?;
+        if n == 0 {
+            return None;
+        }
+        pending = &pending[n..];
+    }
+    let mut reply = Vec::new();
+    let mut buf = [0; 8192];
+    loop {
+        stream.set_read_timeout(Some(deadline.checked_duration_since(Instant::now())?)).ok()?;
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 || reply.len() + n > 1024 * 1024 {
+            return None;
+        }
+        if let Some(end) = buf[..n].iter().position(|&b| b == b'\n') {
+            reply.extend_from_slice(&buf[..end]);
+            return serde_json::from_slice(&reply).ok();
+        }
+        reply.extend_from_slice(&buf[..n]);
+    }
+}
+
+fn output_applied(reply: &Value) -> bool {
+    // OutputWasMissing is also an Ok response, but only queues a future change.
+    *reply == json!({"Ok": {"OutputConfigChanged": "Applied"}})
+}
+
+fn refresh_target(info: &DisplayInfo, rate: i32, on_battery: bool) -> Option<i32> {
+    if info.output.trim().is_empty() || info.output.chars().any(char::is_control)
+        || info.width == 0 || info.height == 0 || info.rates.iter().any(|&r| r <= 0)
+    {
+        return None;
+    }
+    match rate {
+        0 if on_battery => info.rates.iter().copied().min(),
+        0 => info.rates.iter().copied().max(),
+        r => info.rates.contains(&r).then_some(r),
     }
 }
 
@@ -454,6 +501,11 @@ pub fn is_on_battery() -> bool {
 }
 
 fn extract_display(out: &NiriOutput, prev_choice: i32, on_battery: bool) -> Option<DisplayInfo> {
+    // Disabled outputs and invalid current-mode indexes are not writable targets.
+    let current_rate = out.modes.get(out.current_mode?)?.refresh_rate;
+    if out.name.trim().is_empty() || current_rate <= 0 {
+        return None;
+    }
     let native = out
         .modes
         .iter()
@@ -467,11 +519,9 @@ fn extract_display(out: &NiriOutput, prev_choice: i32, on_battery: bool) -> Opti
         .collect();
     rates.sort_unstable();
     rates.dedup();
-    let current_rate = out
-        .current_mode
-        .and_then(|idx| out.modes.get(idx))
-        .map(|m| m.refresh_rate)
-        .unwrap_or(0);
+    if native.width == 0 || native.height == 0 || rates.is_empty() {
+        return None;
+    }
     let choice = if prev_choice == 0 && rates.len() > 1 {
         let auto_rate = if on_battery {
             rates[0]
@@ -527,6 +577,53 @@ fn parse_niri_outputs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_requires_exact_supported_millihertz() {
+        let mut info = DisplayInfo {
+            output: "eDP-1".into(), width: 1920, height: 1080,
+            rates: vec![119_998, 60_002], choice: 0,
+        };
+        assert_eq!(refresh_target(&info, 0, true), Some(60_002));
+        assert_eq!(refresh_target(&info, 0, false), Some(119_998));
+        assert_eq!(refresh_target(&info, 60_002, false), Some(60_002));
+        assert_eq!(refresh_target(&info, 60_000, false), None);
+        assert_eq!(refresh_target(&info, -1, false), None);
+        info.output = " ".into();
+        assert_eq!(refresh_target(&info, 0, false), None);
+        info.output = "DP-1".into();
+        info.rates.clear();
+        assert_eq!(refresh_target(&info, 0, true), None);
+    }
+
+    #[test]
+    fn requires_explicit_output_applied_reply() {
+        assert!(output_applied(&json!({"Ok": {"OutputConfigChanged": "Applied"}})));
+        for reply in [
+            json!({"Ok": {"OutputConfigChanged": "OutputWasMissing"}}),
+            json!({"Err": "bad mode"}), json!({"Ok": "Handled"}), Value::Null,
+        ] {
+            assert!(!output_applied(&reply));
+        }
+    }
+
+    #[test]
+    fn incomplete_ipc_reply_times_out() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        server.write_all(b"{\"Ok\":").unwrap();
+        assert!(exchange_json(client, "null", Instant::now() + Duration::from_millis(10)).is_none());
+    }
+
+    #[test]
+    fn disabled_and_stale_outputs_are_not_targets() {
+        for index in [None, Some(1)] {
+            let raw = json!({"DP-1": {
+                "name": "DP-1", "current_mode": index,
+                "modes": [{"width": 1920, "height": 1080, "refresh_rate": 60000}]
+            }});
+            assert_eq!(parse_niri_outputs(&raw, "DP-1", 0, false), None);
+        }
+    }
 
     #[test]
     fn parses_niri_outputs_for_internal_panel() {

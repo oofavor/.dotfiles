@@ -101,6 +101,7 @@ impl LauncherState {
     }
 
     pub fn primary_action_label(&self) -> String {
+        if self.items.get(self.selected).is_some_and(|i| self.effects.blocks(&i.action)) { return String::new(); }
         if self.pending_network.is_some() {
             return "Connect".into();
         }
@@ -256,6 +257,7 @@ impl LauncherState {
         if self.show_help || self.panel.is_some() { return String::new(); }
         if !self.armed.is_empty() { return String::new(); }
         if self.pending_network.is_some() { return "Alt+H  Show / hide".into(); }
+        if let Some(status) = self.effects.status() { return status; }
         if self.undo_hidden.is_some() && !self.qs.privacy { return "Ctrl+Z  Undo hide".into(); }
         if self.mode() == Mode::Clip && !self.marked_clips.is_empty() && !self.qs.privacy {
             return format!("Ctrl+Y  Copy {} marked", self.marked_clips.len());
