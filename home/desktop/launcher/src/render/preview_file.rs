@@ -119,20 +119,14 @@ impl Renderer {
             t.fg.alpha(0.08),
         );
 
-        let mut footer_meta = if is_dir {
-            "↵ terminal · Shift+↵ fm · Ctrl+Y copy".to_string()
-        } else if is_text {
-            "↵ nvim · Shift+↵ open · Ctrl+Y copy".to_string()
-        } else {
-            "↵ open · Shift+↵ term · Ctrl+Y copy".to_string()
-        };
+        let mut footer_meta = String::new();
 
         let start = if state.preview_path == abs_path { state.preview_line } else { 0 };
         match state.file_previews.get(abs_path) {
             Some(crate::sources::FilePreviewContent::Text {
                 lines,
                 total_bytes,
-                truncated,
+                truncated: _,
             }) => {
                 let line_h = TEXT_LINE;
                 let max_lines = area.file_rows(line_h);
@@ -152,7 +146,7 @@ impl Renderer {
                         Weight::NORMAL,
                         Style::Normal,
                         None,
-                        t.dim,
+                        t.dim.alpha(0.72),
                         inner_x + 7.0,
                         ly + 0.5,
                         gutter_w - 4.0,
@@ -160,28 +154,70 @@ impl Renderer {
                     );
                     let (elided_line, _) =
                         self.elide_text(scale, line, &mono, 10.5, Weight::NORMAL, code_w);
-                    self.draw_text(
-                        pm,
-                        scale,
-                        &elided_line,
-                        &mono,
-                        10.5,
-                        Weight::NORMAL,
-                        Style::Normal,
-                        None,
-                        t.fg,
-                        code_x,
-                        ly,
-                        code_w,
-                        false,
-                    );
+                    let trimmed = elided_line.trim_start();
+                    let line_col = if trimmed.starts_with("//")
+                        || trimmed.starts_with('#')
+                        || trimmed.starts_with("--")
+                        || trimmed.starts_with("/*")
+                        || trimmed.starts_with('*')
+                    {
+                        t.dim
+                    } else if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                        t.accent
+                    } else {
+                        t.fg
+                    };
+                    if line_col == t.fg
+                        && let Some((lhs, rhs)) = elided_line.split_once('=')
+                        && !lhs.trim().is_empty()
+                        && !lhs.contains('"')
+                        && !rhs.starts_with('=')
+                    {
+                        let lhs_w = self.measure_text(scale, lhs, &mono, 10.5, Weight::NORMAL, None);
+                        self.draw_text(
+                            pm, scale, lhs, &mono, 10.5, Weight::NORMAL, Style::Normal, None,
+                            t.accent, code_x, ly, lhs_w + 2.0, false,
+                        );
+                        let rest = &elided_line[lhs.len()..];
+                        let rhs_col = if rhs.trim_start().starts_with('"') || rhs.trim_start().starts_with('\'') {
+                            t.secondary
+                        } else {
+                            t.fg
+                        };
+                        self.draw_text(
+                            pm, scale, rest, &mono, 10.5, Weight::NORMAL, Style::Normal, None,
+                            rhs_col, code_x + lhs_w, ly, (code_w - lhs_w).max(0.0), false,
+                        );
+                    } else {
+                        self.draw_text(
+                            pm,
+                            scale,
+                            &elided_line,
+                            &mono,
+                            10.5,
+                            Weight::NORMAL,
+                            Style::Normal,
+                            None,
+                            line_col,
+                            code_x,
+                            ly,
+                            code_w,
+                            false,
+                        );
+                    }
                     ly += line_h;
                 }
                 let sz = crate::sources::human_bytes(*total_bytes);
-                let trunc = if *truncated { " · preview" } else { "" };
                 footer_meta = if lines.len() > max_lines || start > 0 {
-                    format!("Alt+↑↓  {}–{}/{} · {sz}{trunc}", start + 1, (start + max_lines).min(lines.len()), lines.len())
-                } else { format!("{sz}{trunc} · ↵ nvim · Ctrl+Y copy") };
+                    format!(
+                        "Lines {}–{} of {} · {sz}  (Alt+↑↓)",
+                        start + 1,
+                        (start + max_lines).min(lines.len()),
+                        lines.len()
+                    )
+                } else {
+                    format!("{} lines · {sz}", lines.len())
+                };
             }
             Some(crate::sources::FilePreviewContent::Directory {
                 entries,
@@ -264,8 +300,14 @@ impl Renderer {
                     }
                 }
                 footer_meta = if entries.len() > max_lines || start > 0 {
-                    format!("Alt+↑↓  {}–{}/{} · {total_count} items", start + 1, (start + max_lines).min(entries.len()), entries.len())
-                } else { format!("{total_count} items · ↵ term · Ctrl+Y copy") };
+                    format!(
+                        "Items {}–{} of {total_count}  (Alt+↑↓)",
+                        start + 1,
+                        (start + max_lines).min(entries.len()),
+                    )
+                } else {
+                    format!("{total_count} items")
+                };
             }
             Some(crate::sources::FilePreviewContent::Image { img, total_bytes }) => {
                 blit_image_fit(
@@ -278,7 +320,7 @@ impl Renderer {
                     box_h - 16.0,
                 );
                 let sz = crate::sources::human_bytes(*total_bytes);
-                footer_meta = format!("{}×{} · {sz} · ↵ open", img.width, img.height);
+                footer_meta = format!("{}×{} · {sz}", img.width, img.height);
             }
             Some(crate::sources::FilePreviewContent::Binary { kind, total_bytes }) => {
                 self.draw_icon_centered(
@@ -308,7 +350,7 @@ impl Renderer {
                     inner_w - 16.0,
                     true,
                 );
-                footer_meta = format!("{sz} · ↵ open · Ctrl+Y copy");
+                footer_meta = format!("{kind} · {sz}");
             }
             Some(crate::sources::FilePreviewContent::Unavailable) => {
                 self.draw_wrapped_text(
@@ -335,20 +377,23 @@ impl Renderer {
             }
         }
 
-        self.draw_text(
-            pm,
-            scale,
-            &footer_meta,
-            &mono,
-            10.5,
-            Weight::NORMAL,
-            Style::Normal,
-            None,
-            t.dim,
-            inner_x,
-            cy + box_h + 7.0,
-            inner_w,
-            true,
-        );
+        let _ = (is_dir, is_text);
+        if !footer_meta.is_empty() {
+            self.draw_text(
+                pm,
+                scale,
+                &footer_meta,
+                &mono,
+                10.5,
+                Weight::NORMAL,
+                Style::Normal,
+                None,
+                t.dim,
+                inner_x,
+                cy + box_h + 7.0,
+                inner_w,
+                true,
+            );
+        }
     }
 }

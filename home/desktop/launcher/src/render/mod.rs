@@ -625,9 +625,20 @@ impl Renderer {
             h: sh,
         });
 
+        // Consistent 1px hairline anchor separating the search/header bar from body content.
+        fill_rect(
+            &mut pixmap,
+            scale,
+            ox + 1.0,
+            oy + INPUT_H as f32,
+            sw - 2.0,
+            1.0,
+            t.fg.alpha(if t.is_light { 0.08 } else { 0.07 }),
+        );
+
         self.draw_input_bar(&mut pixmap, &mut hits, state, layout, scale, frame);
         if state.dashboard() && !state.show_help {
-            self.draw_dashboard(&mut pixmap, &mut hits, state, layout, scale);
+            self.draw_dashboard(&mut pixmap, &mut hits, state, layout, scale, frame);
         } else {
             self.draw_body(&mut pixmap, &mut hits, state, layout, scale, frame);
         }

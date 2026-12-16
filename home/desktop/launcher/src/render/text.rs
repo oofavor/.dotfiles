@@ -15,11 +15,12 @@ use std::sync::Arc;
 use tiny_skia::Pixmap;
 
 fn run_to_cached(r: &LayoutRun<'_>) -> CachedRun {
+    let baseline = r.line_y - r.line_top;
     let glyphs = r
         .glyphs
         .iter()
         .map(|g| {
-            let p = g.physical((0.0, r.line_y), 1.0);
+            let p = g.physical((0.0, baseline), 1.0);
             CachedGlyph {
                 cache_key: p.cache_key,
                 x: p.x,
@@ -69,7 +70,7 @@ impl Renderer {
         if text.is_empty() || max_w <= 1.0 || max_lines == 0 {
             return y;
         }
-        let lh = (size * 1.38).round();
+        let lh = (size * 1.48).round();
         let px_size = size * scale;
         let px_lh = lh * scale;
 

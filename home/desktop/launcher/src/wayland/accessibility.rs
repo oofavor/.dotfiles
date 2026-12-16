@@ -169,6 +169,10 @@ impl Surface {
                         state.primary_action_label()
                     }
                     HitTarget::ToggleActions => "Toggle commands".into(),
+                    HitTarget::SwitchMode("") => "Switch to Search".into(),
+                    HitTarget::SwitchMode("@") => "Switch to Commands".into(),
+                    HitTarget::SwitchMode("dashboard") => "Switch to Dashboard".into(),
+                    HitTarget::SwitchMode(mode) => format!("Switch to {mode}"),
                     HitTarget::PanelBody | HitTarget::HelpBody | HitTarget::LevelBar { .. } => {
                         continue;
                     }
@@ -200,7 +204,7 @@ impl Surface {
                         control.label.clone()
                     } else {
                         let key = if state.armed == "Delete" { "Shift+Enter" } else { "Enter" };
-                        format!("{}. {} with {key}. Ctrl+H to cancel.", control.label, state.primary_action_label())
+                        format!("{}. {} with {key}. Esc to cancel.", control.label, state.primary_action_label())
                     };
                     edit.set_active_descendant(id);
                 }

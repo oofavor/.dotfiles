@@ -424,6 +424,7 @@ pub enum FilePreviewContent {
     Text {
         lines: Vec<String>,
         total_bytes: u64,
+        #[allow(dead_code)]
         truncated: bool,
     },
     Directory {

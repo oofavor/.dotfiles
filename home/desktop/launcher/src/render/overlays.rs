@@ -9,7 +9,7 @@ use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
 impl Renderer {
-    /// Which-Key style floating keyboard shortcuts overlay (`Ctrl+/`).
+    /// Keyboard shortcuts overlay (`Ctrl+/`), sharing the main header search input.
     pub(super) fn draw_help_overlay(
         &mut self,
         pm: &mut Pixmap,
@@ -27,76 +27,155 @@ impl Renderer {
         let sw = layout.sheet_w as f32;
         let body_top = oy + (INPUT_H + 1) as f32;
         let body_h = (layout.footer_y - INPUT_H - 2) as f32;
+        let alpha = frame.help_alpha.clamp(0.0, 1.0);
+        let y_shift = frame.help_offset;
 
-        let pad_x = 18.0;
-        let pad_y = 12.0;
-        let x = ox + pad_x;
-        let y = body_top + pad_y;
-        let w = (sw - pad_x * 2.0).max(240.0);
-        let h = (body_h - pad_y * 2.0).max(120.0);
-        let surface = t.panel_bg.mix(t.fg, if t.is_light { 0.01 } else { 0.055 });
-
-        for (spread, alpha) in [(10.0, 0.06), (5.0, 0.11), (2.0, 0.18)] {
-            fill_rounded_rect(
-                pm,
-                scale,
-                x - spread,
-                y + 3.0 - spread,
-                w + spread * 2.0,
-                h + spread * 2.0,
-                10.0 + spread,
-                Rgba::new(0, 0, 0, 255).alpha(alpha),
-            );
-        }
-        fill_rounded_rect(pm, scale, x, y, w, h, 10.0, surface);
-        stroke_rounded_rect(
-            pm,
-            scale,
-            x + 0.5,
-            y + 0.5,
-            w - 1.0,
-            h - 1.0,
-            9.5,
-            1.0,
-            t.accent.alpha(0.32),
-        );
-        hits.targets
-            .push((LogicalRect { x, y, w, h }, HitTarget::HelpBody));
+        let x = ox + 14.0;
+        let y = body_top + 10.0 + y_shift;
+        let w = (sw - 28.0).max(240.0);
+        let h = (body_h - 18.0).max(120.0);
+        hits.targets.push((
+            LogicalRect {
+                x: ox,
+                y: body_top,
+                w: sw,
+                h: body_h,
+            },
+            HitTarget::HelpBody,
+        ));
 
         let bindings = state.help_bindings();
         let (rows, columns) = layout.help_grid();
-        let capacity = columns * rows;
+        let capacity = (columns * rows).max(1);
         let first = state.help_offset.min(bindings.len().saturating_sub(capacity));
         let last = (first + capacity).min(bindings.len());
-        let count = if bindings.is_empty() { "0".into() } else {
-            format!("{}–{}/{}", first + 1, last, bindings.len())
-        };
-        let empty = state.help_query.is_empty();
-        let caret = self.draw_input(
-            pm, scale,
-            if empty { "Find shortcuts…" } else { &state.help_query },
-            state.help_query.len(), 13., if empty { t.dim } else { t.fg },
-            x + 14., y + 7., w - 105.,
-        );
-        self.draw_caret(pm, scale, caret, y + 7., 2., 16., t.text_strong.alpha(frame.caret));
-        self.draw_text(pm, scale, &count, &mono, 11., Weight::MEDIUM, Style::Normal,
-            None, t.accent, x + w - 82., y + 8., 76., true);
-        fill_rect(pm, scale, x + 1., y + 30., w - 2., 1., t.fg.alpha(0.09));
+        let has_scroll = bindings.len() > capacity;
+
+        let list_top = y + 6.0;
         if bindings.is_empty() {
-            self.draw_text(pm, scale, "No matches. Try a key or action.", &sans, 12., Weight::NORMAL,
-                Style::Normal, None, t.dim, x + 12., y + 42., w - 24., true);
+            self.draw_text(
+                pm,
+                scale,
+                "No shortcuts match that filter. Try a key or action name.",
+                &sans,
+                13.0,
+                Weight::NORMAL,
+                Style::Normal,
+                None,
+                t.dim.alpha(alpha),
+                x + 4.0,
+                list_top + 12.0,
+                w - 12.0,
+                true,
+            );
+            return;
         }
-        let column_w = (w - 12.) / columns as f32;
-        // Balance a short final page instead of leaving one column half empty.
+
+        let content_w = if has_scroll { w - 12.0 } else { w };
+        let col_gap = if columns > 1 { 20.0 } else { 0.0 };
+        let column_w = (content_w - col_gap * (columns - 1) as f32) / columns as f32;
         let per_column = (last - first).div_ceil(columns).max(1);
-        for (i, &(_, key, label)) in bindings[first..last].iter().enumerate() {
-            let cx = x + 12. + (i / per_column) as f32 * column_w;
-            let cy = y + 36. + (i % per_column) as f32 * 23.;
-            let kw = self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None) + 10.;
-            self.draw_keycap_mono(pm, scale, cx, cy, kw, 18., 3.5, t.accent.alpha(0.1),
-                t.accent.alpha(0.22), key, 10.5, t.accent);
-            self.draw_text(pm, scale, label, &sans, 11.5, Weight::NORMAL, Style::Normal,
-                None, t.fg, cx + 98., cy + 1.5, column_w - 106., true);
+        let row_step = 26.0;
+
+        // Subtle vertical column divider in 2-column layout
+        if columns == 2 {
+            let div_x = x + column_w + col_gap * 0.5;
+            let div_h = (per_column as f32 * row_step - 6.0).min(h - 10.0);
+            fill_rect(pm, scale, div_x, list_top, 1.0, div_h, t.fg.alpha(0.06 * alpha));
+        }
+
+        let key_col_w = if column_w >= 310.0 { 128.0 } else { 104.0 };
+        let mut prev_group = "";
+        for (i, &(group, key, label)) in bindings[first..last].iter().enumerate() {
+            let col = i / per_column;
+            let row = i % per_column;
+            let cx = x + 4.0 + col as f32 * (column_w + col_gap);
+            let cy = list_top + row as f32 * row_step;
+
+            // Neutral, restrained keycap matching footer chrome.
+            let kw = (self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None) + 12.0)
+                .clamp(24.0, key_col_w);
+            self.draw_keycap_mono(
+                pm,
+                scale,
+                cx,
+                cy,
+                kw,
+                19.0,
+                4.5,
+                t.fg.alpha((if t.is_light { 0.06 } else { 0.075 }) * alpha),
+                t.fg.alpha((if t.is_light { 0.14 } else { 0.13 }) * alpha),
+                key,
+                10.5,
+                t.fg.alpha(0.92 * alpha),
+            );
+
+            let lx = cx + key_col_w + 8.0;
+            let show_group = group != prev_group && !group.is_empty();
+            prev_group = group;
+            let mut label_right = cx + column_w - 6.0;
+            if show_group && column_w >= 280.0 {
+                let gw = self.measure_text(scale, group, &sans, 10.5, Weight::MEDIUM, None);
+                let gx = label_right - gw;
+                if gx > lx + 78.0 {
+                    self.draw_text(
+                        pm,
+                        scale,
+                        group,
+                        &sans,
+                        10.5,
+                        Weight::MEDIUM,
+                        Style::Normal,
+                        None,
+                        t.dim.alpha(0.70 * alpha),
+                        gx,
+                        cy + 2.5,
+                        gw + 2.0,
+                        true,
+                    );
+                    label_right = gx - 10.0;
+                }
+            }
+
+            let avail = (label_right - lx).max(40.0);
+            let (elided, _) = self.elide_text(scale, label, &sans, 12.5, Weight::NORMAL, avail);
+            self.draw_text(
+                pm,
+                scale,
+                &elided,
+                &sans,
+                12.5,
+                Weight::NORMAL,
+                Style::Normal,
+                None,
+                t.fg.alpha(0.92 * alpha),
+                lx,
+                cy + 1.5,
+                avail,
+                true,
+            );
+        }
+
+        if has_scroll {
+            let track_h = (h - 10.0).max(28.0);
+            let thumb_h = (track_h * (capacity as f32 / bindings.len() as f32)).max(24.0);
+            let max_off = (bindings.len() - capacity) as f32;
+            let frac = if max_off > 0.0 {
+                first as f32 / max_off
+            } else {
+                0.0
+            };
+            let thumb_y = list_top + frac * (track_h - thumb_h);
+            fill_rounded_rect(
+                pm,
+                scale,
+                x + w - 3.5,
+                thumb_y,
+                2.5,
+                thumb_h,
+                1.25,
+                t.fg.alpha(0.20 * alpha),
+            );
         }
     }
 
@@ -113,17 +192,31 @@ impl Renderer {
     ) {
         let font = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
-        let row_h = 30.0;
+        let alpha = frame.panel_alpha.clamp(0.0, 1.0);
+        let ox = SHADOW_PAD_X as f32;
+        let oy = SHADOW_PAD_TOP as f32;
+
+        // Subtle backdrop scrim over the sheet body to separate the floating popover cleanly.
+        let body_y = oy + (INPUT_H + 1) as f32;
+        let body_h = (layout.footer_y - INPUT_H - 1) as f32;
+        let scrim = Rgba::new(0, 0, 0, 255).alpha((if t.is_light { 0.09 } else { 0.30 }) * alpha);
+        fill_rect(pm, scale, ox + 1.0, body_y, layout.sheet_w as f32 - 2.0, body_h, scrim);
+
+        let row_h = 31.0;
         let width = (layout.sheet_w as f32 - 24.0).min(340.0);
-        let x = SHADOW_PAD_X as f32 + layout.sheet_w as f32 - width - 10.0;
+        let x = ox + layout.sheet_w as f32 - width - 10.0;
         let bottom = (SHADOW_PAD_TOP + layout.footer_y) as f32 - 8.0 + frame.panel_offset;
         let capacity = layout.panel_capacity();
         let count = panel.len().clamp(1, capacity);
         let first = panel.viewport_start(capacity);
+        let has_scroll = panel.len() > capacity;
         let height = 74.0 + count as f32 * row_h;
         let y = bottom - height;
-        let surface = t.panel_bg.mix(t.fg, if t.is_light { 0.015 } else { 0.065 });
-        for (spread, alpha) in [(9.0, 0.045), (5.0, 0.085), (2.0, 0.14)] {
+        let surface = t
+            .panel_bg
+            .mix(t.fg, if t.is_light { 0.015 } else { 0.065 })
+            .alpha(alpha);
+        for (spread, s_alpha) in [(10.0, 0.05), (5.0, 0.095), (2.0, 0.16)] {
             fill_rounded_rect(
                 pm,
                 scale,
@@ -132,7 +225,7 @@ impl Renderer {
                 width + spread * 2.0,
                 height + spread * 2.0,
                 10.0 + spread,
-                Rgba::new(0, 0, 0, 255).alpha(alpha),
+                Rgba::new(0, 0, 0, 255).alpha(s_alpha * alpha),
             );
         }
         fill_rounded_rect(pm, scale, x, y, width, height, 10.0, surface);
@@ -145,7 +238,7 @@ impl Renderer {
             height - 1.0,
             9.5,
             1.0,
-            t.accent.alpha(0.28),
+            t.fg.alpha((if t.is_light { 0.14 } else { 0.14 }) * alpha),
         );
         hits.targets.push((
             LogicalRect {
@@ -157,54 +250,59 @@ impl Renderer {
             HitTarget::PanelBody,
         ));
 
-        let hdr = panel.title.to_uppercase();
-        let (title, _) = self.elide_text(scale, &hdr, &mono, 10.0, Weight::BOLD, width - 72.0);
+        let (title, _) = self.elide_text(scale, &panel.title, &font, 12.5, Weight::MEDIUM, width - 74.0);
         self.draw_text(
             pm,
             scale,
             &title,
-            &mono,
-            10.0,
-            Weight::BOLD,
+            &font,
+            12.5,
+            Weight::MEDIUM,
             Style::Normal,
-            Some(0.6),
-            t.dim,
+            None,
+            t.dim.mix(t.fg, 0.30).alpha(alpha),
             x + 14.0,
-            y + 10.0,
-            width - 68.0,
+            y + 9.0,
+            width - 70.0,
             true,
         );
-        if panel.len() > capacity {
-            let position = format!("{}/{}", panel.selected + 1, panel.len());
+        if has_scroll {
+            let position = format!("{} / {}", panel.selected + 1, panel.len());
+            let pw = self.measure_text(scale, &position, &mono, 10.5, Weight::NORMAL, None);
             self.draw_text(
                 pm,
                 scale,
                 &position,
                 &mono,
                 10.5,
-                Weight::MEDIUM,
+                Weight::NORMAL,
                 Style::Normal,
                 None,
-                t.accent,
-                x + width - 44.0,
+                t.dim.alpha(alpha),
+                x + width - pw - 14.0,
                 y + 10.0,
-                40.0,
+                pw + 4.0,
                 true,
             );
         }
+
+        let row_right_pad = if has_scroll { 12.0 } else { 6.0 };
+        let row_w = width - 6.0 - row_right_pad;
+        let rows_top = y + 32.0;
+
         for i in first..first + count {
-            let ry = y + 30.0 + (i - first) as f32 * row_h;
+            let ry = rows_top + (i - first) as f32 * row_h;
             let Some(choice) = panel.choice(i) else {
                 self.draw_text(
                     pm,
                     scale,
                     panel.empty_message(),
-                    &mono,
-                    12.0,
+                    &font,
+                    12.5,
                     Weight::NORMAL,
                     Style::Normal,
                     None,
-                    t.dim,
+                    t.dim.alpha(alpha),
                     x + 14.0,
                     ry + 7.0,
                     width - 28.0,
@@ -220,24 +318,28 @@ impl Renderer {
                     scale,
                     x + 6.0,
                     ry,
-                    width - 12.0,
+                    row_w,
                     row_h,
-                    5.0,
+                    6.0,
                     if choice.danger {
-                        t.bar_alert.alpha(0.16)
+                        t.bar_alert.alpha(0.16 * alpha)
                     } else {
-                        t.accent.alpha(if t.is_light { 0.11 } else { 0.14 })
+                        t.accent.alpha((if t.is_light { 0.11 } else { 0.14 }) * alpha)
                     },
                 );
                 fill_rounded_rect(
                     pm,
                     scale,
                     x + 7.5,
-                    ry + 5.0,
+                    ry + 5.5,
                     2.0,
-                    row_h - 10.0,
+                    row_h - 11.0,
                     1.0,
-                    if choice.danger { t.bar_alert } else { t.accent },
+                    if choice.danger {
+                        t.bar_alert.alpha(alpha)
+                    } else {
+                        t.accent.alpha(alpha)
+                    },
                 );
             }
             self.draw_icon_centered(
@@ -248,11 +350,15 @@ impl Renderer {
                 x + 23.0,
                 ry + row_h * 0.5,
                 if selected {
-                    if choice.danger { t.bar_alert } else { t.accent }
+                    if choice.danger {
+                        t.bar_alert.alpha(alpha)
+                    } else {
+                        t.accent.alpha(alpha)
+                    }
                 } else if choice.danger {
-                    t.bar_alert
+                    t.bar_alert.alpha(0.82 * alpha)
                 } else {
-                    t.dim
+                    t.dim.alpha(alpha)
                 },
             );
             let confirm = selected && panel.confirming;
@@ -261,14 +367,22 @@ impl Renderer {
             } else {
                 choice.label.clone()
             };
-            let right = if selected {
-                40.0
-            } else if choice.shortcut.is_empty() {
-                14.0
+            let kw = if !selected && !choice.shortcut.is_empty() {
+                (self.measure_text(scale, choice.shortcut, &mono, 10.0, Weight::MEDIUM, None)
+                    + 12.0)
+                    .max(24.0)
             } else {
-                74.0
+                0.0
             };
-            let available = width - 40.0 - right;
+            let right_edge = x + 6.0 + row_w - 8.0;
+            let right_reserve = if selected {
+                26.0
+            } else if kw > 0.0 {
+                kw + 10.0
+            } else {
+                4.0
+            };
+            let available = (right_edge - right_reserve - (x + 40.0)).max(40.0);
             let (label, _) = self.elide_text(scale, &label, &font, 12.5, Weight::MEDIUM, available);
             self.draw_text(
                 pm,
@@ -279,11 +393,12 @@ impl Renderer {
                 Weight::MEDIUM,
                 Style::Normal,
                 None,
-                if selected && !choice.danger {
+                (if selected && !choice.danger {
                     t.text_strong
                 } else {
                     color
-                },
+                })
+                .alpha(alpha),
                 x + 40.0,
                 ry + (row_h - 16.0) * 0.5,
                 available,
@@ -293,36 +408,63 @@ impl Renderer {
                 draw_return_glyph(
                     pm,
                     scale,
-                    x + width - 22.0,
+                    right_edge - 8.0,
                     ry + row_h * 0.5,
-                    if choice.danger { t.bar_alert } else { t.accent },
+                    if choice.danger {
+                        t.bar_alert.alpha(alpha)
+                    } else {
+                        t.accent.alpha(alpha)
+                    },
                 );
-            } else if !choice.shortcut.is_empty() {
+            } else if kw > 0.0 {
                 self.draw_keycap_mono(
                     pm,
                     scale,
-                    x + width - 66.0,
+                    right_edge - kw,
                     ry + (row_h - 18.0) * 0.5,
-                    54.0,
+                    kw,
                     18.0,
                     4.0,
-                    t.fg.alpha(0.06),
-                    t.fg.alpha(0.1),
+                    t.fg.alpha(0.06 * alpha),
+                    t.fg.alpha(0.11 * alpha),
                     choice.shortcut,
                     10.0,
-                    t.dim,
+                    t.dim.alpha(alpha),
                 );
             }
             hits.targets.push((
                 LogicalRect {
                     x: x + 6.0,
                     y: ry,
-                    w: width - 12.0,
+                    w: row_w,
                     h: row_h,
                 },
                 HitTarget::PanelRow(i),
             ));
         }
+
+        if has_scroll {
+            let track_h = (count as f32 * row_h - 4.0).max(24.0);
+            let thumb_h = (track_h * (capacity as f32 / panel.len() as f32)).max(20.0);
+            let max_off = (panel.len() - capacity) as f32;
+            let frac = if max_off > 0.0 {
+                first as f32 / max_off
+            } else {
+                0.0
+            };
+            let thumb_y = rows_top + 2.0 + frac * (track_h - thumb_h);
+            fill_rounded_rect(
+                pm,
+                scale,
+                x + width - 6.0,
+                thumb_y,
+                2.5,
+                thumb_h,
+                1.25,
+                t.fg.alpha(0.22 * alpha),
+            );
+        }
+
         fill_rect(
             pm,
             scale,
@@ -330,7 +472,7 @@ impl Renderer {
             bottom - 38.0,
             width - 2.0,
             1.0,
-            t.fg.alpha(0.11),
+            t.fg.alpha(0.10 * alpha),
         );
         self.draw_icon_centered(
             pm,
@@ -339,7 +481,7 @@ impl Renderer {
             17.0,
             x + 17.0,
             bottom - 19.0,
-            t.accent,
+            t.accent.alpha(alpha),
         );
         let empty = panel.query.is_empty();
         let query = if empty && panel.editing_alias() {
@@ -358,7 +500,7 @@ impl Renderer {
             query,
             if empty { 0 } else { query.len() },
             12.5,
-            if empty { t.dim } else { t.fg },
+            (if empty { t.dim } else { t.fg }).alpha(alpha),
             x + 32.0,
             bottom - 26.5,
             available,
@@ -370,7 +512,7 @@ impl Renderer {
             bottom - 27.0,
             2.0,
             16.0,
-            t.text_strong.alpha(frame.caret),
+            t.text_strong.alpha(frame.caret * alpha),
         );
     }
 

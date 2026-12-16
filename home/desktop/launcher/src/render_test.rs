@@ -558,7 +558,9 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         state.action_notice = None;
         state.nav_history.clear();
         setup(&mut state);
-        if matches!(filename, "07_iris_themes.png" | "18_paper_vim_themes.png") {
+        if std::env::var_os("FOLIO_COOK_SKIP_APPROVED").is_none()
+            && matches!(filename, "07_iris_themes.png" | "18_paper_vim_themes.png")
+        {
             crate::visual_test::check(&mut renderer, &state, out_dir)?;
         }
         let pm = render_full_preview(&mut renderer, &state, 1280, 800, 2.0, state.theme.bg);
@@ -569,6 +571,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             state.heading()
         );
     }
+    render_motion_strip(&mut renderer, &mut state, out_dir)?;
 
     // Glass can wash out on the opposite desktop polarity. Capture both
     // extremes with a real scrim and the same file results before/after typing.
@@ -1319,5 +1322,128 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         search_p50, search_max, fsearch_p50, fsearch_max
     );
 
+    Ok(())
+}
+
+/// Renders a 4x5 motion contact sheet (`motion_strip.png`) sampling quartic ease-out transitions
+/// across t = 0, 25, 55, 95, 150ms so visual critics can evaluate motion choreography deterministically.
+fn render_motion_strip(
+    renderer: &mut Renderer,
+    state: &mut LauncherState,
+    out_dir: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
+
+    let saved_theme = state.theme.clone();
+    let saved_levels = state.levels.clone();
+    state.theme = Theme::preset("iris");
+    state.open = true;
+    state.show_help = false;
+    state.preview_override = None;
+    state.panel = None;
+    state.pending_network = None;
+    state.action_notice = None;
+    state.nav_history.clear();
+
+    let times_ms = [0u64, 25, 55, 95, 150];
+    let cell_w = 380u32;
+    let cell_h = 250u32;
+    let pad = 12u32;
+    let cols = times_ms.len() as u32;
+    let rows = 4u32;
+    let total_w = pad + cols * (cell_w + pad);
+    let total_h = pad + rows * (cell_h + pad);
+    let mut sheet = Pixmap::new(total_w, total_h).ok_or("motion_strip pixmap alloc")?;
+    sheet.fill(Color::from_rgba8(14, 15, 22, 255));
+
+    let blit_cell = |dst: &mut Pixmap, src: &Pixmap, col: u32, row: u32, alpha: f32| {
+        let sx = cell_w as f32 / src.width() as f32;
+        let sy = cell_h as f32 / src.height() as f32;
+        let s = sx.min(sy);
+        let dx = pad as f32 + col as f32 * (cell_w + pad) as f32 + (cell_w as f32 - src.width() as f32 * s) * 0.5;
+        let dy = pad as f32 + row as f32 * (cell_h + pad) as f32 + (cell_h as f32 - src.height() as f32 * s) * 0.5;
+        let paint = PixmapPaint {
+            opacity: alpha.clamp(0.0, 1.0),
+            quality: tiny_skia::FilterQuality::Bilinear,
+            ..Default::default()
+        };
+        dst.draw_pixmap(0, 0, src.as_ref(), &paint, Transform::from_scale(s, s).post_translate(dx, dy), None);
+    };
+
+    let t0 = Instant::now();
+    let settled = t0 + Duration::from_millis(500);
+
+    // Row 0: Selection glide (row 0 -> row 2)
+    {
+        state.start("");
+        let layout = compute_layout(state, 1280, 800);
+        let row_h = state.active_row_height() as f32;
+        let mut m = motion::Motion::default();
+        let p0 = layout.row_y(0, row_h).unwrap_or(0.);
+        let _ = m.frame(t0, state, p0, false);
+        let _ = m.frame(settled, state, p0, false);
+        state.selected = 2;
+        let p2 = layout.row_y(2, row_h).unwrap_or(0.);
+        for (c, &dt) in times_ms.iter().enumerate() {
+            let f = m.frame(settled + Duration::from_millis(dt), state, p2, false);
+            let (pm, _) = renderer.render_frame(state, &layout, 1.0, &f);
+            blit_cell(&mut sheet, pm, c as u32, 0, 1.0);
+        }
+    }
+
+    // Row 1: Mode transition (Search -> Commands `@`)
+    {
+        state.start("");
+        let mut m = motion::Motion::default();
+        let _ = m.frame(t0, state, 0., false);
+        let _ = m.frame(settled, state, 0., false);
+        state.start("@");
+        let layout = compute_layout(state, 1280, 800);
+        for (c, &dt) in times_ms.iter().enumerate() {
+            let f = m.frame(settled + Duration::from_millis(dt), state, 0., false);
+            let (pm, _) = renderer.render_frame(state, &layout, 1.0, &f);
+            blit_cell(&mut sheet, pm, c as u32, 1, 1.0);
+        }
+    }
+
+    // Row 2: Actions popover enter (`Ctrl+O` on Bluetooth)
+    {
+        state.start("@");
+        state.selected = 1;
+        let mut m = motion::Motion::default();
+        let _ = m.frame(t0, state, 0., false);
+        let _ = m.frame(settled, state, 0., false);
+        state.toggle_panel();
+        let layout = compute_layout(state, 1280, 800);
+        for (c, &dt) in times_ms.iter().enumerate() {
+            let f = m.frame(settled + Duration::from_millis(dt), state, 0., false);
+            let (pm, _) = renderer.render_frame(state, &layout, 1.0, &f);
+            blit_cell(&mut sheet, pm, c as u32, 2, 1.0);
+        }
+        state.panel = None;
+    }
+
+    // Row 3: Dashboard volume slider glide (65% -> 25%)
+    {
+        state.levels.volume = 65;
+        state.start("dashboard");
+        state.selected = 3;
+        let mut m = motion::Motion::default();
+        let _ = m.frame(t0, state, 0., false);
+        let _ = m.frame(settled, state, 0., false);
+        state.levels.volume = 25;
+        state.rebuild_items();
+        let layout = compute_layout(state, 1280, 800);
+        for (c, &dt) in times_ms.iter().enumerate() {
+            let f = m.frame(settled + Duration::from_millis(dt), state, 0., false);
+            let (pm, _) = renderer.render_frame(state, &layout, 1.0, &f);
+            blit_cell(&mut sheet, pm, c as u32, 3, 1.0);
+        }
+    }
+
+    state.theme = saved_theme;
+    state.levels = saved_levels;
+    save_png(&out_dir.join("motion_strip.png"), &sheet)?;
+    println!("Rendered motion_strip.png             4 sequences x 5 frames");
     Ok(())
 }

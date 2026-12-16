@@ -177,6 +177,9 @@ impl LauncherState {
     }
 
     pub fn placeholder(&self) -> String {
+        if self.dashboard() {
+            return "Type to search apps and commands…".into();
+        }
         if self.action_notice.is_some() {
             return "Choose an action…".into();
         }
@@ -194,15 +197,15 @@ impl LauncherState {
             _ => {}
         }
         match self.mode() {
-            Mode::Search => "Search for apps and commands…".into(),
+            Mode::Search => "Search apps and commands…".into(),
             Mode::Windows => "Filter open windows…".into(),
             Mode::Calc => "Calculate or convert units…".into(),
             Mode::Run => "Run a shell command…".into(),
             Mode::Note => format!("Append a note to {}…", self.cfg.note_name()),
             Mode::Emoji => "Search symbols & emoji…".into(),
-            Mode::Clip => "Filter history…".into(),
-            Mode::Files => "Name or path…".into(),
-            Mode::Controls => "Search controls and commands…".into(),
+            Mode::Clip => "Filter clipboard history…".into(),
+            Mode::Files => "Search files by name or path…".into(),
+            Mode::Controls => "Filter controls and commands…".into(),
         }
     }
 
@@ -273,10 +276,10 @@ impl LauncherState {
             return match self.selected {
                 0 if self.sys.wifi.available => "Space  Toggle Wi-Fi",
                 1 if self.sys.bluetooth.available => "Space  Toggle Bluetooth",
-                3 if self.levels.volume_available => "←→  Adjust   ·   Space  Mute",
+                3 if self.levels.volume_available => "←→  Adjust · Space  Mute",
                 4 if self.levels.brightness_available => "←→  Adjust",
                 5..=7 if !self.shell_online => "Shell unavailable",
-                _ => "Type to search",
+                _ => "↑↓←→  Navigate",
             }.into();
         }
         if self.undo_hidden.is_some() && !self.qs.privacy { return "Ctrl+Z  Undo hide".into(); }
@@ -285,11 +288,18 @@ impl LauncherState {
         }
         let Some(item) = self.items.get(self.selected) else { return String::new() };
         match &item.action {
+            ItemAction::None if self.locked_section == "wifi" && self.locked_action == "connect" => {
+                if item.badge == "Connected" {
+                    "↓  Choose another network".into()
+                } else {
+                    String::new()
+                }
+            }
             ItemAction::AdjustLevel { .. } if self.input.is_empty() => "←→  Adjust".into(),
             ItemAction::AdjustLevel { .. } => "Alt+←→  Adjust".into(),
             ItemAction::SetLevel { .. } => "Shift+↵  Keep open".into(),
             ItemAction::ClipEntry { .. } if item.clip_format.is_empty() => "Ctrl+Space  Mark".into(),
-            ItemAction::NoticeOp { .. } if self.action_notice.is_none() => "Tab  Actions".into(),
+            ItemAction::NoticeOp { .. } if self.action_notice.is_none() => "Del  Dismiss".into(),
             _ => String::new(),
         }
     }
@@ -299,7 +309,7 @@ impl LauncherState {
             return "Notifications are hidden while screen sharing.".into();
         }
         if self.inbox() && self.qs.notifications.count == 0 {
-            return "Inbox is empty — you’re all caught up.".into();
+            return "Inbox is empty. You're all caught up.".into();
         }
         if self.inbox() && self.arg().eq_ignore_ascii_case("unread") {
             return "No unread notifications.".into();
@@ -324,12 +334,12 @@ impl LauncherState {
             return "No matches. Try a shorter search.".into();
         }
         match self.mode() {
-            Mode::Search => "Type an app or command, or press Tab to browse commands.".into(),
+            Mode::Search => "Type an app or command, or press Tab for commands.".into(),
             Mode::Windows => "No other open windows.".into(),
             Mode::Clip => "Clipboard history is empty.".into(),
             Mode::Files => "No files found in home directory.".into(),
             Mode::Run => {
-                "Type a command — ↵ runs in Ghostty, Shift+↵ runs in background.".into()
+                "Type a command: ↵ runs in Ghostty, Shift+↵ runs in background.".into()
             }
             Mode::Note => format!("Type a note to append to {}.", self.cfg.note_name()),
             Mode::Calc => "Try 240 * 1.15, sqrt(144), or 100 usd to eur.".into(),
@@ -416,60 +426,54 @@ impl LauncherState {
         let q = self.help_query.to_lowercase();
         if self.dashboard() {
             return [
-                ("DASHBOARD", "↑ / ↓", "Move between rows"),
-                ("DASHBOARD", "← / →", "Move or adjust a slider"),
-                ("DASHBOARD", "Shift+← / →", "Adjust by one percent"),
-                ("DASHBOARD", "Tab / Shift+Tab", "Next / previous control"),
-                ("DASHBOARD", "Ctrl+J / K", "Next / previous control"),
-                ("DASHBOARD", super::shortcuts::ACTIONS, "Contextual actions"),
-                ("DASHBOARD", "Ctrl+L / ↵", "Open or activate"),
-                ("DASHBOARD", "Space", "Toggle Wi-Fi, Bluetooth or mute"),
-                ("DASHBOARD", "Type", "Search Folio"),
-                ("DASHBOARD", "Ctrl+H", "Back"),
-                ("DASHBOARD", "Esc", "Close dashboard"),
-            ].into_iter().filter(|(_,key,label)| {
-                let text = format!("{key} {label}").to_lowercase();
+                ("Dashboard", "↑ / ↓", "Move between sections"),
+                ("Dashboard", "← / →", "Move tile or adjust slider"),
+                ("Dashboard", "Shift+← / →", "Fine-adjust slider (1%)"),
+                ("Dashboard", "Tab / Ctrl+J K", "Next or previous control"),
+                ("Dashboard", "Space", "Toggle Wi-Fi, Bluetooth or mute"),
+                ("Dashboard", "↵ / Ctrl+L", "Open or activate"),
+                ("Dashboard", super::shortcuts::ACTIONS, "Contextual actions"),
+                ("Modes", "Alt+1 / 2 / 3", "Search / Commands / Dashboard"),
+                ("Modes", "Type", "Jump to search"),
+                ("Navigation", "Esc / Ctrl+C", "Close dashboard"),
+            ].into_iter().filter(|(group, key, label)| {
+                let text = format!("{group} {key} {label}").to_lowercase();
                 q.split_whitespace().all(|word| text.contains(word))
             }).collect();
         }
         let mut bindings = [
-            ("MODES", "Super+D", "Dashboard"),
-            ("MOTION", "↑ / ↓", "Previous / next result"),
-            ("MOTION", "PgUp / PgDn", "Previous / next page"),
-            ("MOTION", "Shift+Tab", "Back one level"),
-            ("MOTION", "Ctrl+J / K", "Next / previous result"),
-            ("MOTION", "Ctrl+N / P", "Next / previous result"),
-            ("MOTION", "Ctrl+D / U", "Half page down / up"),
-            ("MOTION", "Ctrl+H", "Back or cancel"),
-            ("MOTION", super::shortcuts::HISTORY, "Jump back in history"),
-            ("EDIT", "Ctrl+W", "Delete previous word"),
-            ("EDIT", "Ctrl+A / E", "Start / end of input"),
-            ("EDIT", "Ctrl+R", "Recent searches"),
-            ("EDIT", "Ctrl+Z", "Undo hide"),
-            ("EDIT", "Alt+H", "Restore hidden results"),
-            ("MODES", "Tab", "Switch search / commands"),
-            ("MODES", "?", "Find files"),
-            ("MODES", "Super+N", "Notifications"),
-            ("MODES", "; / :", "Clipboard / emoji"),
-            ("MODES", "= / > / +", "Calculator / shell / note"),
-            ("ACTIONS", "Ctrl+L / ↵", "Open selection"),
-            ("ACTIONS", super::shortcuts::ACTIONS, "Contextual actions"),
-            ("ACTIONS", "Ctrl+Y", "Copy selection"),
-            ("ACTIONS", "Alt+P", "Toggle preview"),
-            ("CLIPBOARD", "Ctrl+Space", "Mark clipboard text"),
-            ("CLIPBOARD", "Shift+Enter", "Delete clipboard entry"),
-            ("NOTIFICATIONS", "Tab", "Notification actions"),
-            ("NOTIFICATIONS", "Delete", "Dismiss notification"),
-            ("ACTIONS", "Ctrl+/", "Toggle shortcut help"),
-            ("FILES", "Alt+↑ / ↓", "Scroll file preview"),
-            ("LEVELS", "Alt+← / →", "Adjust level"),
-            ("ACTIONS", "Esc / Ctrl+C", "Close launcher"),
+            ("Navigation", "↑↓ · Ctrl+J/K", "Move selection"),
+            ("Navigation", "Ctrl+D / U", "Half page down / up"),
+            ("Navigation", "Ctrl+H / Shift+Tab", "Step back one level"),
+            ("Navigation", super::shortcuts::HISTORY, "Jump back in history"),
+            ("Navigation", "Esc", "Cancel overlay or close"),
+            ("Modes", "Tab", "Switch Search / Commands"),
+            ("Modes", "Alt+1 / 2 / 3", "Search / Commands / Dashboard"),
+            ("Modes", "?", "Find files"),
+            ("Modes", "; / :", "Clipboard / Emoji"),
+            ("Modes", "= / > / +", "Calculator / Shell / Note"),
+            ("Modes", "Super+D / N", "Dashboard / Notifications"),
+            ("Actions", "↵ / Ctrl+L", "Open selection"),
+            ("Actions", super::shortcuts::ACTIONS, "Contextual actions"),
+            ("Actions", "Ctrl+Y", "Copy selection"),
+            ("Actions", "Alt+P", "Toggle preview"),
+            ("Actions", "Ctrl+/", "Toggle shortcut help"),
+            ("Editing", "Ctrl+W", "Delete previous word"),
+            ("Editing", "Ctrl+A / E", "Start / end of input"),
+            ("Editing", "Ctrl+R", "Recent searches"),
+            ("Editing", "Ctrl+Z / Alt+H", "Undo or restore hidden"),
+            ("Clipboard", "Ctrl+Space", "Mark clipboard text"),
+            ("Clipboard", "Shift+↵", "Delete clipboard entry"),
+            ("Notifications", "Tab", "Notification actions"),
+            ("Notifications", "Del", "Dismiss notification"),
+            ("Files", "Alt+↑ / ↓", "Scroll file preview"),
+            ("Levels", "Alt+← / →", "Adjust volume or brightness"),
         ];
         let current = match self.mode() {
-            Mode::Clip => "CLIPBOARD",
-            Mode::Files => "FILES",
-            _ if self.inbox() => "NOTIFICATIONS",
-            _ if matches!(self.locked_section.as_str(), "audio" | "display") => "LEVELS",
+            Mode::Clip => "Clipboard",
+            Mode::Files => "Files",
+            _ if self.inbox() => "Notifications",
+            _ if matches!(self.locked_section.as_str(), "audio" | "display") => "Levels",
             _ => "",
         };
         if !current.is_empty() {

@@ -2,7 +2,7 @@ use super::Renderer;
 use super::layout::{
     HitMap, HitTarget, INPUT_H, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout,
 };
-use super::primitives::fill_rounded_rect;
+use super::primitives::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
 use crate::state::{LauncherState, Mode};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
@@ -23,15 +23,152 @@ impl Renderer {
         let t = &state.theme;
         let armed = !state.armed.is_empty();
         let sans = self.sans_family.clone();
+        let mono = self.mono_code_family.clone();
         let placeholder_col = t.dim;
         let input_h = INPUT_H as f32;
         let cy = oy + input_h * 0.5;
         let mut input_right = ox + sw - 16.;
-        let mut cx = ox + 55.;
-        let mut icon = state.mode_icon();
+
+        // Integrated Shortcut Help header: eliminates dual stacked search bars.
+        if state.show_help {
+            let leading = LogicalRect {
+                x: ox + 14.,
+                y: cy - 15.,
+                w: 30.,
+                h: 30.,
+            };
+            self.draw_icon_centered(pixmap, scale, "arrow_back", 19., ox + 29., cy, t.dim);
+            hits.targets.push((leading, HitTarget::ToggleHelp));
+
+            let mut cx = ox + 52.;
+            // Compact "Shortcuts" pill chip
+            if sw >= 440. {
+                let chip_label = "Shortcuts";
+                let lw = self.measure_text(scale, chip_label, &sans, 12.5, Weight::MEDIUM, None);
+                let chip_w = lw + 18.;
+                fill_rounded_rect(
+                    pixmap,
+                    scale,
+                    cx,
+                    cy - 12.,
+                    chip_w,
+                    24.,
+                    6.,
+                    t.fg.alpha(0.07),
+                );
+                stroke_rounded_rect(
+                    pixmap,
+                    scale,
+                    cx + 0.5,
+                    cy - 11.5,
+                    chip_w - 1.,
+                    23.,
+                    5.5,
+                    1.,
+                    t.fg.alpha(0.11),
+                );
+                self.draw_text(
+                    pixmap,
+                    scale,
+                    chip_label,
+                    &sans,
+                    12.5,
+                    Weight::MEDIUM,
+                    Style::Normal,
+                    None,
+                    t.fg,
+                    cx + 9.,
+                    cy - 7.5,
+                    lw + 2.,
+                    true,
+                );
+                cx += chip_w + 12.;
+            }
+
+            let bindings = state.help_bindings();
+            let (rows, columns) = layout.help_grid();
+            let capacity = (rows * columns).max(1);
+            let first = state.help_offset.min(bindings.len().saturating_sub(capacity));
+            let last = (first + capacity).min(bindings.len());
+            let count_txt = if bindings.is_empty() {
+                "0 results".into()
+            } else if bindings.len() > capacity {
+                format!("{}–{} of {}", first + 1, last, bindings.len())
+            } else {
+                format!("{} shortcuts", bindings.len())
+            };
+            let cw = self.measure_text(scale, &count_txt, &mono, 11.5, Weight::NORMAL, None);
+            if input_right - cx > cw + 140. {
+                let count_x = input_right - cw;
+                self.draw_text(
+                    pixmap,
+                    scale,
+                    &count_txt,
+                    &mono,
+                    11.5,
+                    Weight::NORMAL,
+                    Style::Normal,
+                    None,
+                    t.dim,
+                    count_x,
+                    cy - 7.,
+                    cw + 2.,
+                    false,
+                );
+                input_right = count_x - 14.;
+            }
+
+            let input_w = (input_right - cx).max(40.);
+            let in_size = 19.0_f32;
+            let in_y = oy + (input_h - (in_size * 1.25).round()) * 0.5;
+            let empty = state.help_query.is_empty();
+            let caret_x = if empty {
+                self.draw_text(
+                    pixmap,
+                    scale,
+                    "Filter shortcuts by key or action…",
+                    &sans,
+                    in_size,
+                    Weight::NORMAL,
+                    Style::Normal,
+                    None,
+                    placeholder_col,
+                    cx,
+                    in_y,
+                    input_w,
+                    true,
+                );
+                cx - 2.
+            } else {
+                self.draw_input(
+                    pixmap,
+                    scale,
+                    &state.help_query,
+                    state.help_query.len(),
+                    in_size,
+                    t.text_strong,
+                    cx,
+                    in_y,
+                    input_w,
+                )
+            };
+            self.draw_caret(
+                pixmap,
+                scale,
+                caret_x,
+                oy + (input_h - 24.) * 0.5,
+                2.,
+                24.,
+                t.text_strong.alpha(frame.caret),
+            );
+            return;
+        }
+
+        // Fixed leading slot at ox + 14..44 so text origin NEVER jumps between Search & Commands.
+        let mut cx = ox + 52.;
         if state.can_step_back() {
             let leading = LogicalRect {
-                x: ox + 15.,
+                x: ox + 14.,
                 y: cy - 15.,
                 w: 30.,
                 h: 30.,
@@ -44,33 +181,108 @@ impl Renderer {
                     leading.y,
                     leading.w,
                     leading.h,
-                    6.,
+                    7.,
                     t.fg.alpha(0.08),
                 );
             }
             hits.targets.push((leading, HitTarget::Back));
-            // Make the navigation target explicit, even without hover. Keep the
-            // mode visible while typing, when the placeholder disappears.
-            self.draw_icon_centered(pixmap, scale, "arrow_back", 20., ox + 30., cy,
-                if state.hovered_back { t.fg } else { t.dim });
-            if sw >= 480. && !state.locked_section.is_empty() {
-                let label = state.mode_label();
-                let width = self.measure_text(scale, label, &sans, 13., Weight::MEDIUM, None);
-                self.draw_text(pixmap, scale, label, &sans, 13., Weight::MEDIUM, Style::Normal,
-                    None, t.dim, cx, cy - 8., width + 2., true);
-                cx += width + 17.;
-                icon = "chevron_right";
-            } else if sw < 400. {
-                icon = "";
+            self.draw_icon_centered(
+                pixmap,
+                scale,
+                "arrow_back",
+                19.,
+                ox + 29.,
+                cy,
+                if state.hovered_back { t.fg } else { t.dim },
+            );
+
+            // Show one clean, compact context pill when inside a sub-mode or control section.
+            // On Commands root (`@`), the segmented switcher already shows "Commands", keeping
+            // the caret anchored at the exact same x-coordinate as Search!
+            let show_chip = !state.controls_root() && sw >= 420.;
+            if show_chip {
+                let chip_icon = state.mode_icon();
+                let chip_text: String = if !state.locked_section.is_empty() && !state.locked_action.is_empty() {
+                    let act = match state.locked_action.as_str() {
+                        "connect" => "Networks",
+                        "pair" => "Pair",
+                        "disconnect" => "Disconnect",
+                        "profile" => "Profiles",
+                        other => other,
+                    };
+                    format!("{} › {}", state.mode_label(), act)
+                } else {
+                    state.mode_label().to_string()
+                };
+                let label_w = self.measure_text(scale, &chip_text, &sans, 12.5, Weight::MEDIUM, None);
+                let has_icon = !chip_icon.is_empty();
+                let icon_space = if has_icon { 20. } else { 0. };
+                let chip_w = (label_w + icon_space + 16.).min((sw * 0.40).max(96.));
+                let chip_bg = if armed {
+                    t.bar_alert.alpha(0.14)
+                } else {
+                    t.fg.alpha(0.065)
+                };
+                let chip_border = if armed {
+                    t.bar_alert.alpha(0.32)
+                } else {
+                    t.fg.alpha(0.11)
+                };
+                fill_rounded_rect(pixmap, scale, cx, cy - 12.5, chip_w, 25., 7., chip_bg);
+                stroke_rounded_rect(
+                    pixmap,
+                    scale,
+                    cx + 0.5,
+                    cy - 12.,
+                    chip_w - 1.,
+                    24.,
+                    6.5,
+                    1.,
+                    chip_border,
+                );
+                let mut tx = cx + 8.;
+                if has_icon {
+                    self.draw_icon_centered(
+                        pixmap,
+                        scale,
+                        chip_icon,
+                        14.5,
+                        tx + 7.,
+                        cy,
+                        if armed { t.bar_alert } else { t.dim },
+                    );
+                    tx += 20.;
+                }
+                let avail_lbl = (chip_w - (tx - cx) - 8.).max(20.);
+                let (elided_lbl, _) =
+                    self.elide_text(scale, &chip_text, &sans, 12.5, Weight::MEDIUM, avail_lbl);
+                self.draw_text(
+                    pixmap,
+                    scale,
+                    &elided_lbl,
+                    &sans,
+                    12.5,
+                    Weight::MEDIUM,
+                    Style::Normal,
+                    None,
+                    if armed { t.bar_alert } else { t.fg },
+                    tx,
+                    cy - 7.5,
+                    avail_lbl + 2.,
+                    true,
+                );
+                cx += chip_w + 12.;
             }
         } else {
-            cx = ox + 20.;
-        }
-        if !icon.is_empty() {
-            let separator = icon == "chevron_right";
-            self.draw_icon_centered(pixmap, scale, icon, if separator { 16. } else { 22. },
-                cx + 10., cy, if armed { t.bar_alert } else { t.dim });
-            cx += if separator { 26. } else { 35. };
+            self.draw_icon_centered(
+                pixmap,
+                scale,
+                state.mode_icon(),
+                20.,
+                ox + 29.,
+                cy,
+                if armed { t.bar_alert } else { t.dim },
+            );
         }
 
         if state.pending_network.is_some() {
@@ -111,7 +323,7 @@ impl Renderer {
                         clr_rect.y,
                         clr_rect.w,
                         clr_rect.h,
-                        5.0,
+                        6.0,
                         t.fg.alpha(0.09),
                     );
                 }
@@ -129,18 +341,30 @@ impl Renderer {
             }
 
             if !state.items.is_empty()
-                && input_right - cx > 220.
+                && input_right - cx > 210.
                 && (state.is_loading() || state.scanning_wifi || state.discovering_bt)
             {
                 let status = if state.scanning_wifi {
-                    "scanning…"
+                    "Scanning"
                 } else if state.discovering_bt {
-                    "discovering…"
+                    "Discovering"
                 } else {
-                    "loading…"
+                    "Loading"
                 };
                 let sw_txt = self.measure_text(scale, status, &sans, 11.5, Weight::MEDIUM, None);
-                let sx = input_right - sw_txt;
+                let pill_w = sw_txt + 26.;
+                let sx = input_right - pill_w;
+                fill_rounded_rect(
+                    pixmap,
+                    scale,
+                    sx,
+                    cy - 11.,
+                    pill_w,
+                    22.,
+                    11.,
+                    t.accent.alpha(0.10),
+                );
+                fill_circle(pixmap, scale, sx + 10., cy, 2.5, t.accent);
                 self.draw_text(
                     pixmap,
                     scale,
@@ -150,78 +374,114 @@ impl Renderer {
                     Weight::MEDIUM,
                     Style::Normal,
                     None,
-                    t.dim,
-                    sx,
-                    oy + (input_h - 14.5) * 0.5,
+                    t.dim.mix(t.fg, 0.35),
+                    sx + 17.,
+                    cy - 7.,
                     sw_txt + 2.0,
                     false,
                 );
                 input_right = sx - 10.0;
             } else if !armed
-                && !state.show_help
                 && state.panel.is_none()
                 && state.input.is_empty()
-                && !state.dashboard() // Tab moves between dashboard controls.
-                && sw >= 520.
-                && (state.mode() == Mode::Search || state.controls_root())
+                && sw >= 540.
+                && (state.mode() == Mode::Search || state.controls_root() || state.dashboard())
             {
-                let label = if state.mode() == Mode::Search {
-                    "Commands"
-                } else {
-                    "Search"
-                };
-                let width = self.measure_text(scale, label, &sans, 13., Weight::MEDIUM, None);
-                let x = input_right - 40. - width;
-                self.draw_text(
+                // Unified top-level segmented mode switcher: Search | Commands | Dashboard
+                let tabs = [
+                    ("Search", "", state.mode() == Mode::Search && !state.dashboard()),
+                    ("Commands", "@", state.controls_root()),
+                    ("Dashboard", "dashboard", state.dashboard()),
+                ];
+                let mut tab_widths = [0.0_f32; 3];
+                let mut total_w = 6.0_f32;
+                for (i, (label, _, _)) in tabs.iter().enumerate() {
+                    let tw = self.measure_text(scale, label, &sans, 12.0, Weight::MEDIUM, None);
+                    tab_widths[i] = tw + 18.0;
+                    total_w += tab_widths[i];
+                }
+                let track_x = input_right - total_w;
+                let track_y = cy - 14.0;
+                let track_h = 28.0;
+                fill_rounded_rect(
                     pixmap,
                     scale,
-                    label,
-                    &sans,
-                    13.,
-                    Weight::MEDIUM,
-                    Style::Normal,
-                    None,
-                    t.dim,
-                    x,
-                    cy - 8.,
-                    width + 2.,
-                    true,
+                    track_x,
+                    track_y,
+                    total_w,
+                    track_h,
+                    8.0,
+                    t.fg.alpha(if t.is_light { 0.045 } else { 0.04 }),
                 );
-                self.draw_keycap_mono(
+                stroke_rounded_rect(
                     pixmap,
                     scale,
-                    input_right - 32.,
-                    cy - 11.,
-                    32.,
-                    22.,
-                    6.,
-                    t.fg.alpha(0.02),
-                    t.fg.alpha(0.24),
-                    "Tab",
-                    11.,
-                    t.dim,
+                    track_x + 0.5,
+                    track_y + 0.5,
+                    total_w - 1.0,
+                    track_h - 1.0,
+                    7.5,
+                    1.0,
+                    t.fg.alpha(0.08),
                 );
-                hits.targets.push((
-                    LogicalRect {
-                        x: x - 6.,
-                        y: cy - 16.,
-                        w: width + 52.,
-                        h: 32.,
-                    },
-                    HitTarget::ToggleActions,
-                ));
-                input_right = x - 16.;
+                let mut tx = track_x + 3.0;
+                for (i, (label, mode_pref, active)) in tabs.iter().enumerate() {
+                    let tw = tab_widths[i];
+                    let seg = LogicalRect {
+                        x: tx,
+                        y: track_y + 3.0,
+                        w: tw,
+                        h: track_h - 6.0,
+                    };
+                    if *active {
+                        fill_rounded_rect(
+                            pixmap,
+                            scale,
+                            seg.x,
+                            seg.y,
+                            seg.w,
+                            seg.h,
+                            5.5,
+                            t.fg.alpha(if t.is_light { 0.11 } else { 0.11 }),
+                        );
+                    }
+                    let lw = self.measure_text(scale, label, &sans, 12.0, Weight::MEDIUM, None);
+                    self.draw_text(
+                        pixmap,
+                        scale,
+                        label,
+                        &sans,
+                        12.0,
+                        Weight::MEDIUM,
+                        Style::Normal,
+                        None,
+                        if *active { t.text_strong } else { t.dim },
+                        seg.x + (seg.w - lw) * 0.5,
+                        cy - 7.5,
+                        lw + 2.0,
+                        false,
+                    );
+                    let target = if *mode_pref == "@" && !state.dashboard() {
+                        HitTarget::ToggleActions
+                    } else {
+                        HitTarget::SwitchMode(mode_pref)
+                    };
+                    hits.targets.push((seg, target));
+                    tx += tw;
+                }
+                input_right = track_x - 14.0;
             }
         }
 
         // Keep placeholder, query and ghost completion on the same baseline.
         let input_w = (input_right - cx).max(40.0);
         let in_family: &str = &sans;
-        let in_size: f32 = 21.0;
+        let in_size: f32 = 20.0;
         let in_line_h = (in_size * 1.25).round();
         let in_y = oy + (input_h - in_line_h) * 0.5;
 
-        let show_main_caret = state.panel.is_none() && !state.show_help;
+        // On Dashboard, focus belongs to the bento controls (typing still jumps straight to search).
+        let show_main_caret = state.panel.is_none() && !state.show_help && !state.dashboard();
         let caret = t
             .text_strong
             .alpha(if show_main_caret { frame.caret } else { 0. });
@@ -247,9 +507,9 @@ impl Renderer {
                         pixmap,
                         scale,
                         cx - 2.0,
-                        oy + (input_h - 26.0) * 0.5,
+                        oy + (input_h - 24.0) * 0.5,
                         2.0,
-                        26.0,
+                        24.0,
                         caret,
                     );
                 }
@@ -279,30 +539,64 @@ impl Renderer {
                         pixmap,
                         scale,
                         caret_x,
-                        oy + (input_h - 26.0) * 0.5,
+                        oy + (input_h - 24.0) * 0.5,
                         2.0,
-                        26.0,
+                        24.0,
                         caret,
                     );
                 }
             }
         } else if let Some(notice) = &state.action_notice {
             // The inbox filter is preserved but not editable in this submenu.
-            let title = format!("Actions for {}", if notice.summary.is_empty() {
-                &notice.sender
-            } else {
-                &notice.summary
-            });
-            let (title, _) = self.elide_text(scale, &title, in_family, in_size, Weight::NORMAL, input_w);
+            let title = format!(
+                "Actions for {}",
+                if notice.summary.is_empty() {
+                    &notice.sender
+                } else {
+                    &notice.summary
+                }
+            );
+            let (title, _) =
+                self.elide_text(scale, &title, in_family, in_size, Weight::NORMAL, input_w);
             self.draw_text(
-                pixmap, scale, &title, in_family, in_size, Weight::NORMAL, Style::Normal,
-                None, t.text_strong, cx, in_y, input_w, true,
+                pixmap,
+                scale,
+                &title,
+                in_family,
+                in_size,
+                Weight::NORMAL,
+                Style::Normal,
+                None,
+                t.text_strong,
+                cx,
+                in_y,
+                input_w,
+                true,
             );
         } else if state.input.is_empty() {
-            let placeholder = if state.mode() == Mode::Search && input_w < 330. {
-                "Search Folio…".into()
+            let full_ph = state.placeholder();
+            let placeholder = if self.measure_text(
+                scale,
+                &full_ph,
+                in_family,
+                in_size,
+                Weight::NORMAL,
+                None,
+            ) <= input_w
+            {
+                full_ph
+            } else if self.measure_text(
+                scale,
+                "Search apps…",
+                in_family,
+                in_size,
+                Weight::NORMAL,
+                None,
+            ) <= input_w
+            {
+                "Search apps…".into()
             } else {
-                state.placeholder()
+                "Search…".into()
             };
             let (ph, _) = self.elide_text(
                 scale,
@@ -332,9 +626,9 @@ impl Renderer {
                     pixmap,
                     scale,
                     cx - 2.0,
-                    oy + (input_h - 26.0) * 0.5,
+                    oy + (input_h - 24.0) * 0.5,
                     2.0,
-                    26.0,
+                    24.0,
                     caret,
                 );
             }
@@ -374,9 +668,9 @@ impl Renderer {
                     pixmap,
                     scale,
                     caret_x,
-                    oy + (input_h - 26.0) * 0.5,
+                    oy + (input_h - 24.0) * 0.5,
                     2.0,
-                    26.0,
+                    24.0,
                     caret,
                 );
             }

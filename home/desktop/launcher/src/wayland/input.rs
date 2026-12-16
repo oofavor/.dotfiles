@@ -11,12 +11,35 @@ impl DaemonApp {
         if !self.state.open {
             return;
         }
-        if closes_launcher(
-            keysym,
-            self.modifiers.ctrl,
-            self.modifiers.alt,
-            self.modifiers.shift,
-        ) {
+        let ctrl = self.modifiers.ctrl;
+        let alt = self.modifiers.alt;
+        let shift = self.modifiers.shift;
+        if closes_launcher(keysym, ctrl, alt, shift) {
+            let is_ctrl_c = ctrl && !alt && !shift && normalize_command_keysym(keysym) == Keysym::c;
+            if !is_ctrl_c && keysym == Keysym::Escape {
+                // Smart Escape Ladder: dismiss active overlay/confirm/password first;
+                // from any top-level or drilled view, Esc closes the launcher immediately.
+                if self.state.show_help {
+                    self.state.show_help = false;
+                    self.mark_content_dirty();
+                    self.redraw();
+                    return;
+                }
+                if self.state.panel.is_some() {
+                    self.state.panel_back();
+                    self.flush_async_requests();
+                    self.mark_content_dirty();
+                    self.redraw();
+                    return;
+                }
+                if !self.state.armed.is_empty() || self.state.pending_network.is_some() {
+                    self.state.step_back();
+                    self.flush_async_requests();
+                    self.mark_content_dirty();
+                    self.redraw();
+                    return;
+                }
+            }
             self.cancel_repeat();
             self.destroy_window();
             self.state.close();
@@ -47,6 +70,39 @@ impl DaemonApp {
         if ctrl && !alt && matches!(cmd_key, Keysym::slash | Keysym::question) {
             self.state.toggle_help();
             return;
+        }
+        if self.state.pending_network.is_none() && self.state.panel.is_none() && !self.state.show_help {
+            // Direct keyboard mode switching: Alt+1 Search, Alt+2 Commands, Alt+3 Dashboard,
+            // plus Ctrl+Tab cycling Search -> Commands -> Dashboard.
+            if alt && !ctrl {
+                match cmd_key {
+                    Keysym::_1 => {
+                        self.state.start("");
+                        return;
+                    }
+                    Keysym::_2 => {
+                        self.state.start("@");
+                        return;
+                    }
+                    Keysym::_3 => {
+                        self.state.start("dashboard");
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if ctrl && !alt && matches!(cmd_key, Keysym::Tab | Keysym::ISO_Left_Tab) {
+                let next = match (self.state.dashboard(), self.state.controls_root(), shift) {
+                    (false, false, false) => "@",
+                    (false, true, false) => "dashboard",
+                    (true, _, false) => "",
+                    (false, false, true) => "dashboard",
+                    (true, _, true) => "@",
+                    (false, true, true) => "",
+                };
+                self.state.start(next);
+                return;
+            }
         }
         let nav = navigation(cmd_key, ctrl, alt, shift);
         if self.state.show_help {

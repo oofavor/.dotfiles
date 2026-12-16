@@ -20,34 +20,50 @@ impl Renderer {
     ) {
         let t = &state.theme;
         let font = self.sans_family.clone();
+        let mono = self.mono_code_family.clone();
         let y = (SHADOW_PAD_TOP + layout.footer_y) as f32;
         let h = FOOTER_H as f32;
         let cy = y + h * 0.5;
-        let mut left = SHADOW_PAD_X as f32 + 10.;
-        let edge = (SHADOW_PAD_X + layout.sheet_w) as f32 - 10.;
+        let mut left = SHADOW_PAD_X as f32 + 12.;
+        let edge = (SHADOW_PAD_X + layout.sheet_w) as f32 - 12.;
         let mut right = edge;
         let armed = !state.armed.is_empty();
         let prompt = state.pending_network.is_some();
         let panel = state.panel.as_ref();
         let normal = !armed && !prompt && !state.show_help && panel.is_none();
 
-        // Retain full-size hit areas without separate floating button shells.
-        fill_rect(pixmap, scale, SHADOW_PAD_X as f32 + 18., y, layout.sheet_w as f32 - 36., 1., t.fg.alpha(0.06));
+        // Full-span 1px hairline matching the header divider.
+        fill_rect(
+            pixmap,
+            scale,
+            SHADOW_PAD_X as f32 + 1.,
+            y,
+            layout.sheet_w as f32 - 2.,
+            1.,
+            t.fg.alpha(if t.is_light { 0.08 } else { 0.07 }),
+        );
+
         if normal {
+            let show_preview_btn = !state.dashboard()
+                && layout.sheet_w >= MIN_PREVIEW_WIDTH
+                && state.can_preview()
+                && (layout.preview_w > 0
+                    || state.auto_preview_mode()
+                    || state.mode() == Mode::Calc);
             for (icon, target) in [
                 ("help", HitTarget::ToggleHelp),
                 ("vertical_split", HitTarget::TogglePreview),
             ] {
                 let preview = matches!(target, HitTarget::TogglePreview);
-                if preview && (state.dashboard() || layout.sheet_w < MIN_PREVIEW_WIDTH || !state.can_preview()) {
+                if preview && !show_preview_btn {
                     continue;
                 }
                 self.draw_icon_centered(
                     pixmap,
                     scale,
                     icon,
-                    18.,
-                    left + 19.,
+                    17.,
+                    left + 16.,
                     cy,
                     if preview && layout.preview_w > 0 {
                         t.accent
@@ -59,25 +75,27 @@ impl Renderer {
                     LogicalRect {
                         x: left,
                         y,
-                        w: 38.,
+                        w: 32.,
                         h,
                     },
                     target,
                 ));
-                left += 44.;
+                left += 36.;
             }
+            left += 6.;
         }
+
         let primary = state.primary_action_label();
         let mut buttons = Vec::with_capacity(2);
         if state.show_help {
-            buttons.push(("Close", "Ctrl+/", HitTarget::ToggleHelp));
+            buttons.push(("Close", "Esc", HitTarget::ToggleHelp));
         } else if let Some(menu) = panel {
             if menu.confirming {
-                buttons.push(("Cancel", "Ctrl+H", HitTarget::PanelBack));
+                buttons.push(("Cancel", "Esc", HitTarget::PanelBack));
             } else if menu.has_parent() {
-                buttons.push(("Back", "Ctrl+H", HitTarget::PanelBack));
+                buttons.push(("Back", "Esc", HitTarget::PanelBack));
             }
-            buttons.push(("Close menu", crate::state::shortcuts::ACTIONS, HitTarget::TogglePanel));
+            buttons.push(("Close", "Esc", HitTarget::TogglePanel));
         } else {
             if state.armed == "Delete" {
                 buttons.push(("Confirm delete", "Shift+↵", HitTarget::ConfirmDelete));
@@ -85,10 +103,17 @@ impl Renderer {
                 buttons.push((primary.as_str(), "↵", HitTarget::ActivateSelected));
             }
             if armed || prompt {
-                buttons.push(("Cancel", "Ctrl+H", HitTarget::Back));
+                buttons.push(("Cancel", "Esc", HitTarget::Back));
             } else if state.has_actions() {
-                buttons.push(("Actions", crate::state::shortcuts::ACTIONS, HitTarget::TogglePanel));
-            } else if !state.dashboard() && (layout.sheet_w < 520 || !state.input.is_empty())
+                buttons.push((
+                    "Actions",
+                    crate::state::shortcuts::ACTIONS,
+                    HitTarget::TogglePanel,
+                ));
+            } else if primary.is_empty() && state.can_step_back() {
+                buttons.push(("Back", "Ctrl+H", HitTarget::Back));
+            } else if !state.dashboard()
+                && (layout.sheet_w < 540 || !state.input.is_empty())
                 && (state.mode() == Mode::Search || state.controls_root())
             {
                 let label = if state.controls_root() {
@@ -99,23 +124,23 @@ impl Renderer {
                 buttons.push((label, "Tab", HitTarget::ToggleActions));
             }
         }
+
         // Keep both actions clickable on narrow sheets. Drop shortcut caps
         // before shortening a long primary label; never drop Cancel or Actions.
-        let mono = self.mono_code_family.clone();
         let available = right - left - 6.;
         let mut fitted = Vec::with_capacity(2);
         let mut total = 0.;
         for (label, key, target) in buttons {
-            let width = self.measure_text(scale, label, &font, 13., Weight::MEDIUM, None);
+            let width = self.measure_text(scale, label, &font, 12.5, Weight::MEDIUM, None);
             let cap =
-                (self.measure_text(scale, key, &mono, 11., Weight::MEDIUM, None) + 10.).max(20.);
-            total += width + cap + 32.;
+                (self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None) + 10.).max(20.);
+            total += width + cap + 28.;
             fitted.push((label, key, target, width, cap));
         }
         if !fitted.is_empty() {
             let compact = total > available;
             if compact {
-                total = fitted.iter().map(|(_, _, _, w, _)| w + 24.).sum();
+                total = fitted.iter().map(|(_, _, _, w, _)| w + 20.).sum();
             }
             right -= total.min(available);
             let mut x = right;
@@ -123,12 +148,14 @@ impl Renderer {
                 let shortened;
                 let label = if index == 0 && total > available {
                     width -= total - available;
-                    shortened = self.elide_text(scale, label, &font, 13., Weight::MEDIUM, width).0;
+                    shortened = self
+                        .elide_text(scale, label, &font, 12.5, Weight::MEDIUM, width)
+                        .0;
                     shortened.as_str()
                 } else {
                     label
                 };
-                let button_w = width + if compact { 24. } else { cap + 32. };
+                let button_w = width + if compact { 20. } else { cap + 28. };
                 let color = match target {
                     HitTarget::ActivateSelected if armed => t.bar_alert,
                     HitTarget::ActivateSelected => t.fg,
@@ -139,13 +166,13 @@ impl Renderer {
                     scale,
                     label,
                     &font,
-                    13.,
+                    12.5,
                     Weight::MEDIUM,
                     Style::Normal,
                     None,
                     color,
-                    x + 12.,
-                    cy - 8.,
+                    x + 10.,
+                    cy - 7.5,
                     width + 2.,
                     true,
                 );
@@ -153,15 +180,15 @@ impl Renderer {
                     self.draw_keycap_mono(
                         pixmap,
                         scale,
-                        x + width + 20.,
+                        x + width + 18.,
                         cy - 10.,
                         cap,
                         20.,
-                        6.,
+                        5.5,
                         t.fg.alpha(0.065),
-                        t.fg.alpha(0.10),
+                        t.fg.alpha(0.11),
                         key,
-                        11.,
+                        10.5,
                         t.dim,
                     );
                 }
@@ -178,6 +205,9 @@ impl Renderer {
             }
             right -= 10.;
         }
+
+        // Render left contextual hints using the EXACT same neutral keycap system,
+        // and cleanly drop hints that do not fit (never truncate to "Spac...").
         let hint = if state.show_help {
             let (rows, columns) = layout.help_grid();
             if state.help_bindings().len() > rows * columns {
@@ -188,23 +218,80 @@ impl Renderer {
         } else {
             state.footer_hint()
         };
-        if !hint.is_empty() && right > left {
-            let (text, _) = self.elide_text(scale, &hint, &font, 12., Weight::NORMAL, right - left);
-            self.draw_text(
-                pixmap,
-                scale,
-                &text,
-                &font,
-                12.,
-                Weight::NORMAL,
-                Style::Normal,
-                None,
-                if armed { t.bar_alert } else { t.dim },
-                left,
-                cy - 7.5,
-                right - left,
-                true,
-            );
+        if !hint.is_empty() && right > left + 24. {
+            let mut hx = left;
+            for (seg_idx, segment) in hint.split(" · ").enumerate() {
+                let seg = segment.trim();
+                if seg.is_empty() {
+                    continue;
+                }
+                let gap = if seg_idx > 0 { 12. } else { 0. };
+                if let Some((key, label)) = seg.split_once("  ") {
+                    let key = key.trim();
+                    let label = label.trim();
+                    let cap = (self.measure_text(scale, key, &mono, 10.5, Weight::MEDIUM, None)
+                        + 10.)
+                        .max(20.);
+                    let lw = self.measure_text(scale, label, &font, 12., Weight::NORMAL, None);
+                    let need = gap + cap + 7. + lw;
+                    if hx + need > right {
+                        break;
+                    }
+                    hx += gap;
+                    self.draw_keycap_mono(
+                        pixmap,
+                        scale,
+                        hx,
+                        cy - 10.,
+                        cap,
+                        20.,
+                        5.5,
+                        t.fg.alpha(0.065),
+                        t.fg.alpha(0.11),
+                        key,
+                        10.5,
+                        t.dim,
+                    );
+                    self.draw_text(
+                        pixmap,
+                        scale,
+                        label,
+                        &font,
+                        12.,
+                        Weight::NORMAL,
+                        Style::Normal,
+                        None,
+                        if armed { t.bar_alert } else { t.dim },
+                        hx + cap + 7.,
+                        cy - 7.5,
+                        lw + 2.,
+                        false,
+                    );
+                    hx += cap + 7. + lw;
+                } else {
+                    let lw = self.measure_text(scale, seg, &font, 12., Weight::NORMAL, None);
+                    if hx + gap + lw > right {
+                        break;
+                    }
+                    hx += gap;
+                    self.draw_text(
+                        pixmap,
+                        scale,
+                        seg,
+                        &font,
+                        12.,
+                        Weight::NORMAL,
+                        Style::Normal,
+                        None,
+                        if armed { t.bar_alert } else { t.dim },
+                        hx,
+                        cy - 7.5,
+                        lw + 2.,
+                        false,
+                    );
+                    hx += lw;
+                }
+            }
         }
         if let Some(panel) = panel {
             self.draw_action_panel(pixmap, hits, panel, t, layout, scale, frame);

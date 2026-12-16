@@ -238,9 +238,16 @@ impl LauncherState {
             return;
         }
         let item = &self.items[self.selected];
+        let primary_icon = match &item.action {
+            ItemAction::CopyValue(_) | ItemAction::ClipEntry { .. } => "content_copy",
+            ItemAction::RunShell(_) => "play_arrow",
+            ItemAction::AppendNote(_) => "edit_note",
+            ItemAction::System { .. } | ItemAction::QsCall { .. } => "bolt",
+            _ => "open_in_new",
+        };
         let mut primary = Choice::new(
             self.primary_action_label(),
-            "keyboard_return",
+            primary_icon,
             Operation::Primary,
         );
         primary.danger = item.confirm;
@@ -369,7 +376,7 @@ impl LauncherState {
                         Operation::Spawn(vec!["xdg-open".into(), parent_dir]),
                     ));
                 }
-                rows.push(Choice::copy("Copy Path", path));
+                rows.push(Choice::copy("Copy Path", path).shortcut("Ctrl+Y"));
                 if rel_path != path {
                     rows.push(Choice::copy("Copy Relative Path", rel_path));
                 }
@@ -382,22 +389,26 @@ impl LauncherState {
                         Operation::Notice(NoticeOp::Invoke(action.id.clone())),
                     ));
                 }
-                rows.push(Choice::new(
-                    "Copy Text",
-                    "content_copy",
-                    Operation::Notice(NoticeOp::Copy),
-                ));
-                rows.push(Choice::new(
-                    "Dismiss",
-                    "notifications_off",
-                    Operation::Notice(NoticeOp::Dismiss),
-                ));
+                rows.push(
+                    Choice::new("Copy Text", "content_copy", Operation::Notice(NoticeOp::Copy))
+                        .shortcut("Ctrl+Y"),
+                );
+                rows.push(
+                    Choice::new(
+                        "Dismiss",
+                        "notifications_off",
+                        Operation::Notice(NoticeOp::Dismiss),
+                    )
+                    .shortcut("Del"),
+                );
             }
             ItemAction::RunShell(cmd) => {
                 rows.push(alternate("Run in Background", "play_arrow"));
-                rows.push(Choice::copy("Copy Command", cmd));
+                rows.push(Choice::copy("Copy Command", cmd).shortcut("Ctrl+Y"));
             }
-            ItemAction::AppendNote(note) => rows.push(Choice::copy("Copy Note", note)),
+            ItemAction::AppendNote(note) => {
+                rows.push(Choice::copy("Copy Note", note).shortcut("Ctrl+Y"));
+            }
             ItemAction::EnterPrefix(prefix) => {
                 // Use the same Control paths as the keyboard, including the password
                 // prompt and device discovery lifecycle.

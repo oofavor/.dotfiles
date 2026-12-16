@@ -1,8 +1,7 @@
 use super::Renderer;
 use super::layout::{INPUT_H, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout};
 use super::primitives::{
-    blit_image_fit, draw_icon_tile, fill_rect, fill_rounded_rect, semantic_icon_tile,
-    stroke_rounded_rect,
+    blit_image_fit, draw_icon_tile, fill_rect, fill_rounded_rect, stroke_rounded_rect,
 };
 use crate::config::Rgba;
 use crate::state::{ItemAction, ItemKind, LauncherItem, LauncherState};
@@ -473,7 +472,13 @@ impl Renderer {
                 inner_w - 18.0,
                 max_lines,
             );
-            let meta = format!("{} chars · #{} · ↵ copy", raw.chars().count(), item.clip_id);
+            let chars = raw.chars().count();
+            let lines = raw.lines().count().max(1);
+            let meta = if lines > 1 {
+                format!("{chars} chars · {lines} lines")
+            } else {
+                format!("{chars} chars")
+            };
             self.draw_text(
                 pm,
                 scale,
@@ -563,22 +568,6 @@ impl Renderer {
             inner_w - 24.0,
             false,
         );
-        cy += card_h + 14.0;
-        self.draw_text(
-            pm,
-            scale,
-            "Enter  Copy result",
-            &mono,
-            11.0,
-            Weight::NORMAL,
-            Style::Normal,
-            None,
-            t.dim,
-            inner_x,
-            cy,
-            inner_w,
-            true,
-        );
     }
 
     fn draw_preview_notice(
@@ -591,7 +580,6 @@ impl Renderer {
     ) {
         let t = &state.theme;
         let sans = self.sans_family.clone();
-        let mono = self.mono_code_family.clone();
         let PreviewArea {
             inner_x,
             inner_w,
@@ -605,7 +593,7 @@ impl Renderer {
                 scale,
                 "Notification details are hidden while screen sharing.",
                 &sans,
-                12.0,
+                12.5,
                 t.dim,
                 inner_x,
                 cy + 20.0,
@@ -613,8 +601,18 @@ impl Renderer {
                 3,
             );
         } else {
-            let meta = if item.badge.is_empty() {
+            let unread = item.badge.eq_ignore_ascii_case("Unread");
+            let mut mx = inner_x;
+            let mut mw = inner_w;
+            if unread {
+                super::primitives::fill_circle(pm, scale, mx + 3.0, cy + 7.5, 2.8, t.accent);
+                mx += 12.0;
+                mw -= 12.0;
+            }
+            let meta = if unread || item.badge.is_empty() {
                 item.detail.clone()
+            } else if item.detail.is_empty() {
+                item.badge.clone()
             } else {
                 format!("{} · {}", item.detail, item.badge)
             };
@@ -623,53 +621,47 @@ impl Renderer {
                     pm,
                     scale,
                     &meta,
-                    &mono,
-                    11.0,
+                    &sans,
+                    11.5,
                     Weight::MEDIUM,
                     Style::Normal,
                     None,
-                    t.accent,
-                    inner_x,
+                    t.dim,
+                    mx,
                     cy,
-                    inner_w,
+                    mw,
                     true,
                 );
-                cy += 18.0;
+                cy += 22.0;
             }
             cy = self.draw_wrapped_text(
                 pm,
                 scale,
                 &item.name,
                 &sans,
-                13.5,
+                14.5,
                 t.text_strong,
                 inner_x,
                 cy,
                 inner_w,
                 3,
             );
-            cy += 8.0;
+            cy += 10.0;
             if !item.body.is_empty() {
-                let rem_lines = ((max_y - cy - 26.0) / 16.0).floor().max(1.0) as usize;
+                let rem_lines = ((max_y - cy) / 18.5).floor().max(1.0) as usize;
                 self.draw_wrapped_text(
-                    pm, scale, &item.body, &sans, 12.0, t.dim, inner_x, cy, inner_w, rem_lines,
+                    pm,
+                    scale,
+                    &item.body,
+                    &sans,
+                    12.5,
+                    t.fg.alpha(0.84),
+                    inner_x,
+                    cy,
+                    inner_w,
+                    rem_lines,
                 );
             }
-            self.draw_text(
-                pm,
-                scale,
-                "↵ open · Tab actions · Del dismiss",
-                &mono,
-                10.5,
-                Weight::NORMAL,
-                Style::Normal,
-                None,
-                t.dim,
-                inner_x,
-                max_y - 14.0,
-                inner_w,
-                true,
-            );
         }
     }
 
@@ -713,8 +705,16 @@ impl Renderer {
             blit_image_fit(pm, scale, &img, inner_x, cy, 36.0, 36.0);
             cy += 46.0;
         } else {
-            let (tile_bg, tile_border, glyph_col) = semantic_icon_tile(item, t.is_light, false);
-            draw_icon_tile(pm, scale, inner_x, cy, 34.0, tile_bg, tile_border);
+            let glyph_col = if item.confirm { t.bar_alert } else { t.accent };
+            draw_icon_tile(
+                pm,
+                scale,
+                inner_x,
+                cy,
+                34.0,
+                t.fg.alpha(0.06),
+                Some(t.fg.alpha(0.10)),
+            );
             self.draw_icon_centered(
                 pm,
                 scale,
@@ -733,7 +733,7 @@ impl Renderer {
             scale,
             &title,
             &sans,
-            14.0,
+            14.5,
             t.text_strong,
             inner_x,
             cy,
@@ -770,40 +770,30 @@ impl Renderer {
             && !cmd.is_empty()
             && cy + 36.0 < max_y
         {
-            fill_rounded_rect(pm, scale, inner_x, cy, inner_w, 42.0, 5.5, t.fg.alpha(0.05));
+            fill_rounded_rect(pm, scale, inner_x, cy, inner_w, 42.0, 6.0, t.fg.alpha(0.045));
+            stroke_rounded_rect(
+                pm,
+                scale,
+                inner_x + 0.5,
+                cy + 0.5,
+                inner_w - 1.0,
+                41.0,
+                5.5,
+                1.0,
+                t.fg.alpha(0.08),
+            );
             self.draw_wrapped_text(
                 pm,
                 scale,
                 &cmd,
                 &mono,
                 11.0,
-                t.fg.alpha(0.85),
-                inner_x + 8.0,
-                cy + 7.0,
-                inner_w - 16.0,
+                t.fg.alpha(0.86),
+                inner_x + 9.0,
+                cy + 8.0,
+                inner_w - 18.0,
                 2,
             );
         }
-
-        let hint = if state.has_actions() {
-            &format!("↵ run · {} actions · Ctrl+Y copy", crate::state::shortcuts::ACTIONS)
-        } else {
-            "↵ open · Ctrl+Y copy"
-        };
-        self.draw_text(
-            pm,
-            scale,
-            hint,
-            &mono,
-            10.5,
-            Weight::NORMAL,
-            Style::Normal,
-            None,
-            t.dim,
-            inner_x,
-            max_y - 14.0,
-            inner_w,
-            true,
-        );
     }
 }

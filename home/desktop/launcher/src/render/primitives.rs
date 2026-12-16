@@ -8,6 +8,7 @@ use tiny_skia::{
     Transform,
 };
 
+#[allow(dead_code)]
 pub(super) fn semantic_icon_tile(
     item: &LauncherItem,
     is_light: bool,

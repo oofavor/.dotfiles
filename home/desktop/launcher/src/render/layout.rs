@@ -10,7 +10,7 @@ pub const MIN_PREVIEW_WIDTH: i32 = 560;
 pub(super) const INPUT_H: i32 = 66;
 pub(super) const FOOTER_H: i32 = 48;
 pub(super) const FIRST_HEADER_H: i32 = 26;
-pub(super) const SUB_HEADER_H: i32 = 26;
+pub(super) const SUB_HEADER_H: i32 = 30;
 pub(super) const LIST_BOTTOM_PAD: i32 = 8;
 pub(super) const LIST_TOP_PAD: i32 = 6;
 
@@ -50,6 +50,7 @@ pub enum HitTarget {
     ActivateSelected,
     ConfirmDelete,
     ToggleActions,
+    SwitchMode(&'static str),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -94,10 +95,10 @@ impl SheetLayout {
     }
 
     pub fn help_grid(&self) -> (usize, usize) {
-        let height = (self.footer_y - INPUT_H - 2 - 24).max(120);
+        let height = (self.footer_y - INPUT_H - 2 - 20).max(120);
         (
-            ((height - 42) / 23).max(1) as usize,
-            if self.sheet_w >= 656 { 2 } else { 1 },
+            ((height - 8) / 26).max(1) as usize,
+            if self.sheet_w >= 640 { 2 } else { 1 },
         )
     }
 
@@ -136,7 +137,7 @@ fn group_title(state: &LauncherState, item: &LauncherItem) -> &'static str {
     } else if item.kind == ItemKind::Window {
         "Open Windows"
     } else {
-        "Suggestions"
+        "Applications"
     }
 }
 
@@ -175,7 +176,7 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
         return 60;
     }
     // Keep Home, results and Dashboard stationary. The Commands directory
-    // reserves nine compact rows plus four group headers even while filtering.
+    // reserves nine compact rows plus group headers even while filtering.
     let max_body = if state.controls_root() {
         LIST_TOP_PAD + FIRST_HEADER_H + 3 * SUB_HEADER_H + 9 * 36 + LIST_BOTTOM_PAD
     } else {
@@ -206,7 +207,12 @@ pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> Sh
     // A preview divides the existing sheet; it never resizes the surface.
     let sheet_w = (screen_w - 32).clamp(320, 760);
     let preview_w = if preview && sheet_w >= MIN_PREVIEW_WIDTH {
-        (sheet_w as f32 * 0.41).round() as i32
+        let ratio = match state.mode() {
+            Mode::Files => 0.52,
+            Mode::Clip => 0.48,
+            _ => 0.44,
+        };
+        (sheet_w as f32 * ratio).round() as i32
     } else {
         0
     };

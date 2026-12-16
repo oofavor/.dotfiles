@@ -110,6 +110,7 @@ impl DaemonApp {
                 }
             }
             HitTarget::ToggleActions => self.state.toggle_actions(),
+            HitTarget::SwitchMode(mode) => self.state.start(mode),
         }
         self.flush_async_requests();
         if !self.state.open {

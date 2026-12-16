@@ -4,8 +4,7 @@ use super::layout::{
     SHADOW_PAD_TOP, SHADOW_PAD_X, SUB_HEADER_H, SheetLayout,
 };
 use super::primitives::{
-    blit_image_fit, draw_icon_tile, fill_circle, fill_rounded_rect, semantic_icon_tile,
-    stroke_rounded_rect,
+    blit_image_fit, draw_icon_tile, fill_circle, fill_rounded_rect, stroke_rounded_rect,
 };
 use crate::config::Rgba;
 use crate::state::{ItemAction, ItemKind, LauncherItem, LauncherState, Mode};
@@ -89,7 +88,7 @@ impl Renderer {
             let has_scroll = state.items.len() > layout.max_rows;
             let pill_x = ox + 8.0;
             let pill_w = if has_scroll {
-                list_w - 20.0
+                list_w - 24.0
             } else {
                 list_w - 16.0
             };
@@ -134,18 +133,24 @@ impl Renderer {
                         } else {
                             SUB_HEADER_H as f32
                         };
+                        let label_y = if *is_first {
+                            y + (hh - 16.) * 0.5
+                        } else {
+                            // Extra top space groups the header with the rows below it.
+                            y + hh - 19.0
+                        };
                         self.draw_text(
                             pixmap,
                             scale,
                             title,
                             &sans,
-                            12.5,
+                            12.0,
                             Weight::MEDIUM,
                             Style::Normal,
                             None,
                             t.dim,
                             ox + 18.,
-                            y + (hh - 16.) * 0.5,
+                            label_y,
                             list_w - 36.,
                             true,
                         );
@@ -210,6 +215,7 @@ impl Renderer {
                             lx,
                             rx,
                             is_selected,
+                            is_danger,
                             scale,
                         );
 
@@ -241,18 +247,18 @@ impl Renderer {
                 };
                 let thumb_y = track_top + frac * (track_h - thumb_h);
                 let thumb_col = if t.is_light {
-                    Rgba::new(0, 0, 0, 52)
+                    Rgba::new(0, 0, 0, 48)
                 } else {
-                    Rgba::new(255, 255, 255, 52)
+                    Rgba::new(255, 255, 255, 48)
                 };
                 fill_rounded_rect(
                     pixmap,
                     scale,
-                    ox + list_w - 7.0,
+                    ox + list_w - 6.5,
                     thumb_y,
-                    3.0,
+                    2.5,
                     thumb_h,
-                    1.5,
+                    1.25,
                     thumb_col,
                 );
             }
@@ -455,22 +461,29 @@ impl Renderer {
         } else if let Some(img) = state.apps.get_icon(&item.app_icon) {
             blit_image_fit(pixmap, scale, &img, icon_x, icon_y, icon_sz, icon_sz);
         } else {
-            if !is_danger && !item.confirm {
-                self.draw_icon_centered(pixmap, scale, item.fallback_icon(), 20.,
-                    icon_x + icon_sz * 0.5, icon_y + icon_sz * 0.5,
-                    if item.active || is_selected { t.accent } else { t.fg });
-                return lx;
-            }
-            let (bg, border, color) = semantic_icon_tile(item, t.is_light, is_danger);
-            draw_icon_tile(pixmap, scale, icon_x, icon_y, icon_sz, bg, border);
+            let icon_col = if is_danger {
+                t.bar_alert
+            } else if item.confirm {
+                if is_selected {
+                    t.bar_alert
+                } else {
+                    t.bar_alert.alpha(0.76)
+                }
+            } else if is_selected {
+                t.accent
+            } else if item.active {
+                t.fg
+            } else {
+                t.fg.alpha(0.78)
+            };
             self.draw_icon_centered(
                 pixmap,
                 scale,
                 item.fallback_icon(),
-                16.,
+                20.0,
                 icon_x + icon_sz * 0.5,
                 icon_y + icon_sz * 0.5,
-                color,
+                icon_col,
             );
         }
         lx
@@ -524,44 +537,74 @@ impl Renderer {
             rx -= width + 10.;
         } else {
             let sans = self.sans_family.clone();
-            let metadata: &str = match item.kind {
-                ItemKind::App | ItemKind::Command if uniform_kind => "",
-                ItemKind::App | ItemKind::Command | ItemKind::Run => item.kind_label(),
-                ItemKind::Mode if state.mode() == Mode::Search && item.destination().is_some() => "Control",
-                ItemKind::Mode if state.mode() == Mode::Search => "Command",
-                ItemKind::Mode if item.badge.is_empty() => item.kind_label(),
-                ItemKind::Window | ItemKind::Setting | ItemKind::Notice => &item.badge,
-                ItemKind::Clip if item.badge.starts_with('✓') => &item.badge,
-                ItemKind::Scheme if item.active => &item.badge,
-                ItemKind::Mode => &item.badge,
-                _ => "",
+            let is_notice_unread =
+                item.kind == ItemKind::Notice && item.badge.eq_ignore_ascii_case("Unread");
+            if is_notice_unread {
+                fill_circle(pixmap, scale, rx - 4.0, ry + row_h * 0.5, 2.8, t.accent);
+                rx -= 14.0;
+            }
+            let in_control_sub = state.mode() == Mode::Controls && !state.controls_root();
+            let metadata: &str = if is_notice_unread {
+                ""
+            } else {
+                match item.kind {
+                    // Never repeat "Application" down the right column.
+                    ItemKind::App => "",
+                    ItemKind::Command if uniform_kind || in_control_sub => "",
+                    ItemKind::Command | ItemKind::Run => item.kind_label(),
+                    ItemKind::Mode if state.mode() == Mode::Search && item.destination().is_some() => "Control",
+                    ItemKind::Mode if state.mode() == Mode::Search => "Command",
+                    ItemKind::Mode if in_control_sub => "",
+                    ItemKind::Mode if item.badge.is_empty() => item.kind_label(),
+                    ItemKind::Setting
+                        if in_control_sub
+                            && item.badge.len() <= 3
+                            && item.badge.chars().all(|c| c.is_ascii_lowercase()) =>
+                    {
+                        ""
+                    }
+                    ItemKind::Window | ItemKind::Setting | ItemKind::Notice => &item.badge,
+                    ItemKind::Clip if item.badge.starts_with('✓') => &item.badge,
+                    ItemKind::Scheme if item.active => &item.badge,
+                    ItemKind::Mode => &item.badge,
+                    _ => "",
+                }
+            };
+            let is_trigger = state.controls_root() && metadata.starts_with('@');
+            let (m_fam, m_sz) = if is_trigger {
+                (&mono, 11.5)
+            } else {
+                (&sans, 12.5)
             };
             let (right_label, rw) = self.elide_text(
                 scale,
                 metadata,
-                &sans,
-                13.,
+                m_fam,
+                m_sz,
                 Weight::NORMAL,
                 (rx - lx).max(0.) * 0.32,
             );
             if !right_label.is_empty() {
                 let rl_x = rx - rw;
+                let m_lh = (m_sz * 1.25).round();
                 self.draw_text(
                     pixmap,
                     scale,
                     &right_label,
-                    &sans,
-                    13.0,
+                    m_fam,
+                    m_sz,
                     Weight::NORMAL,
                     Style::Normal,
                     None,
                     if is_selected {
                         t.dim.mix(t.fg, 0.25)
+                    } else if is_trigger {
+                        t.dim.alpha(0.76)
                     } else {
                         t.dim
                     },
                     rl_x,
-                    ry + (row_h - 16.0) * 0.5,
+                    ry + (row_h - m_lh) * 0.5,
                     rw + 2.0,
                     false,
                 );
@@ -572,7 +615,18 @@ impl Renderer {
             {
                 let bar_w = 88.0;
                 let bar_x = rx - bar_w;
-                Self::draw_level_track(pixmap, scale, t, bar_x, ry, bar_w, row_h, value, dimmed, is_selected);
+                Self::draw_level_track(
+                    pixmap,
+                    scale,
+                    t,
+                    bar_x,
+                    ry,
+                    bar_w,
+                    row_h,
+                    value as f32,
+                    dimmed,
+                    is_selected,
+                );
                 if matches!(item.action, ItemAction::AdjustLevel { .. }) {
                     hits.targets.push((
                         LogicalRect {
@@ -608,17 +662,15 @@ impl Renderer {
         lx: f32,
         rx: f32,
         is_selected: bool,
+        is_danger: bool,
         scale: f32,
     ) {
         let t = &state.theme;
         let sans = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
-        // A shared status column leaves a predictable scan line for each row.
-        let status_x = (state.controls_root()
-            && item.kind == ItemKind::Mode
-            && item.connector().is_some()
-            && list_w >= 460.0)
-            .then_some(ox + (list_w * 0.39).clamp(192.0, 248.0));
+        // A shared status column aligns every row in Commands root cleanly on one scan line.
+        let status_x = (state.controls_root() && list_w >= 460.0)
+            .then_some(ox + (list_w * 0.36).clamp(184.0, 240.0));
         let text_max_w = (status_x.map_or(rx, |x| x - 20.0) - lx).max(52.0);
         if item.kind == ItemKind::Notice && !item.body.is_empty() {
             let (t1, t1_w) =
@@ -689,7 +741,9 @@ impl Renderer {
             } else {
                 (&sans, 15., Weight::MEDIUM)
             };
-            let t_col = if item.kind == ItemKind::Hint {
+            let t_col = if is_danger {
+                t.bar_alert
+            } else if item.kind == ItemKind::Hint {
                 t.dim
             } else if is_selected {
                 t.text_strong
@@ -715,7 +769,13 @@ impl Renderer {
                 false,
             );
 
-            let subtitle = if item.kind == ItemKind::App {
+            let subtitle = if is_danger {
+                if state.armed == "Delete" {
+                    "Press Shift+Enter again to delete".to_string()
+                } else {
+                    "Press Enter again to confirm".to_string()
+                }
+            } else if item.kind == ItemKind::App {
                 String::new()
             } else if item.kind == ItemKind::Sum && !item.detail.is_empty() {
                 format!("= {}", item.detail)
@@ -725,13 +785,25 @@ impl Renderer {
                     .unwrap_or(&item.detail)
                     .trim_end_matches(" · ")
                     .to_string()
+            } else if state.mode() == Mode::Controls
+                && !state.controls_root()
+                && item.kind == ItemKind::Command
+                && item.detail.len() <= 3
+                && item.detail.chars().all(|c| c.is_ascii_lowercase())
+            {
+                // Suppress cryptic single/short-letter filter aliases (p, l, s, off, out).
+                String::new()
             } else {
                 item.detail.clone()
             };
             let mut badge_x = lx + title_w + 13.;
             if !subtitle.is_empty() && !subtitle.eq_ignore_ascii_case(&title) {
-                let sub_x = status_x.unwrap_or(badge_x);
-                if status_x.is_some() && item.active {
+                let sub_x = if is_danger {
+                    badge_x
+                } else {
+                    status_x.unwrap_or(badge_x)
+                };
+                if !is_danger && status_x.is_some() && item.active {
                     let dot = if item.connector() == Some("notifications") {
                         t.accent
                     } else if t.is_light {
@@ -743,18 +815,19 @@ impl Renderer {
                 }
                 let sub_avail = rx - sub_x;
                 if sub_avail >= 24.0 {
-                    let (s_fam, s_sz): (&str, f32) = if matches!(
-                        item.kind,
-                        ItemKind::Sum
-                            | ItemKind::File
-                            | ItemKind::Tmux
-                            | ItemKind::Project
-                            | ItemKind::Ssh
-                            | ItemKind::Tailnet
-                    ) {
+                    let (s_fam, s_sz): (&str, f32) = if !is_danger
+                        && matches!(
+                            item.kind,
+                            ItemKind::Sum
+                                | ItemKind::File
+                                | ItemKind::Tmux
+                                | ItemKind::Project
+                                | ItemKind::Ssh
+                                | ItemKind::Tailnet
+                        ) {
                         (&mono, 11.5)
                     } else {
-                        (&sans, 13.0)
+                        (&sans, 12.5)
                     };
                     let (elided_sub, sub_w) =
                         self.elide_text(scale, &subtitle, s_fam, s_sz, Weight::NORMAL, sub_avail);
@@ -769,7 +842,11 @@ impl Renderer {
                         Weight::NORMAL,
                         Style::Normal,
                         None,
-                        t.dim,
+                        if is_danger {
+                            t.bar_alert.alpha(0.86)
+                        } else {
+                            t.dim
+                        },
                         sub_x,
                         ry + (row_h - s_lh) * 0.5,
                         sub_avail,
@@ -793,8 +870,8 @@ impl Renderer {
                         width,
                         20.,
                         6.,
-                        t.fg.alpha(0.10),
-                        t.fg.alpha(0.),
+                        t.fg.alpha(0.08),
+                        t.fg.alpha(0.13),
                         &item.badge,
                         11.,
                         t.dim,
@@ -806,11 +883,22 @@ impl Renderer {
 }
 
 impl Renderer {
-    pub(super) fn draw_level_track(pixmap: &mut Pixmap, scale: f32, t: &crate::config::Theme,
-        bar_x: f32, ry: f32, bar_w: f32, row_h: f32, value: u8, dimmed: bool, is_selected: bool) {
-        let bar_h = 3.0;
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_level_track(
+        pixmap: &mut Pixmap,
+        scale: f32,
+        t: &crate::config::Theme,
+        bar_x: f32,
+        ry: f32,
+        bar_w: f32,
+        row_h: f32,
+        value: f32,
+        dimmed: bool,
+        is_selected: bool,
+    ) {
+        let bar_h = 3.5;
         let bar_y = ry + (row_h - bar_h) * 0.5;
-        let frac = (value as f32 / 100.0).clamp(0.0, 1.0);
+        let frac = (value / 100.0).clamp(0.0, 1.0);
         let fill_w = (bar_w * frac).clamp(0.0, bar_w);
         fill_rounded_rect(
             pixmap,
@@ -819,7 +907,7 @@ impl Renderer {
             bar_y,
             bar_w,
             bar_h,
-            1.5,
+            1.75,
             t.fg.alpha(if is_selected { 0.16 } else { 0.10 }),
         );
         if fill_w > 0.5 {
@@ -828,11 +916,11 @@ impl Renderer {
             } else if is_selected {
                 t.accent
             } else {
-                t.accent.alpha(0.78)
+                t.accent.alpha(0.80)
             };
-            fill_rounded_rect(pixmap, scale, bar_x, bar_y, fill_w, bar_h, 1.5, fill_col);
+            fill_rounded_rect(pixmap, scale, bar_x, bar_y, fill_w, bar_h, 1.75, fill_col);
         }
-        let thumb_w = if is_selected { 12. } else { 9. };
+        let thumb_w = if is_selected { 12. } else { 9.5 };
         let thumb_h = thumb_w;
         let thumb_x =
             (bar_x + fill_w - thumb_w * 0.5).clamp(bar_x, bar_x + bar_w - thumb_w);

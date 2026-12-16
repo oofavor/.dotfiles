@@ -3,7 +3,7 @@ use crate::state::LauncherState;
 use std::time::Instant;
 
 fn ease(elapsed: f32, duration: f32) -> f32 {
-    1. - (1. - (elapsed / duration).clamp(0., 1.)).powi(3)
+    1. - (1. - (elapsed / duration).clamp(0., 1.)).powi(4)
 }
 
 #[derive(Default)]
@@ -19,7 +19,7 @@ impl Slide {
     }
 
     fn update(&mut self, ms: f32, target: f32, duration: f32, snap: bool) -> f32 {
-        if snap || self.to != target {
+        if snap || (self.to - target).abs() > 0.001 {
             self.from = if snap {
                 target
             } else {
@@ -40,6 +40,11 @@ pub struct Frame {
     pub opacity: f32,
     pub lift: i32,
     pub panel_offset: f32,
+    pub panel_alpha: f32,
+    pub help_offset: f32,
+    pub help_alpha: f32,
+    pub vol_level: f32,
+    pub bri_level: f32,
     pub offset: f32,
     pub moving: bool,
     pub pulse: bool,
@@ -55,6 +60,11 @@ impl Default for Frame {
             opacity: 1.,
             lift: 0,
             panel_offset: 0.,
+            panel_alpha: 1.,
+            help_offset: 0.,
+            help_alpha: 1.,
+            vol_level: -1.,
+            bri_level: -1.,
             offset: 0.,
             moving: false,
             pulse: false,
@@ -68,6 +78,8 @@ pub struct Motion {
     selection: Slide,
     hover: Slide,
     clear: Slide,
+    vol: Slide,
+    bri: Slide,
     hovered: Option<usize>,
     view: String,
     query: String,
@@ -76,6 +88,7 @@ pub struct Motion {
     distance: f32,
     caret_start: f32,
     panel_start: Option<f32>,
+    help_start: Option<f32>,
 }
 
 impl Motion {
@@ -113,35 +126,53 @@ impl Motion {
         let cursor = if let Some(panel) = &state.panel {
             let opened = *self.panel_start.get_or_insert(ms);
             if !reduced {
-                f.panel_offset = (4. * (1. - ease(ms - opened, 100.))).round();
+                let p = ease(ms - opened, 110.);
+                f.panel_offset = (6. * (1. - p)).round();
+                f.panel_alpha = 0.25 + 0.75 * p;
             }
             panel.query.len()
         } else if state.pending_network.is_some() {
             state.password_cursor
+        } else if state.show_help {
+            let opened = *self.help_start.get_or_insert(ms);
+            if !reduced {
+                let p = ease(ms - opened, 110.);
+                f.help_offset = (5. * (1. - p)).round();
+                f.help_alpha = 0.25 + 0.75 * p;
+            }
+            state.help_query.len()
         } else {
             state.cursor
         };
         if state.panel.is_none() {
             self.panel_start = None;
         }
-        if typing || nav || self.cursor != cursor || self.panel_start == Some(ms) {
+        if !state.show_help {
+            self.help_start = None;
+        }
+        if typing
+            || nav
+            || self.cursor != cursor
+            || self.panel_start == Some(ms)
+            || self.help_start == Some(ms)
+        {
             self.cursor = cursor;
             self.caret_start = ms;
         }
         // Only translate new content. Never resample glyphs or blend two result lists.
-        f.offset = (self.distance * (1. - ease(ms - self.changed, 100.))).round();
-        let open = if reduced { 1. } else { ease(ms, 100.) };
-        f.opacity = 1. - 0.58 * (1. - open);
+        f.offset = (self.distance * (1. - ease(ms - self.changed, 105.))).round();
+        let open = if reduced { 1. } else { ease(ms, 115.) };
+        f.opacity = 1. - 0.55 * (1. - open);
         if !reduced {
-            f.lift = (4. * (1. - open)).round() as i32;
+            f.lift = (5. * (1. - open)).round() as i32;
             // Stop waking a static Wayland surface after five idle cycles.
             f.pulse = ms - self.caret_start < 5000.;
             if f.pulse {
                 f.caret =
-                    0.62 + 0.38 * ((ms - self.caret_start) * std::f32::consts::TAU / 1000.).cos();
+                    0.58 + 0.42 * ((ms - self.caret_start) * std::f32::consts::TAU / 1050.).cos();
             }
         }
-        if state.show_help {
+        if state.dashboard() && state.panel.is_none() && !state.show_help {
             f.caret = 0.;
             f.pulse = false;
         }
@@ -150,27 +181,36 @@ impl Motion {
             || typing
             || reduced
             || !state.armed.is_empty()
-            || (self.selection.to - position).abs() > 100.;
-        f.selection = self.selection.update(ms, position, 75., snap) - position;
+            || (self.selection.to - position).abs() > 140.;
+        f.selection = self.selection.update(ms, position, 85., snap) - position;
         if self.hovered != state.hovered_row {
             self.hovered = state.hovered_row;
             self.hover = Slide::default();
         }
         f.hover = self
             .hover
-            .update(ms, 1., 60., first || reduced || self.hovered.is_none());
+            .update(ms, 1., 65., first || reduced || self.hovered.is_none());
         f.clear = self.clear.update(
             ms,
             if state.input.is_empty() { 0. } else { 1. },
-            100.,
+            95.,
             first || reduced,
         );
+        let vol_target = state.levels.volume as f32;
+        let bri_target = state.levels.brightness as f32;
+        f.vol_level = self.vol.update(ms, vol_target, 90., first || reduced);
+        f.bri_level = self.bri.update(ms, bri_target, 90., first || reduced);
         f.moving = open < 1.
             || f.offset != 0.
             || f.panel_offset != 0.
+            || f.panel_alpha < 0.999
+            || f.help_offset != 0.
+            || f.help_alpha < 0.999
             || f.selection.abs() > 0.01
             || f.hover < 1.
-            || f.clear != self.clear.to;
+            || (f.clear - self.clear.to).abs() > 0.001
+            || (f.vol_level - vol_target).abs() > 0.05
+            || (f.bri_level - bri_target).abs() > 0.05;
         f
     }
 }
