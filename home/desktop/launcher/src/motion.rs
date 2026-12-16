@@ -141,7 +141,7 @@ impl Motion {
                     0.62 + 0.38 * ((ms - self.caret_start) * std::f32::consts::TAU / 1000.).cos();
             }
         }
-        if state.normal_mode() || state.show_help {
+        if state.show_help {
             f.caret = 0.;
             f.pulse = false;
         }

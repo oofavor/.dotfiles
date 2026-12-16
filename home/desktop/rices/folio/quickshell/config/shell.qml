@@ -8,7 +8,6 @@ import qs.modules.background
 import qs.modules.bar
 import qs.modules.lock
 import qs.modules.panels
-import qs.modules.notifications
 import qs.modules.osd
 import qs.modules.power
 
@@ -31,10 +30,6 @@ ShellRoot {
                 modelData: perScreen.modelData
             }
 
-            BottomLine {
-                modelData: perScreen.modelData
-            }
-
             PanelHost {
                 modelData: perScreen.modelData
             }
@@ -42,7 +37,6 @@ ShellRoot {
     }
 
     LockScreen {}
-    NotificationPopups {}
     Osd {}
     RefreshRate {}
     BatteryBrightness {}

@@ -2,7 +2,7 @@ use crate::apps::{AppStore, DecodedImage, DesktopApp};
 use crate::config::{AppConfig, Rgba, Theme, ThemeSwatch, swatch_for, theme_swatches};
 use crate::fuzzy::fuzzy_score;
 use crate::math;
-use crate::niri::{NiriClient, NiriState, in_focus, named_slot};
+use crate::niri::{NiriClient, NiriState, in_focus};
 use crate::qs_ipc::{self, QsNotice, QsState};
 use crate::sources::{EmojiEntry, FileEntry, FilePreviewContent, SshEntry, TmuxEntry};
 use std::collections::{HashMap, HashSet};
@@ -33,7 +33,7 @@ impl Mode {
             "+" => Mode::Note,
             ":" => Mode::Emoji,
             ";" => Mode::Clip,
-            "~" => Mode::Files,
+            "?" => Mode::Files,
             "@" => Mode::Controls,
             "windows" => Mode::Windows,
             "actions" => Mode::Actions,
@@ -73,11 +73,6 @@ pub enum ItemAction {
         app: Option<DesktopApp>,
     },
     LaunchApp(DesktopApp),
-    FocusWorkspace(u64),
-    MoveWindowToWorkspace {
-        win_id: u64,
-        ws_id: u64,
-    },
     QsCall {
         target: &'static str,
         func: &'static str,
@@ -145,6 +140,42 @@ pub struct LauncherItem {
 }
 
 impl LauncherItem {
+    pub fn connector(&self) -> Option<&'static str> {
+        match &self.action {
+            ItemAction::EnterPrefix(p) => match_section(p.strip_prefix('@')?),
+            ItemAction::QsCall { target: "toggles", func: "nightLight", .. } => Some("display"),
+            ItemAction::QsCall { target, .. } if matches!(*target,
+                "display" | "audio" | "bluetooth" | "power" | "wifi" | "notifications"
+            ) => Some(*target),
+            ItemAction::SetTheme(_) => Some("theme"),
+            _ => None,
+        }
+    }
+
+    fn command_score(&self, q: &str, words: &str) -> Option<f64> {
+        // Connector prefixes beat app usage and open windows, but never an explicit alias.
+        if q.len() >= 2 && matches!(self.action, ItemAction::EnterPrefix(_))
+            && let Some(section) = self.connector()
+            && (section.starts_with(q) || self.name.to_lowercase().starts_with(q)
+                || self.badge.strip_prefix('@') == Some(q)
+                || (section == "tms" && "tmux".starts_with(q)))
+        {
+            return Some(-50.);
+        }
+        if let ItemAction::QsCall { target: "display", .. } = &self.action {
+            let rate = q.strip_suffix("hz").unwrap_or(q).trim_end();
+            if !rate.is_empty() && rate.bytes().all(|c| c.is_ascii_digit())
+                && words.split_whitespace().any(|w| w == rate)
+            {
+                return Some(-25.);
+            }
+            if matches!(q, "display" | "refresh" | "refresh rate" | "hz") {
+                return Some(0.);
+            }
+        }
+        fuzzy_score(q, &[&self.name, &self.verb, words, &self.detail])
+    }
+
     pub fn display_title(&self) -> String {
         let mut s = if self.kind == ItemKind::Command && !self.verb.is_empty() {
             format!("{} {}", self.verb, self.name)
@@ -166,6 +197,7 @@ impl LauncherItem {
             ItemKind::Scheme => "Theme",
             ItemKind::Sum => "Calculator",
             ItemKind::Clip => "Clipboard",
+            ItemKind::File if matches!(self.action, ItemAction::OpenFile { is_dir: true, .. }) => "Folder",
             ItemKind::File => "File",
             ItemKind::Run => "Command",
             ItemKind::Note => "Quick Note",
@@ -218,6 +250,8 @@ pub enum AsyncRequest {
     Ssh,
     QsState,
     RefreshApps,
+    ReadNotices(String),
+    SavePreferences(Box<crate::preferences::Preferences>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,15 +261,8 @@ pub struct NavEntry {
     pub selected: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum InputMode {
-    Insert,
-    Normal,
-    PendingG,
-}
-
 pub struct LauncherState {
-    pub input_mode: InputMode,
+    pub prefs: crate::preferences::Preferences,
     pub show_help: bool,
     pub preview_override: Option<bool>,
     pub nav_history: Vec<NavEntry>,
@@ -293,6 +320,8 @@ const SECTIONS: &[(&str, &str, &str)] = &[
     ("wifi", "w", "Wi-Fi"),
     ("bluetooth", "bt", "Bluetooth"),
     ("power", "p", "Power"),
+    ("display", "d", "Display"),
+    ("audio", "a", "Audio"),
     ("theme", "t", "Themes"),
     ("notifications", "n", "Notifications"),
     ("tms", "tms", "Projects & tmux"),
@@ -309,6 +338,7 @@ impl LauncherState {
         let theme = Theme::load(&cfg.theme_file);
         let qs = qs_ipc::fetch_state(&cfg.qs_sock).unwrap_or_default();
         let mut s = Self {
+            prefs: crate::preferences::Preferences::load(&cfg.usage_file, &cfg.search_file),
             cfg,
             theme,
             apps,
@@ -324,7 +354,6 @@ impl LauncherState {
             files_loaded_at: None,
             tmux_entries: Vec::new(),
             ssh_entries: Vec::new(),
-            input_mode: InputMode::Insert,
             show_help: false,
             preview_override: None,
             nav_history: Vec::new(),
@@ -406,6 +435,8 @@ impl LauncherState {
     pub fn active_row_height(&self) -> i32 {
         if self.inbox() && self.action_notice.is_none() {
             50
+        } else if self.controls_root() {
+            33
         } else {
             34
         }
@@ -495,6 +526,8 @@ impl LauncherState {
                 return "bluetooth".into();
             }
             "power" => return "bolt".into(),
+            "display" => return "monitor".into(),
+            "audio" => return "graphic_eq".into(),
             "theme" => return "palette".into(),
             "tms" => return "terminal".into(),
             "ssh" => return "dns".into(),
@@ -526,7 +559,7 @@ impl LauncherState {
                 } else if !self.arg().is_empty() {
                     "Results".into()
                 } else {
-                    "Favorites".into()
+                    "Home".into()
                 }
             }
             Mode::Windows => "Open Windows".into(),
@@ -564,7 +597,7 @@ impl LauncherState {
                         other => section_title(other),
                     }.into()
                 } else {
-                    "Controls".into()
+                    "Connectors".into()
                 }
             }
         }
@@ -586,9 +619,8 @@ impl LauncherState {
         match item.kind {
             ItemKind::App => "Open Application".into(),
             ItemKind::Window => "Focus Window".into(),
-            ItemKind::Command if item.key == "focus_session" => "End Focus".into(),
             ItemKind::Command => "Open Command".into(),
-            ItemKind::Setting if self.mode() == Mode::Controls && !item.verb.is_empty() => item.verb.clone(),
+            ItemKind::Setting if !item.verb.is_empty() => item.verb.clone(),
             ItemKind::Setting => match self.locked_action.as_str() {
                 "connect" => "Connect".into(),
                 "pair" => "Pair Device".into(),
@@ -625,32 +657,32 @@ impl LauncherState {
 
     pub fn placeholder(&self) -> String {
         if self.action_notice.is_some() {
-            return "Choose an action...".into();
+            return "Choose an action…".into();
         }
         if self.inbox() {
-            return "Filter notifications (or type unread / dnd / clear)...".into();
+            return "Filter notifications…".into();
         }
         if !self.locked_action.is_empty() {
-            return format!("Filter {}...", self.heading().to_lowercase());
+            return format!("Filter {}…", self.heading().to_lowercase());
         }
         match self.locked_section.as_str() {
-            "tms" => return "Filter projects & tmux sessions...".into(),
-            "ssh" => return "Filter SSH hosts & Tailscale peers...".into(),
-            "theme" => return "Search themes...".into(),
+            "tms" => return "Filter projects & tmux sessions…".into(),
+            "ssh" => return "Filter SSH hosts & Tailscale peers…".into(),
+            "theme" => return "Search themes…".into(),
             sec if !sec.is_empty() => return "Search actions…".into(),
             _ => {}
         }
         match self.mode() {
-            Mode::Search => "Search for apps and commands...".into(),
-            Mode::Windows => "Filter open windows...".into(),
-            Mode::Actions => "Search system commands...".into(),
-            Mode::Calc => "Expression (e.g. 240 * 1.15, 100 usd to eur)...".into(),
-            Mode::Run => "Run a shell command...".into(),
-            Mode::Note => format!("Append a note to {}...", self.cfg.note_name()),
-            Mode::Emoji => "Search symbols & emoji...".into(),
-            Mode::Clip => "Search clipboard history...".into(),
-            Mode::Files => "Find files in ~ and ~/.dotfiles...".into(),
-            Mode::Controls => "Search controls…".into(),
+            Mode::Search => "Search for apps and commands…".into(),
+            Mode::Windows => "Filter open windows…".into(),
+            Mode::Actions => "Search system commands…".into(),
+            Mode::Calc => "Calculate or convert units…".into(),
+            Mode::Run => "Run a shell command…".into(),
+            Mode::Note => format!("Append a note to {}…", self.cfg.note_name()),
+            Mode::Emoji => "Search symbols & emoji…".into(),
+            Mode::Clip => "Search clipboard history…".into(),
+            Mode::Files => "Find files in ~ and ~/.dotfiles…".into(),
+            Mode::Controls => "Search connectors…".into(),
         }
     }
 
@@ -700,27 +732,27 @@ impl LauncherState {
 
     pub fn footer_hint(&self) -> String {
         if self.pending_network.is_some() {
-            return "Ctrl+H Show / hide password".into();
+            return "Alt+H Show / hide password".into();
         }
         if !self.armed.is_empty() {
             return if self.armed == "Delete" {
-                "Press Shift+↵ to delete · Esc to cancel".into()
+                "Press Shift+↵ to delete · Ctrl+H to cancel".into()
             } else {
-                "Press Esc to cancel".into()
+                "Ctrl+H  Cancel".into()
             };
         }
         if self.inbox() && self.action_notice.is_some() {
             return "↵ Run action".into();
         }
         if self.inbox() {
-            return "↵ Open   ·   TAB Actions   ·   DEL Dismiss   ·   CTRL+C Copy".into();
+            return "↵ Open   ·   TAB Actions   ·   DEL Dismiss   ·   CTRL+Y Copy".into();
         }
         match self.mode() {
             Mode::Clip => return "↵ Copy   ·   SHIFT+↵ ×2 Delete".into(),
             Mode::Files => return "↵ Open / Neovim   ·   SHIFT+↵ Alternate   ·   y Yank Path".into(),
             Mode::Calc => {
                 return if self.calc_ready() {
-                    "↵ Copy result   ·   CTRL+C Copy".into()
+                    "↵ Copy result   ·   CTRL+Y Copy".into()
                 } else {
                     "Type an expression".into()
                 };
@@ -757,7 +789,7 @@ impl LauncherState {
         if let Some(first) = self.items.get(self.selected) {
             match first.kind {
                 ItemKind::Window => return "↵ Focus window   ·   SHIFT+↵ New instance".into(),
-                ItemKind::Sum => return "↵ Copy result   ·   CTRL+C Copy".into(),
+                ItemKind::Sum => return "↵ Copy result   ·   CTRL+Y Copy".into(),
                 ItemKind::Mode => return "↵ Enter mode".into(),
                 ItemKind::Tmux | ItemKind::Project => {
                     return "↵ Open project   ·   SHIFT+↵ Open here".into();
@@ -795,9 +827,10 @@ impl LauncherState {
             };
         }
         if !self.arg().is_empty() {
-            return format!("No matches for “{}”.", self.arg());
+            return "No matches. Try a shorter search.".into();
         }
         match self.mode() {
+            Mode::Search => "Type an app or command, or press @ to browse connectors.".into(),
             Mode::Windows => "No other open windows.".into(),
             Mode::Clip => "Clipboard history is empty.".into(),
             Mode::Files => "No files found in home directory.".into(),
@@ -823,20 +856,6 @@ impl LauncherState {
             || (self.locked_section == "ssh" && self.loading_ssh)
     }
 
-    pub fn normal_mode(&self) -> bool {
-        self.input_mode != InputMode::Insert && self.pending_network.is_none()
-    }
-
-    pub fn escape_navigates(&self) -> bool {
-        !self.normal_mode()
-            && !self.show_help
-            && self.pending_network.is_none()
-            && self.panel.is_none()
-            && self.action_notice.is_none()
-            && self.armed.is_empty()
-            && !self.input.is_empty()
-    }
-
     pub fn toggle_help(&mut self) {
         if self.pending_network.is_some() {
             return;
@@ -858,15 +877,15 @@ impl LauncherState {
 
     pub fn context_path(&self) -> Vec<String> {
         if let Some(ref net) = self.pending_network {
-            return vec!["@controls".into(), "wi-fi".into(), net.clone()];
+            return vec!["@".into(), "wi-fi".into(), net.clone()];
         }
         if let Some(ref n) = self.action_notice {
-            return vec!["@controls".into(), "notifications".into(), n.sender.clone()];
+            return vec!["@".into(), "notifications".into(), n.sender.clone()];
         }
         match self.mode() {
             Mode::Search => Vec::new(),
             Mode::Controls => {
-                let mut out = vec!["@controls".to_string()];
+                let mut out = vec!["@".to_string()];
                 if !self.locked_section.is_empty() {
                     out.push(section_title(&self.locked_section).to_lowercase());
                 }
@@ -882,41 +901,31 @@ impl LauncherState {
             Mode::Note => vec!["+note".into()],
             Mode::Emoji => vec![":emoji".into()],
             Mode::Clip => vec![";clip".into()],
-            Mode::Files => vec!["~files".into()],
-        }
-    }
-
-    pub fn status_segment(&self) -> String {
-        let path = self.context_path();
-        if path.is_empty() {
-            "folio".to_string()
-        } else {
-            path.join("/")
+            Mode::Files => vec!["?".into()],
         }
     }
 
     pub fn help_bindings(&self) -> Vec<(&'static str, &'static str, &'static str)> {
         vec![
-            ("MOTION", "j / k", "Next / previous result"),
-            ("MOTION", "gg / G", "Jump to first / last"),
-            ("MOTION", "H / M / L", "Top / middle / bottom of page"),
-            ("MOTION", "Ctrl+D / U", "Half-page down / up"),
-            ("MOTION", "h / l", "Go back / open selected"),
-            ("MOTION", "Ctrl+O", "Jump back in nav history"),
-            ("INSERT", "Ctrl+C / Esc", "Enter Normal mode (also Ctrl+[)"),
-            ("INSERT", "i / a / /", "Resume typing (I = line start)"),
-            ("INSERT", "Ctrl+N / P", "Move without leaving Insert"),
-            ("INSERT", "Ctrl+W / U", "Delete word / clear line"),
-            ("INSERT", "Tab", "Complete path or Commands"),
-            ("INSERT", "c / x", "Clear query and search"),
-            ("MODES", "~ / f", "Find files (live split preview)"),
-            ("MODES", ":", "Commands (from Normal)"),
-            ("MODES", "@", "System controls (@w @bt @p @t @n)"),
-            ("MODES", "; / = / >", "Clipboard / Calc / Shell run"),
-            ("ACTIONS", "Space / ^K", "Contextual actions popup"),
-            ("ACTIONS", "y / ^Y / ^⇧C", "Yank selected value or path"),
-            ("ACTIONS", "p / Alt+P", "Toggle split preview pane"),
-            ("ACTIONS", "? / q", "Toggle this help / close"),
+            ("MOTION", "Ctrl+J / K", "Next / previous result"),
+            ("MOTION", "Ctrl+N / P", "Next / previous result"),
+            ("MOTION", "Ctrl+D / U", "Half page down / up"),
+            ("MOTION", "Ctrl+H", "Back or cancel"),
+            ("MOTION", "Ctrl+O", "Jump back in history"),
+            ("EDIT", "Ctrl+W", "Delete previous word"),
+            ("EDIT", "Ctrl+A / E", "Start / end of input"),
+            ("EDIT", "Ctrl+R", "Recent searches"),
+            ("EDIT", "Alt+H", "Restore hidden results"),
+            ("MODES", "@ / Super+P", "Connectors"),
+            ("MODES", "?", "Find files"),
+            ("MODES", "Super+N", "Notifications"),
+            ("MODES", "; / :", "Clipboard / emoji"),
+            ("MODES", "= / > / +", "Calculator / shell / note"),
+            ("ACTIONS", "Ctrl+L / ↵", "Open selection"),
+            ("ACTIONS", "Alt+Enter", "Contextual actions"),
+            ("ACTIONS", "Ctrl+Y", "Copy selection"),
+            ("ACTIONS", "Alt+P", "Toggle preview"),
+            ("ACTIONS", "Esc / Ctrl+C", "Close launcher"),
         ]
     }
 
@@ -927,7 +936,6 @@ impl LauncherState {
             return;
         }
         let was_open = self.open;
-        self.input_mode = InputMode::Insert;
         self.show_help = false;
         if !was_open {
             self.nav_history.clear();
@@ -947,8 +955,19 @@ impl LauncherState {
         }
     }
 
+    // Acknowledge only IDs from the visible snapshot. New arrivals stay unread.
+    fn leave_inbox(&mut self) {
+        if !self.inbox() || self.qs.privacy { return; }
+        let ids: Vec<_> = self.qs.notifications.items.iter().filter(|n| n.unread)
+            .map(|n| n.id.to_string()).collect();
+        if !ids.is_empty() {
+            self.pending_requests.push(AsyncRequest::ReadNotices(ids.join(",")));
+            self.pending_requests.push(AsyncRequest::QsState);
+        }
+    }
+
     pub fn close(&mut self) {
-        self.input_mode = InputMode::Insert;
+        self.leave_inbox();
         self.show_help = false;
         self.preview_override = None;
         self.nav_history.clear();
@@ -979,6 +998,7 @@ impl LauncherState {
     }
 
     fn start_inner(&mut self, pref: &str, record_history: bool) {
+        self.leave_inbox();
         let prev_entry = if record_history && self.open {
             Some(NavEntry {
                 prefix_sig: self.current_prefix_sig(),
@@ -990,7 +1010,7 @@ impl LauncherState {
         };
         self.show_help = false;
         self.panel = None;
-        // Escape, Backspace and breadcrumb clicks all return through here.
+        // Ctrl+H, Backspace and breadcrumb clicks all return through here.
         let return_key = if pref == "@" {
             self.locked_section.clone()
         } else if !self.locked_action.is_empty() && pref == self.parent_controls_query() {
@@ -1008,7 +1028,7 @@ impl LauncherState {
         let prefix = if pref == "windows" || pref == "actions" {
             pref
         } else if let Some(first) = pref.chars().next()
-            && matches!(first, '=' | '>' | '+' | ':' | ';' | '@' | '~')
+            && matches!(first, '=' | '>' | '+' | ':' | ';' | '@' | '?')
         {
             &pref[..first.len_utf8()]
         } else {
@@ -1171,10 +1191,10 @@ impl LauncherState {
         }
     }
 
-    fn on_input_edited(&mut self) {
+    pub(crate) fn on_input_edited(&mut self) {
         if self.active_prefix.is_empty()
             && let Some(first) = self.input.chars().next()
-            && matches!(first, '=' | '>' | '+' | ':' | ';' | '@' | '~')
+            && matches!(first, '=' | '>' | '+' | ':' | ';' | '@' | '?')
         {
             let full = self.input.clone();
             self.start(&full);
@@ -1257,6 +1277,9 @@ impl LauncherState {
                 self.loading_tmux = true;
             }
             self.pending_requests.push(AsyncRequest::Tmux);
+            if self.mode() == Mode::Search && !self.qs.privacy && self.prefs.needs_ssh() {
+                self.pending_requests.push(AsyncRequest::Ssh);
+            }
         } else if self.mode() == Mode::Controls && self.locked_section == "ssh" {
             self.loading_ssh = true;
             self.pending_requests.push(AsyncRequest::Ssh);
@@ -1523,6 +1546,9 @@ impl LauncherState {
             }
         }
         self.armed.clear();
+        if !(shift && matches!(item.action, ItemAction::SshConnect { .. })) {
+            self.learn_selection(&item);
+        }
 
         match item.action {
             ItemAction::None => {}
@@ -1540,14 +1566,6 @@ impl LauncherState {
             }
             ItemAction::LaunchApp(app) => {
                 self.launch_app(&app);
-                self.close();
-            }
-            ItemAction::FocusWorkspace(ws_id) => {
-                self.niri.focus_workspace(ws_id);
-                self.close();
-            }
-            ItemAction::MoveWindowToWorkspace { win_id, ws_id } => {
-                self.niri.move_window_to_workspace(win_id, ws_id);
                 self.close();
             }
             ItemAction::QsCall {
@@ -1741,7 +1759,6 @@ impl LauncherState {
             }
             ItemAction::WifiConnect { name, needs_psk } => {
                 if needs_psk {
-                    self.input_mode = InputMode::Insert;
                     self.pending_network = Some(name);
                     self.password.clear();
                     self.show_password = false;
@@ -1803,7 +1820,7 @@ impl LauncherState {
     }
 
     fn launch_app(&self, app: &DesktopApp) {
-        self.apps.bump_usage(&app.id);
+        if !self.qs.privacy { self.apps.bump_usage(&app.id); }
         if app.terminal {
             let mut cmd = vec![self.cfg.terminal_bin.clone(), "-e".into()];
             cmd.extend(app.command.clone());
@@ -1920,13 +1937,25 @@ impl LauncherState {
                     self.build_control_items(&q)
                 }
             }
-            Mode::Actions => self.build_actions_filtered(&q, &niri),
+            Mode::Actions => self.build_actions_filtered(&q),
             Mode::Windows => self.build_windows_items(&q, &niri, true).0,
             Mode::Search => self.build_search_items(&q, &niri),
         };
 
         // Worker and compositor updates may reorder results while the panel is open.
-        if self.panel.is_some() {
+        if self.qs.privacy
+            && self.panel.as_ref().is_some_and(|p| {
+                p.standalone
+                    || p.editing_alias()
+                    || self
+                        .items
+                        .get(self.selected)
+                        .is_some_and(LauncherItem::personal)
+            })
+        {
+            self.panel = Some(crate::actions::ActionPanel::unavailable());
+        }
+        if self.panel.as_ref().is_some_and(|p| !p.standalone) {
             let target = self.items.get(self.selected).and_then(|old| {
                 next.iter().position(|row| {
                     row.action == old.action && row.name == old.name && row.confirm == old.confirm
@@ -2421,60 +2450,74 @@ impl LauncherState {
         scored.into_iter().take(28).map(|(_, i)| i).collect()
     }
 
+    fn connector_rows(&self, q: &str) -> Vec<LauncherItem> {
+        let wifi = &self.qs.wifi;
+        let bt = &self.qs.bluetooth;
+        let notices = &self.qs.notifications;
+        let mut rows = Vec::new();
+        for &(key, alias, title) in SECTIONS {
+            if !q.is_empty() && !key.starts_with(q) && !alias.starts_with(q)
+                && !title.to_lowercase().contains(q) {
+                continue;
+            }
+            let (icon, status, active): (&str, String, bool) = match key {
+                "wifi" => {
+                    let connected = !wifi.active.is_empty();
+                    let status = if connected { wifi.active.clone() }
+                        else if !wifi.available { "Unavailable".into() }
+                        else if wifi.enabled { "Not connected".into() }
+                        else { "Off".into() };
+                    (if wifi.icon.is_empty() { "wifi" } else { &wifi.icon }, status, connected)
+                }
+                "bluetooth" => {
+                    let status = if !bt.power_error.is_empty() { bt.power_error.clone() }
+                        else if bt.starting { "Starting…".into() }
+                        else if !bt.available { "Unavailable".into() }
+                        else if !bt.enabled { "Off".into() }
+                        else if let Some(device) = bt.devices.iter().find(|d| d.connected) { device.display_name().into() }
+                        else { "On".into() };
+                    ("bluetooth", status, bt.enabled && bt.power_error.is_empty())
+                }
+                "power" => ("bolt", self.qs.power.active_name.clone(), false),
+                "display" => {
+                    let choice = self.qs.display.choice;
+                    let status = if !self.qs.display.available { "Night light".into() }
+                        else if choice == 0 { "Auto".into() }
+                        else { format!("{} Hz", (choice + 500) / 1000) };
+                    ("monitor", status, false)
+                }
+                "audio" => ("graphic_eq", self.qs.audio.device_name.clone(), false),
+                "theme" => ("palette", self.theme.name.clone(), false),
+                "notifications" => {
+                    let unread = !self.qs.privacy && notices.unread_count > 0;
+                    let status = if self.qs.privacy { "Hidden while sharing".into() }
+                        else if unread { format!("{} unread", notices.unread_count) }
+                        else if notices.count > 0 { format!("{} in inbox", notices.count) }
+                        else { "All caught up".into() };
+                    ("notifications", status, unread)
+                }
+                "tms" => ("terminal", "Sessions and directories".into(), false),
+                "ssh" => ("dns", "Hosts and tailnet peers".into(), false),
+                _ => continue,
+            };
+            let mut row = ctrl_mode(key, &format!("@{alias}"), title, &status, icon, &format!("@{key} "));
+            row.active = active;
+            rows.push(row);
+        }
+        // An exact shortcut must select the same section as its space completion.
+        if let Some(exact) = match_section(q) {
+            rows.sort_by_key(|row| row.key != exact);
+        }
+        rows
+    }
+
     fn build_control_items(&self, q: &str) -> Vec<LauncherItem> {
         if self.locked_section.is_empty() {
-            let wifi = &self.qs.wifi;
-            let bt = &self.qs.bluetooth;
-            let notices = &self.qs.notifications;
-            let mut rows = Vec::new();
-            for &(key, alias, title) in SECTIONS {
-                if !q.is_empty() && !key.starts_with(q) && !alias.starts_with(q)
-                    && !title.to_lowercase().contains(q) {
-                    continue;
-                }
-                let (icon, status, active): (&str, String, bool) = match key {
-                    "wifi" => {
-                        let connected = !wifi.active.is_empty();
-                        let status = if connected { wifi.active.clone() }
-                            else if !wifi.available { "Unavailable".into() }
-                            else if wifi.enabled { "Not connected".into() }
-                            else { "Off".into() };
-                        (if wifi.icon.is_empty() { "wifi" } else { &wifi.icon }, status, connected)
-                    }
-                    "bluetooth" => {
-                        let status = if !bt.power_error.is_empty() { bt.power_error.clone() }
-                            else if bt.starting { "Starting…".into() }
-                            else if !bt.available { "Unavailable".into() }
-                            else if !bt.enabled { "Off".into() }
-                            else if let Some(device) = bt.devices.iter().find(|d| d.connected) { device.name.clone() }
-                            else { "On".into() };
-                        ("bluetooth", status, bt.enabled && bt.power_error.is_empty())
-                    }
-                    "power" => ("bolt", self.qs.power.active_name.clone(), false),
-                    "theme" => ("palette", self.theme.name.clone(), false),
-                    "notifications" => {
-                        let unread = !self.qs.privacy && notices.unread_count > 0;
-                        let status = if self.qs.privacy { "Hidden while sharing".into() }
-                            else if unread { format!("{} unread", notices.unread_count) }
-                            else if notices.count > 0 { format!("{} in inbox", notices.count) }
-                            else { "All caught up".into() };
-                        ("notifications", status, unread)
-                    }
-                    "tms" => ("terminal", "Sessions and directories".into(), false),
-                    "ssh" => ("dns", "Hosts and tailnet peers".into(), false),
-                    _ => continue,
-                };
-                let mut row = ctrl_mode(key, &format!("@{alias}"), title, &status, icon, &format!("@{key} "));
-                row.active = active;
-                rows.push(row);
-            }
-            // An exact shortcut must select the same section as its space completion.
-            if let Some(exact) = match_section(q) {
-                rows.sort_by_key(|row| row.key != exact);
-            }
-            return rows;
+            return self.connector_rows(q);
         }
-
+        if matches!(self.locked_section.as_str(), "audio" | "display") {
+            return self.build_actions_filtered(q);
+        }
         if self.locked_section == "theme" {
             return theme_swatches()
                 .iter()
@@ -2610,7 +2653,7 @@ impl LauncherState {
                             "disconnect",
                             "d",
                             "Disconnect device",
-                            &device.name,
+                            device.display_name(),
                             "link_off",
                             &format!("{base}disconnect "),
                         ));
@@ -2720,6 +2763,15 @@ impl LauncherState {
                 _ => {}
             }
 
+            let settings = match self.locked_section.as_str() {
+                "wifi" => Some(("Edit network connections", "nm-connection-editor")),
+                "bluetooth" => Some(("Advanced Bluetooth settings", "blueman-manager")),
+                _ => None,
+            };
+            if let Some((title, app)) = settings {
+                cmds.push(ctrl_action("settings", "s", title, "", "settings", false,
+                    &format!("{base}settings"), ItemAction::ExecDetached(vec![app.into()])));
+            }
             if !q.is_empty() {
                 cmds.sort_by_key(|item| !item.badge.eq_ignore_ascii_case(q));
             }
@@ -2906,7 +2958,7 @@ impl LauncherState {
                             d.address.clone()
                         };
                         let mut item = simple_setting(
-                            &d.name,
+                            d.display_name(),
                             detail,
                             badge,
                             &d.icon,
@@ -2927,52 +2979,8 @@ impl LauncherState {
         }
     }
 
-    fn build_all_actions(&self, niri: &NiriState) -> Vec<(LauncherItem, String)> {
+    fn build_all_actions(&self) -> Vec<(LauncherItem, String)> {
         let mut list: Vec<(LauncherItem, String)> = Vec::with_capacity(48);
-
-        let focused = niri.focused_window();
-        for ws in &niri.workspaces {
-            let Some(name) = ws.name.as_deref() else {
-                continue;
-            };
-            let Some((key, label)) = named_slot(name) else {
-                continue;
-            };
-            if ws.is_focused {
-                continue;
-            }
-            list.push((
-                cmd_item(
-                    "Go to",
-                    label,
-                    "Desk",
-                    &format!("Super+{key}"),
-                    "space_dashboard",
-                    false,
-                    ItemAction::FocusWorkspace(ws.id),
-                ),
-                format!("workspace switch desk {label}"),
-            ));
-            if let Some(win) = focused
-                && win.workspace_id != Some(ws.id)
-            {
-                list.push((
-                    cmd_item(
-                        "Move",
-                        &format!("window to {label}"),
-                        "Desk",
-                        "Stay on current desk",
-                        "drive_file_move",
-                        false,
-                        ItemAction::MoveWindowToWorkspace {
-                            win_id: win.id,
-                            ws_id: ws.id,
-                        },
-                    ),
-                    format!("move send window workspace {label}"),
-                ));
-            }
-        }
 
         let panel_open = |name: &'static str, detail: &str, icon: &str, panel: &'static str, badge: &str| {
             let mut item = simple_setting(
@@ -2989,22 +2997,14 @@ impl LauncherState {
                 },
             );
             item.verb = "Open".into();
+            item.key = format!("cmd:{name}");
+            item.name = format!("Open {name}");
             item
         };
 
         list.push((
-            panel_open("Dashboard", "Super+A", "dashboard", "dashboard", "Panel"),
-            "control center settings".into(),
-        ));
-        list.push((
-            panel_open(
-                "Power & display",
-                &self.qs.battery,
-                "battery_charging_full",
-                "dashboard",
-                "Panel",
-            ),
-            "power battery performance refresh brightness display".into(),
+            panel_open("Dashboard", "Super+A", "dashboard", "dashboard", ""),
+            "control center settings brightness".into(),
         ));
         list.push((
             panel_open(
@@ -3101,7 +3101,7 @@ impl LauncherState {
                 &if self.qs.toggles.focus_seconds > 0 {
                     format!("{} min left", (self.qs.toggles.focus_seconds + 59) / 60)
                 } else {
-                    "25 min · mute alerts".into()
+                    "25 min · hide the bar".into()
                 },
                 "timer",
                 false,
@@ -3117,12 +3117,8 @@ impl LauncherState {
 
         list.push((
             simple_setting(
-                "Quiet mode",
-                if self.qs.toggles.dnd {
-                    "Notifications silenced"
-                } else {
-                    "Do Not Disturb"
-                },
+                if self.qs.toggles.dnd { "Turn off Do Not Disturb" } else { "Turn on Do Not Disturb" },
+                "",
                 if self.qs.toggles.dnd { "On" } else { "Off" },
                 if self.qs.toggles.dnd {
                     "notifications_off"
@@ -3142,12 +3138,8 @@ impl LauncherState {
 
         list.push((
             simple_setting(
-                "Night Light",
-                if self.qs.toggles.night_light {
-                    "Warm"
-                } else {
-                    "Neutral"
-                },
+                if self.qs.toggles.night_light { "Turn off night light" } else { "Turn on night light" },
+                "",
                 if self.qs.toggles.night_light { "On" } else { "Off" },
                 "nightlight",
                 false,
@@ -3163,12 +3155,8 @@ impl LauncherState {
 
         list.push((
             simple_setting(
-                "Keep Awake",
-                if self.qs.toggles.caffeine {
-                    "Idle inhibited"
-                } else {
-                    "Prevent sleep"
-                },
+                if self.qs.toggles.caffeine { "Allow sleep" } else { "Keep awake" },
+                "",
                 if self.qs.toggles.caffeine { "On" } else { "Off" },
                 "coffee",
                 false,
@@ -3182,14 +3170,25 @@ impl LauncherState {
             "keep awake caffeine stay awake sleep idle".into(),
         ));
 
+        if !self.qs.privacy {
+            for output in &self.qs.audio.outputs {
+                let mut row = simple_setting(
+                    &format!("Use {}", output.label), "Audio output",
+                    if output.active { "Current" } else { "" }, "graphic_eq", false,
+                    ItemAction::QsCall {
+                        target: "audio", func: "selectOutput",
+                        args: vec![output.name.clone()], keep_open: false,
+                    },
+                );
+                row.verb = "Select output".into();
+                row.active = output.active;
+                list.push((row, "audio sound output speakers headphones".into()));
+            }
+        }
         list.push((
             simple_setting(
-                "Microphone",
-                if self.qs.audio.mic_muted {
-                    "Currently muted"
-                } else {
-                    "Currently live"
-                },
+                if self.qs.audio.mic_muted { "Unmute microphone" } else { "Mute microphone" },
+                "",
                 if self.qs.audio.mic_muted { "Muted" } else { "Live" },
                 if self.qs.audio.mic_muted { "mic_off" } else { "mic" },
                 false,
@@ -3205,8 +3204,8 @@ impl LauncherState {
 
         list.push((
             simple_setting(
-                "Volume",
-                &self.qs.audio.device_name,
+                if self.qs.audio.muted { "Unmute audio" } else { "Mute audio" },
+                if self.qs.privacy { "" } else { &self.qs.audio.device_name },
                 &if self.qs.audio.muted {
                     "Muted".into()
                 } else {
@@ -3229,50 +3228,37 @@ impl LauncherState {
         ));
 
         list.push((
-            panel_open("Wi-Fi", &self.qs.wifi.label, "wifi", "wifi", "Panel"),
-            "wifi network internet connect".into(),
+            simple_setting("Open audio mixer", "", "", "tune", false, ItemAction::QsCall {
+                target: "audio", func: "mixer", args: vec![], keep_open: false,
+            }),
+            "volume mixer pwvucontrol".into(),
         ));
+
+        if self.qs.bluetooth.enabled && !self.qs.privacy {
+            for device in &self.qs.bluetooth.devices {
+                if !device.paired || device.pairing || device.connecting || device.name.is_empty() {
+                    continue;
+                }
+                let op = if device.connected { "Disconnect" } else { "Connect" };
+                let id = if device.address.is_empty() { &device.name } else { &device.address };
+                let mut row = simple_setting(
+                    &format!("{op} {}", device.display_name()), "",
+                    if device.connected { "Connected" } else { "Paired" },
+                    &device.icon, device.connected,
+                    ItemAction::QsCall {
+                        target: "bluetooth",
+                        func: if device.connected { "disconnect" } else { "connect" },
+                        args: vec![id.to_string()],
+                        keep_open: false,
+                    },
+                );
+                row.verb = row.name.clone();
+                list.push((row, format!("bluetooth {} {}", device.icon, device.name)));
+            }
+        }
         list.push((
-            panel_open(
-                "Bluetooth",
-                &self.qs.bluetooth.label,
-                "bluetooth",
-                "bluetooth",
-                "Panel",
-            ),
-            "bluetooth bt headphones devices".into(),
-        ));
-        list.push((
-            panel_open(
-                "Audio",
-                &self.qs.audio.device_name,
-                "graphic_eq",
-                "audio",
-                "Panel",
-            ),
-            "volume mixer sound output microphone speakers headphones".into(),
-        ));
-        list.push((
-            panel_open("Calendar", "Date & schedule", "calendar_today", "calendar", "Panel"),
+            panel_open("Calendar", "Date & schedule", "calendar_today", "calendar", ""),
             "calendar date month week".into(),
-        ));
-        list.push((
-            panel_open(
-                "Notifications",
-                &if self.qs.notifications.count > 0 {
-                    format!("{} in history", self.qs.notifications.count)
-                } else {
-                    "All caught up".into()
-                },
-                "inbox",
-                "notices",
-                if self.qs.notifications.count > 0 {
-                    "Inbox"
-                } else {
-                    "Inbox"
-                },
-            ),
-            "inbox notices notifications earlier history missed".into(),
         ));
         list.push((
             cmd_item(
@@ -3407,9 +3393,9 @@ impl LauncherState {
         if self.qs.power.available {
             for m in &self.qs.power.modes {
                 let mut item = simple_setting(
-                    &format!("{} power mode", m.name),
+                    &format!("Enable {} mode", m.name),
                     &m.detail,
-                    if m.active { "Active" } else { "Power" },
+                    if m.active { "Current" } else { "" },
                     &m.icon,
                     false,
                     ItemAction::QsCall {
@@ -3428,50 +3414,26 @@ impl LauncherState {
         }
 
         if self.qs.display.available {
-            let mut auto = simple_setting(
-                "Auto refresh rate",
-                "Adaptive Hz",
-                if self.qs.display.choice == 0 {
-                    "Active"
+            for rate in std::iter::once(0).chain(self.qs.display.rates.iter().copied()) {
+                let hz = (rate + 500) / 1000;
+                let (title, detail, keywords) = if rate == 0 {
+                    ("Set refresh rate to Auto".into(), "Lower on battery", "automatic adaptive".into())
                 } else {
-                    "Display"
-                },
-                "monitor",
-                false,
-                ItemAction::QsCall {
-                    target: "display",
-                    func: "setChoice",
-                    args: vec!["0".into()],
-                    keep_open: false,
-                },
-            );
-            auto.active = self.qs.display.choice == 0;
-            list.push((auto, "refresh rate hz auto display screen".into()));
-
-            for &r in &self.qs.display.rates {
-                let hz = (r + 500) / 1000;
+                    (format!("Set refresh rate to {hz} Hz"), "", format!("{hz}hz {hz} hz"))
+                };
+                let current = self.qs.display.choice == rate;
                 let mut item = simple_setting(
-                    &format!("{hz} Hz refresh rate"),
-                    "Internal display",
-                    if self.qs.display.choice == r {
-                        "Active"
-                    } else {
-                        "Display"
-                    },
-                    "monitor",
-                    false,
+                    &title, detail, if current { "Current" } else { "" }, "monitor", false,
                     ItemAction::QsCall {
                         target: "display",
                         func: "setChoice",
-                        args: vec![r.to_string()],
+                        args: vec![rate.to_string()],
                         keep_open: false,
                     },
                 );
-                item.active = self.qs.display.choice == r;
-                list.push((
-                    item,
-                    format!("refresh rate display screen {hz}hz {hz} hz"),
-                ));
+                item.active = current;
+                item.verb = "Apply".into();
+                list.push((item, format!("refresh rate hz display screen monitor {keywords}")));
             }
         }
 
@@ -3517,10 +3479,8 @@ impl LauncherState {
         }
 
         for (name, badge, icon, detail, prefix, words) in [
-            ("Find files", "~", "description", "Search files & folders in ~ and ~/.dotfiles", "~", "file files find search path open folder nvim"),
-            ("Projects & tmux sessions", "@tms", "terminal", "Attach or open workspace", "@tms ", "tms tmux sessions projects"),
-            ("SSH & Tailscale hosts", "@ssh", "dns", "Connect or copy host", "@ssh ", "ssh tailscale hosts tailnet"),
-            ("Controls & connections", "@", "tune", "Wi-Fi, Bluetooth, Power, Themes", "@", "controls settings wifi bluetooth power theme notifications"),
+            ("Find files", "?", "description", "Search files & folders in ~ and ~/.dotfiles", "?", "file files find search path open folder nvim"),
+            ("Connectors", "@", "tune", "Browse system controls", "@", "controls settings connectors"),
             ("Clipboard history", ";", "content_paste", "Search & paste recent copies", ";", "clip clipboard history paste copy"),
             ("Symbols & emoji", ":", "mood", "Search Unicode symbols", ":", "emoji symbol unicode"),
             ("Calculator", "=", "calculate", "Math & unit conversions", "=", "calc calculator math convert currency"),
@@ -3553,13 +3513,66 @@ impl LauncherState {
             ));
         }
 
+        if self.mode() != Mode::Controls {
+            for mut row in self.connector_rows("") {
+                let (id, words) = match row.key.as_str() {
+                    "wifi" => ("cmd:Wi-Fi", "wifi network internet connect"),
+                    "bluetooth" => ("cmd:Bluetooth", "bluetooth bt headphones devices"),
+                    "audio" => ("cmd:Audio", "audio sound output speakers headphones volume"),
+                    "display" => ("mode:@display", "display monitor screen"),
+                    "power" => ("cmd:Power & display", "power battery profiles performance session"),
+                    "theme" => ("mode:@theme", "theme palette colors appearance"),
+                    "notifications" => ("cmd:Notifications", "inbox notices notifications history"),
+                    "tms" => ("mode:@tms", "tms tmux sessions projects"),
+                    "ssh" => ("mode:@ssh", "ssh tailscale hosts tailnet"),
+                    _ => continue,
+                };
+                if self.qs.privacy && matches!(row.key.as_str(), "bluetooth" | "audio" | "wifi") {
+                    row.detail.clear();
+                }
+                if row.key == "power" && !self.qs.battery.is_empty() {
+                    row.detail = format!("{} · {}", row.detail, self.qs.battery);
+                }
+                row.key = id.into();
+                list.push((row, words.into()));
+            }
+        }
+        for (row, _) in &mut list {
+            row.key = match &row.action {
+                // Keep saved favorites and aliases stable when shortcuts change.
+                ItemAction::EnterPrefix(_) | ItemAction::QsCall { .. } if !row.key.is_empty() => continue,
+                ItemAction::EnterPrefix(p) if p == "?" => "mode:~".into(),
+                ItemAction::EnterPrefix(p) => format!("mode:{}", p.trim()),
+                ItemAction::SetTheme(id) => format!("theme:{id}"),
+                ItemAction::QsCall { target: "audio", func: "selectOutput", .. } => continue,
+                ItemAction::QsCall {
+                    target: "media" | "bluetooth", ..
+                } => continue,
+                ItemAction::QsCall { target: "panels", .. } => format!("cmd:{}", row.name),
+                ItemAction::QsCall {
+                    target, func, args, ..
+                } => {
+                    let mut id = format!("cmd:{target}.{func}");
+                    for arg in args {
+                        id.push(':');
+                        id.push_str(arg);
+                    }
+                    id
+                }
+                ItemAction::ExecDetached(_) => format!("cmd:{}", row.display_title()),
+                _ => continue,
+            };
+        }
         list
     }
 
-    fn build_actions_filtered(&self, q: &str, niri: &NiriState) -> Vec<LauncherItem> {
+    fn build_actions_filtered(&self, q: &str) -> Vec<LauncherItem> {
         let mut scored: Vec<(f64, usize, LauncherItem)> = Vec::new();
-        for (idx, (item, words)) in self.build_all_actions(niri).into_iter().enumerate() {
-            if let Some(s) = fuzzy_score(q, &[&item.name, &item.verb, &words, &item.detail]) {
+        for (idx, (item, words)) in self.build_all_actions().into_iter().enumerate() {
+            if self.mode() == Mode::Controls && item.connector() != Some(self.locked_section.as_str()) {
+                continue;
+            }
+            if let Some(s) = item.command_score(q, &words) {
                 scored.push((s + 5.0, idx, item));
             }
         }
@@ -3594,7 +3607,9 @@ impl LauncherState {
             };
             let (name, title) = in_focus(app_name, title_raw);
             let desk = niri.slot_label_for_workspace(win.workspace_id);
-            let Some(score) = fuzzy_score(q, &[&name, &title, app_id, &desk]) else {
+            let key = app.as_ref().map(|a| format!("app:{}", a.id)).unwrap_or_default();
+            let alias = self.mode() == Mode::Search && !q.is_empty() && self.prefs.alias(q) == Some(&key);
+            let Some(score) = fuzzy_score(q, &[&name, &title, app_id, &desk]).or(alias.then_some(0.)) else {
                 continue;
             };
             let detail = match (title.is_empty(), desk.is_empty()) {
@@ -3609,7 +3624,7 @@ impl LauncherState {
                 recent,
                 LauncherItem {
                     kind: ItemKind::Window,
-                    key: String::new(),
+                    key,
                     verb: String::new(),
                     name,
                     body: String::new(),
@@ -3638,17 +3653,51 @@ impl LauncherState {
     }
 
     fn build_search_items(&self, q: &str, niri: &NiriState) -> Vec<LauncherItem> {
-        let (windows, running_apps) = self.build_windows_items(q, niri, q.is_empty());
-        let usage = self.apps.snapshot_usage();
-        let all_apps = self.apps.snapshot_apps();
-
-        let mut app_rows: Vec<(f64, u32, String, LauncherItem)> = Vec::new();
-        for app in all_apps {
-            let win_has = windows.iter().any(|w| {
-                matches!(&w.action, ItemAction::FocusWindow { app: Some(wa), .. } if wa.id == app.id)
-            });
-            if running_apps.contains(&app.id) && (q.is_empty() || win_has) {
+        let (mut windows, running_apps) = self.build_windows_items(q, niri, q.is_empty());
+        let prefs = &self.prefs;
+        let alias = prefs.alias(q).filter(|_| !q.is_empty());
+        let boosts = prefs.boosts(q, crate::preferences::now(), self.apps.snapshot_usage());
+        let mut results = Vec::new();
+        let mut favorites = Vec::new();
+        let mut add = |item: LauncherItem, score: Option<f64>| {
+            if prefs.hidden.contains(&item.key) {
+                return;
+            }
+            let pin = prefs.favorites.iter().position(|id| id == &item.key);
+            if q.is_empty()
+                && let Some(index) = pin
+            {
+                favorites.push((index, item));
+                return;
+            }
+            if q.is_empty() {
+                if !self.qs.privacy && !item.confirm && let Some(boost) = boosts.get(&item.key) {
+                    results.push((-*boost, item));
+                }
+            } else if alias == Some(&item.key) {
+                results.push((-100., item));
+            } else if let Some(score) = score {
+                let boost = boosts.get(&item.key).copied().unwrap_or_default();
+                results.push((score - boost, item));
+            }
+        };
+        windows.retain(|w| !prefs.hidden.contains(&w.key));
+        for app in self.apps.snapshot_apps() {
+            let key = format!("app:{}", app.id);
+            let pinned = prefs.favorites.contains(&key);
+            if prefs.hidden.contains(&key) {
                 continue;
+            }
+            if running_apps.contains(&app.id) {
+                if q.is_empty() && !pinned {
+                    continue;
+                }
+                if let Some(i) = windows.iter().position(|w| w.key == key) {
+                    if q.is_empty() {
+                        add(windows.remove(i), None);
+                    }
+                    continue;
+                }
             }
             let detail = if !app.generic_name.is_empty()
                 && !app.generic_name.eq_ignore_ascii_case(&app.name)
@@ -3657,23 +3706,17 @@ impl LauncherState {
             } else {
                 String::new()
             };
-            let Some(score) = fuzzy_score(q, &[&app.name, &detail, &app.id, &app.keywords]) else {
+            if q.is_empty() && !pinned && !boosts.contains_key(&key) {
                 continue;
-            };
-            let count = usage.get(&app.id).copied().unwrap_or(0);
-            let boost = if count > 0 {
-                ((1.0 + count as f64).ln() * 1.4).min(5.0)
-            } else {
-                0.0
-            };
-            let name_sort = app.name.to_lowercase();
-            app_rows.push((
-                score + 2.0 - boost,
-                count,
-                name_sort,
+            }
+            let score = fuzzy_score(q, &[&app.name, &detail, &app.id, &app.keywords]);
+            if score.is_none() && alias != Some(&key) {
+                continue;
+            }
+            add(
                 LauncherItem {
                     kind: ItemKind::App,
-                    key: String::new(),
+                    key,
                     verb: String::new(),
                     name: app.name.clone(),
                     body: String::new(),
@@ -3692,84 +3735,60 @@ impl LauncherState {
                     prefix: String::new(),
                     action: ItemAction::LaunchApp(app),
                 },
-            ));
+                score.map(|s| s + 2.),
+            );
         }
-        app_rows.sort_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then(b.1.cmp(&a.1))
-                .then(a.2.cmp(&b.2))
-        });
-
-        if q.is_empty() {
-            let mut out: Vec<LauncherItem> = Vec::new();
-            if self.qs.toggles.focus_seconds > 0 {
-                let mins = (self.qs.toggles.focus_seconds + 59) / 60;
-                let unit = if mins == 1 { "minute" } else { "minutes" };
-                out.push(LauncherItem {
-                    kind: ItemKind::Command,
-                    key: "focus_session".into(),
-                    verb: String::new(),
-                    name: "Focus Session".into(),
-                    body: String::new(),
-                    detail: format!("{mins} {unit} left"),
-                    badge: "Focus Session".into(),
-                    icon: "timer".into(),
-                    app_icon: String::new(),
-                    emoji: String::new(),
-                    swatch: None,
-                    color_clip: None,
-                    clip_id: String::new(),
-                    clip_format: String::new(),
-                    is_code: false,
-                    active: true,
-                    confirm: false,
-                    prefix: String::new(),
-                    action: ItemAction::QsCall {
-                        target: "notifications",
-                        func: "toggleFocus",
-                        args: vec![],
-                        keep_open: false,
-                    },
-                });
+        if !q.is_empty() {
+            for w in windows.drain(..) {
+                let score = fuzzy_score(q, &[&w.name, &w.detail]).unwrap_or(0.);
+                add(w, Some(score));
             }
-            let win_take = windows.len().min(3);
-            out.extend(windows.into_iter().take(win_take));
-            let app_take = 8usize.saturating_sub(out.len()).max(5);
-            out.extend(app_rows.into_iter().take(app_take).map(|(_, _, _, i)| i));
-            return out;
         }
-
-        let mut combined: Vec<(f64, usize, LauncherItem)> = Vec::new();
-        let mut order = 0usize;
-        for w in windows {
-            let s = fuzzy_score(q, &[&w.name, &w.detail]).unwrap_or(0.0);
-            combined.push((s, order, w));
-            order += 1;
+        for e in &self.tmux_entries {
+            let score = if q.len() >= 2 {
+                fuzzy_score(q, &[&e.name, e.name.trim_start_matches('.')])
+            } else {
+                None
+            };
+            add(tmux_to_item(e), score.map(|s| s + 3.));
         }
-        for (s, _, _, a) in app_rows {
-            combined.push((s, order, a));
-            order += 1;
-        }
-        if q.len() >= 2 {
-            for e in &self.tmux_entries {
-                let stripped = e.name.trim_start_matches('.');
-                if let Some(s) = fuzzy_score(q, &[&e.name, stripped]) {
-                    combined.push((s + 3.0, order, tmux_to_item(e)));
-                    order += 1;
+        if !self.qs.privacy && prefs.needs_ssh() {
+            for e in &self.ssh_entries {
+                let item = ssh_to_item(e);
+                if prefs.favorites.contains(&item.key) || alias == Some(&item.key) {
+                    let score = if q.is_empty() {
+                        None
+                    } else {
+                        fuzzy_score(q, &[&item.name])
+                    };
+                    add(item, score.map(|s| s + 3.));
                 }
             }
         }
-        for (item, words) in self.build_all_actions(niri) {
-            if let Some(s) = fuzzy_score(q, &[&item.name, &item.verb, &words, &item.detail]) {
-                combined.push((s + 5.0, order, item));
-                order += 1;
+        if !q.is_empty() || !prefs.favorites.is_empty() || !boosts.is_empty() {
+            for (item, words) in self.build_all_actions() {
+                let score = if q.is_empty() {
+                    None
+                } else {
+                    item.command_score(q, &words)
+                };
+                add(item, score.map(|s| s + 5.));
             }
         }
+        results.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if q.is_empty() {
+            favorites.sort_by_key(|(index, _)| *index);
+            let mut out: Vec<_> = favorites.into_iter().map(|(_, item)| item).collect();
+            let suggestions = 8usize
+                .saturating_sub(out.len() + windows.len().min(3))
+                .max(3);
+            out.extend(results.into_iter().take(suggestions).map(|(_, item)| item));
+            out.extend(windows.into_iter().take(3));
+            return out;
+        }
+        let mut top: Vec<_> = results.into_iter().take(32).map(|(_, item)| item).collect();
 
-        combined.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let mut top: Vec<LauncherItem> = combined.into_iter().take(32).map(|(_, _, i)| i).collect();
-
-        if self.looks_like_math() {
+        if self.looks_like_math() && !top.first().is_some_and(|item| alias == Some(&item.key)) {
             if self.calc_ready() {
                 top.insert(
                     0,
@@ -3987,7 +4006,7 @@ fn tmux_to_item(e: &TmuxEntry) -> LauncherItem {
         } else {
             ItemKind::Project
         },
-        key: String::new(),
+        key: format!("project:{}", e.session_name),
         verb: if e.is_session { "Switch to" } else { "Open" }.into(),
         name: e.name.clone(),
         body: String::new(),
@@ -4015,7 +4034,7 @@ fn ssh_to_item(e: &SshEntry) -> LauncherItem {
         } else {
             ItemKind::Ssh
         },
-        key: String::new(),
+        key: format!("ssh:{}", e.host),
         verb: "SSH".into(),
         name: e.name.clone(),
         body: String::new(),

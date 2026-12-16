@@ -11,10 +11,8 @@ Popout {
     required property var panelWindow
     required property real availableHeight
     property string section: ""
-    readonly property bool inbox: section === "notices"
-    readonly property bool dropdown: Panels.details.includes(section)
     readonly property bool calendar: section === "calendar"
-    readonly property bool curtain: !inbox && !calendar
+    readonly property bool curtain: !calendar
     readonly property int inset: Math.max(18, Math.round(width * 0.046))
     readonly property int gap: Math.min(42, Math.max(16, Math.round(width * 0.024)))
     height: Math.min(availableHeight, body.implicitHeight + gap + 2)
@@ -35,15 +33,12 @@ Popout {
     function showSection() {
         section = Panels.current;
         if (calendar && details.item) details.item.month = new Date();
-        if (!dropdown) {
-            forceActiveFocus();
-            page.contentY = 0;
-        }
-        if (inbox) notices.reset();
+        forceActiveFocus();
+        page.contentY = 0;
     }
 
     Keys.onPressed: event => {
-        if (curtain && !dropdown && event.modifiers === Qt.NoModifier && !event.isAutoRepeat) {
+        if (curtain && event.modifiers === Qt.NoModifier && !event.isAutoRepeat) {
             event.accepted = true;
             switch (event.key) {
             case Qt.Key_A: Panels.open("audio", Panels.output); break;
@@ -61,49 +56,12 @@ Popout {
         } else if (calendar && details.item && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Home].includes(event.key)) {
             if (event.key === Qt.Key_Home) details.item.month = new Date();
             else details.item.shift(event.key === Qt.Key_Left ? -1 : 1);
-        } else if (inbox && [Qt.Key_Up, Qt.Key_Down].includes(event.key)) {
-            notices.scrollBy(event.key === Qt.Key_Up ? -48 : 48);
-        } else if (curtain && !dropdown && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down].includes(event.key)) {
+        } else if (curtain && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down].includes(event.key)) {
             controls.focusControl(event.key);
         } else if ([Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key)) {
             page.scrollTo(page.contentY + (event.key === Qt.Key_PageUp ? -1 : 1) * page.height * 0.8);
         } else return;
         event.accepted = true;
-    }
-
-    Controls.Popup {
-        id: menu
-        readonly property bool refresh: root.section === "refresh"
-        readonly property bool audio: root.section === "audio"
-        parent: audio ? controls.audioAnchor : refresh ? controls.refreshAnchor : root.section === "bluetooth" ? controls.bluetoothAnchor : controls.wifiAnchor
-        visible: root.open && root.dropdown
-        focus: true
-        closePolicy: Controls.Popup.CloseOnEscape | Controls.Popup.CloseOnPressOutsideParent
-        width: Math.min(refresh ? 156 : 344, root.width - 24)
-        margins: 10
-        readonly property real anchorX: parent.mapToItem(root, 0, 0).x
-        x: Math.min(-12, root.width - root.inset - width - anchorX)
-        y: parent.height + 6
-        padding: 14
-        onClosed: if (root.open && root.dropdown) Panels.back()
-        background: Rectangle {
-            radius: Theme.radiusMd
-            color: Theme.bg
-            border.color: Theme.outline
-            Rectangle { width: parent.width; height: 2; color: Theme.accent }
-        }
-        enter: Transition {
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.reduceMotion ? 0 : Theme.durFast }
-        }
-        contentItem: Loader {
-            active: menu.visible && root.dropdown
-            sourceComponent: menu.audio ? sound : menu.refresh ? rates
-                : root.section === "wifi" ? wifi : root.section === "bluetooth" ? bluetooth : null
-            Component { id: sound; AudioChoices {} }
-            Component { id: rates; RefreshChoices { onSelected: menu.close() } }
-            Component { id: wifi; WifiPage {} }
-            Component { id: bluetooth; BluetoothPage {} }
-        }
     }
 
     Flickable {
@@ -167,7 +125,6 @@ Popout {
                 }
             }
 
-            NoticesSheet { id: notices; visible: root.inbox; Layout.fillWidth: true }
             CurtainControls {
                 id: controls
                 visible: root.curtain

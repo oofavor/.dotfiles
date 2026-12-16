@@ -55,7 +55,6 @@ pub enum HitTarget {
     Row(usize),
     ActivateSelected,
     ToggleActions,
-    EscLink,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -120,8 +119,15 @@ fn group_title(state: &LauncherState, item: &LauncherItem) -> &'static str {
             "tms" | "ssh" => "Developer",
             _ => "System",
         }
-    } else if item.key == "focus_session" {
-        "Now"
+    } else if state.prefs.favorites.contains(&item.key)
+        && (item.kind != ItemKind::Window
+            || state
+                .items
+                .iter()
+                .find(|row| row.key == item.key)
+                .is_some_and(|first| first.action == item.action))
+    {
+        "Favorites"
     } else if item.kind == ItemKind::Window {
         "Open Windows"
     } else {
@@ -742,7 +748,7 @@ impl Renderer {
             cx = btn_rect.x + btn_rect.w + 8.0;
         }
 
-        // Path-style monospace breadcrumbs (e.g. `@controls / wi-fi / connect`)
+        // Path-style monospace breadcrumbs (e.g. `@ / wi-fi / connect`)
         let path_crumbs = state.context_path();
         if !path_crumbs.is_empty() {
             for (idx, seg) in path_crumbs.iter().enumerate() {
@@ -854,31 +860,21 @@ impl Renderer {
             cx += 2.0;
         }
 
-        // Minimal `❯` Telescope/fzf prompt glyph
         let prompt_col = if armed {
             t.bar_alert
-        } else if state.normal_mode() {
-            t.dim.alpha(0.65)
         } else {
             t.accent
         };
-        let prompt_w = self.measure_text("❯", &mono, 15.5, Weight::SEMIBOLD, None);
-        self.draw_text(
+        self.draw_icon_centered(
             &mut pixmap,
             scale,
-            "❯",
-            &mono,
-            15.5,
-            Weight::SEMIBOLD,
-            Style::Normal,
-            None,
+            "chevron_right",
+            19.0,
+            cx + 5.0,
+            oy + input_h * 0.5,
             prompt_col,
-            cx,
-            oy + (input_h - 19.0) * 0.5,
-            prompt_w + 2.0,
-            false,
         );
-        cx += prompt_w + 9.0;
+        cx += 18.0;
 
         // Right side of input bar (right-to-left): Eye / Clear × / Split Preview toggle / fzf N/M counter
         let mut input_right = right_edge;
@@ -1022,7 +1018,7 @@ impl Renderer {
                     let count_str = format!("{cur}/{actionable}");
                     let cw = self.measure_text(&count_str, &mono, 11.5, Weight::MEDIUM, None);
                     let c_x = input_right - cw;
-                    let c_col = if !state.input.is_empty() || state.normal_mode() {
+                    let c_col = if !state.input.is_empty() {
                         t.accent.alpha(0.85)
                     } else {
                         t.dim.alpha(0.82)
@@ -1055,7 +1051,7 @@ impl Renderer {
         let in_y = oy + (input_h - in_line_h) * 0.5;
 
         let caret = t.accent.alpha(
-            if state.panel.is_some() || state.show_help || state.normal_mode() {
+            if state.panel.is_some() || state.show_help {
                 0.
             } else {
                 frame.caret
@@ -1066,7 +1062,7 @@ impl Renderer {
                 self.draw_text(
                     &mut pixmap,
                     scale,
-                    "Enter Wi-Fi password...",
+                    "Enter Wi-Fi password…",
                     in_family,
                     in_size,
                     Weight::NORMAL,
@@ -1093,22 +1089,17 @@ impl Renderer {
                 } else {
                     "•".repeat(state.password.chars().count())
                 };
-                let tw = self.draw_text(
+                let caret_x = self.draw_input(
                     &mut pixmap,
                     scale,
                     &shown,
-                    in_family,
+                    shown.len(),
                     in_size,
-                    Weight::NORMAL,
-                    Style::Normal,
-                    None,
                     t.text_strong,
                     cx,
                     in_y,
                     input_w,
-                    true,
                 );
-                let caret_x = (cx + tw + 1.5).min(input_right - 2.0);
                 fill_rect(
                     &mut pixmap,
                     scale,
@@ -1129,7 +1120,13 @@ impl Renderer {
                 19.0,
                 caret,
             );
-            let ph = state.placeholder();
+            let (ph, _) = self.elide_text(
+                &state.placeholder(),
+                in_family,
+                in_size,
+                Weight::NORMAL,
+                input_w,
+            );
             self.draw_text(
                 &mut pixmap,
                 scale,
@@ -1146,28 +1143,17 @@ impl Renderer {
                 true,
             );
         } else {
-            let tw = self.draw_text(
+            let caret_x = self.draw_input(
                 &mut pixmap,
                 scale,
                 &state.input,
-                in_family,
+                state.cursor,
                 in_size,
-                Weight::NORMAL,
-                Style::Normal,
-                None,
                 t.text_strong,
                 cx,
                 in_y,
                 input_w,
-                true,
             );
-            let before = state.input.get(..state.cursor).unwrap_or(&state.input);
-            let advance = if before == state.input {
-                tw
-            } else {
-                self.measure_text(before, in_family, in_size, Weight::NORMAL, None)
-            };
-            let caret_x = (cx + advance + 1.5).min(input_right - 2.0);
             if state.action_notice.is_none() {
                 fill_rect(
                     &mut pixmap,
@@ -1204,7 +1190,9 @@ impl Renderer {
         let mut y = oy + (INPUT_H + 1) as f32;
         let list_w = layout.list_w() as f32;
 
-        if let Some(ref net_name) = state.pending_network {
+        if state.show_help {
+            self.draw_help_overlay(&mut pixmap, &mut hits, state, layout, scale);
+        } else if let Some(ref net_name) = state.pending_network {
             let info_h = 64.0;
             let blue = Rgba::from_hex("#2979d6");
             draw_icon_tile(
@@ -1279,22 +1267,14 @@ impl Renderer {
                 let bg = if armed {
                     t.bar_alert.alpha(0.20)
                 } else {
-                    t.accent.alpha(if t.is_light {
-                        if state.normal_mode() { 0.13 } else { 0.095 }
-                    } else if state.normal_mode() {
-                        0.15
-                    } else {
-                        0.115
-                    })
+                    t.accent.alpha(if t.is_light { 0.11 } else { 0.13 })
                 };
                 // Concentric inner corner: outer 14px - 8px inset = 6px
                 fill_rounded_rect(&mut pixmap, scale, pill_x, sy, pill_w, row_h, 6.0, bg);
                 let rim = if armed {
                     t.bar_alert.alpha(0.72)
-                } else if state.normal_mode() {
-                    t.accent.alpha(0.32)
                 } else {
-                    t.fg.alpha(0.06)
+                    t.accent.alpha(0.22)
                 };
                 stroke_rounded_rect(
                     &mut pixmap,
@@ -1575,85 +1555,28 @@ impl Renderer {
                         let mut rx = pill_x + pill_w - 10.0 + frame.offset;
 
                         if is_danger {
-                            let confirm_pill = if state.armed == "Delete" {
-                                "DELETE"
+                            let key = if state.armed == "Delete" {
+                                "Shift+Enter"
                             } else {
-                                "CONFIRM"
+                                "Enter"
                             };
-                            let pw_lbl = self.measure_text(
-                                confirm_pill,
-                                &mono,
-                                10.5,
-                                Weight::SEMIBOLD,
-                                None,
-                            ) + 12.0;
-                            let ph_lbl = 19.0;
-                            let px = rx - pw_lbl;
-                            let py = ry + (row_h - ph_lbl) * 0.5;
-                            fill_rounded_rect(
+                            let width =
+                                self.measure_text(key, &mono, 10.5, Weight::MEDIUM, None) + 12.;
+                            self.draw_keycap_mono(
                                 &mut pixmap,
                                 scale,
-                                px,
-                                py,
-                                pw_lbl,
-                                ph_lbl,
+                                rx - width,
+                                ry + (row_h - 19.) * 0.5,
+                                width,
+                                19.,
                                 4.5,
-                                t.bar_alert.alpha(0.24),
-                            );
-                            stroke_rounded_rect(
-                                &mut pixmap,
-                                scale,
-                                px + 0.5,
-                                py + 0.5,
-                                pw_lbl - 1.0,
-                                ph_lbl - 1.0,
-                                4.0,
-                                1.0,
-                                t.bar_alert,
-                            );
-                            self.draw_text(
-                                &mut pixmap,
-                                scale,
-                                confirm_pill,
-                                &mono,
+                                t.bar_alert.alpha(0.10),
+                                t.bar_alert.alpha(0.55),
+                                key,
                                 10.5,
-                                Weight::SEMIBOLD,
-                                Style::Normal,
-                                None,
                                 t.bar_alert,
-                                px + 6.0,
-                                py + (ph_lbl - 13.0) * 0.5,
-                                pw_lbl - 12.0,
-                                false,
                             );
-                            rx = px - 8.0;
-
-                            if layout.preview_w == 0 {
-                                let warn_msg = if state.armed == "Delete" {
-                                    "Shift+↵ delete"
-                                } else {
-                                    "↵ confirm"
-                                };
-                                let ww =
-                                    self.measure_text(warn_msg, &mono, 11.0, Weight::MEDIUM, None);
-                                let wx = rx - ww;
-                                self.draw_text(
-                                    &mut pixmap,
-                                    scale,
-                                    warn_msg,
-                                    &mono,
-                                    11.0,
-                                    Weight::MEDIUM,
-                                    Style::Normal,
-                                    None,
-                                    t.bar_alert,
-                                    wx,
-                                    ry + (row_h - 14.0) * 0.5,
-                                    ww + 2.0,
-                                    false,
-                                );
-                                rx = wx - 12.0;
-                            }
+                            rx -= width + 10.;
                         } else if state.mode() == Mode::Controls
                             && !item.badge.is_empty()
                             && !item.prefix.is_empty()
@@ -2004,87 +1927,45 @@ impl Renderer {
         let foot_h = FOOTER_H as f32;
         let foot_cy = foot_y + foot_h * 0.5;
 
-        // Mode pill (lualine-style high-contrast block)
-        let (mode_label, pill_fill, pill_border, pill_fg) = {
-            let ink_on_accent = if t.is_light {
-                Rgba::new(255, 255, 255, 255)
-            } else {
-                Rgba::from_hex("#0d0e11")
-            };
-            if armed {
-                (
-                    "CONFIRM",
-                    t.bar_alert,
-                    t.bar_alert,
-                    Rgba::new(255, 255, 255, 255),
-                )
-            } else if state.show_help {
-                ("HELP", t.accent, t.accent, ink_on_accent)
-            } else if state.panel.is_some() {
-                ("ACTIONS", t.accent, t.accent, ink_on_accent)
-            } else if state.input_mode == crate::state::InputMode::PendingG {
-                ("G …", t.secondary, t.secondary, ink_on_accent)
-            } else if state.normal_mode() {
-                ("NORMAL", t.accent, t.accent, ink_on_accent)
-            } else {
-                (
-                    "INSERT",
-                    t.fg.alpha(if t.is_light { 0.09 } else { 0.11 }),
-                    t.fg.alpha(if t.is_light { 0.16 } else { 0.16 }),
-                    t.fg,
-                )
-            }
-        };
-        let mut lx_foot = ox + 12.0;
-        let mp_w = self.measure_text(mode_label, &mono, 10.0, Weight::BOLD, Some(0.5)) + 14.0;
-        let mp_h = 20.0;
-        let mp_y = foot_y + (foot_h - mp_h) * 0.5;
-        fill_rounded_rect(&mut pixmap, scale, lx_foot, mp_y, mp_w, mp_h, 4.5, pill_fill);
-        stroke_rounded_rect(
-            &mut pixmap,
-            scale,
-            lx_foot + 0.5,
-            mp_y + 0.5,
-            mp_w - 1.0,
-            mp_h - 1.0,
-            4.0,
-            1.0,
-            pill_border,
-        );
-        self.draw_text(
-            &mut pixmap,
-            scale,
-            mode_label,
-            &mono,
-            10.0,
-            Weight::BOLD,
-            Style::Normal,
-            Some(0.5),
-            pill_fg,
-            lx_foot + 7.0,
-            mp_y + (mp_h - 12.5) * 0.5,
-            mp_w - 12.0,
-            false,
-        );
-        lx_foot += mp_w + 10.0;
-
-        // Statusline context segment + jump history or contextual hint
+        let lx_foot = ox + 12.0;
         let status_txt = if armed {
             state.footer_hint()
         } else if state.pending_network.is_some() {
-            "^H show/hide password".to_string()
+            "Alt+H  Show / hide password".into()
         } else if state.show_help {
-            "Esc / ? / q close help".to_string()
-        } else if state.normal_mode() {
-            format!("{}  ·  j/k  /  :  p  y", state.status_segment())
+            "Ctrl+/  Hide shortcuts".into()
+        } else if state.panel.as_ref().is_some_and(|p| p.editing_alias()) {
+            "Enter  Save alias".into()
+        } else if state.panel.is_some() {
+            "↑↓  Select   ·   Enter  Choose".into()
+        } else if state.inbox() && state.action_notice.is_none() {
+            "Tab  Actions   ·   Del  Dismiss".into()
+        } else if state.controls_root() {
+            "Tab  Complete   ·   @n  Inbox".into()
+        } else if matches!(state.mode(), Mode::Search | Mode::Actions)
+            && !state.arg().is_empty()
+            && let Some(section) = state.items.get(state.selected).and_then(LauncherItem::connector)
+        {
+            format!("@{section}  More options")
+        } else if state.mode() == Mode::Search && !state.qs.privacy {
+            "?  Files   ·   @  Connectors   ·   Ctrl+R  History".into()
+        } else if state.can_step_back() {
+            if state.has_actions() {
+                "Ctrl+H  Back   ·   Alt+P  Preview".into()
+            } else {
+                "Alt+P  Preview".into()
+            }
         } else {
-            format!("{}  ·  ^C normal", state.status_segment())
+            "?  Files   ·   @  Connectors".into()
         };
-        let status_col = if armed {
-            t.bar_alert
+        let status_col = if armed { t.bar_alert } else { t.dim };
+        let available = (sw * 0.42).min((ox + sw - lx_foot - 218.).max(0.));
+        let available = if armed || state.show_help {
+            sw * 0.55
         } else {
-            t.dim
+            available
         };
+        let (status_txt, _) = self.elide_text(&status_txt, &mono, 11., Weight::MEDIUM, available);
         let sw_l = self.draw_text(
             &mut pixmap,
             scale,
@@ -2097,34 +1978,12 @@ impl Renderer {
             status_col,
             lx_foot,
             foot_y + (foot_h - 14.0) * 0.5,
-            sw * 0.42,
+            available,
             true,
         );
-        lx_foot += sw_l + 8.0;
+        let fx_left_limit = lx_foot + sw_l + 14.0;
 
-        if !armed && !state.nav_history.is_empty() && !state.show_help && state.panel.is_none() {
-            let jmp = format!("^O ↩{}", state.nav_history.len());
-            let jw = self.measure_text(&jmp, &mono, 10.5, Weight::MEDIUM, None);
-            self.draw_text(
-                &mut pixmap,
-                scale,
-                &jmp,
-                &mono,
-                10.5,
-                Weight::MEDIUM,
-                Style::Normal,
-                None,
-                t.accent.alpha(0.85),
-                lx_foot,
-                foot_y + (foot_h - 13.5) * 0.5,
-                jw + 2.0,
-                false,
-            );
-            lx_foot += jw + 8.0;
-        }
-        let fx_left_limit = lx_foot + 6.0;
-
-        // Right-aligned compact lualine hints: Primary ↵ | Actions ^K / ␣ | Help ?
+        // Right-aligned shortcuts
         let mut fx = ox + sw - 12.0;
         let (sec_key_fill, sec_key_border, sec_key_fg, sec_lbl_fg, sep_col) = if t.is_light {
             (
@@ -2144,10 +2003,9 @@ impl Renderer {
             )
         };
 
-        // `?` Which-Key help button on far right
         if !armed && state.pending_network.is_none() {
             let kh = 20.0;
-            let kw = 22.0;
+            let kw = 52.0;
             let ky = foot_y + (foot_h - kh) * 0.5;
             let kx = fx - kw;
             let (hf, hb, hfg) = if state.show_help {
@@ -2155,7 +2013,7 @@ impl Renderer {
             } else {
                 (sec_key_fill, sec_key_border, sec_key_fg)
             };
-            self.draw_keycap_mono(&mut pixmap, scale, kx, ky, kw, kh, 4.5, hf, hb, "?", 11.0, hfg);
+            self.draw_keycap_mono(&mut pixmap, scale, kx, ky, kw, kh, 4.5, hf, hb, "Ctrl+/", 11.0, hfg);
             hits.targets.push((
                 LogicalRect {
                     x: kx - 2.0,
@@ -2171,8 +2029,12 @@ impl Renderer {
         if !armed && !state.show_help {
             let (sec_lbl, sec_key, sec_target) = if state.panel.is_some() || state.has_actions() {
                 (
-                    "Actions",
-                    if state.normal_mode() { "␣" } else { "^K" },
+                    if state.panel.is_some() {
+                        "Close menu"
+                    } else {
+                        "Actions"
+                    },
+                    "Alt+Enter",
                     HitTarget::TogglePanel,
                 )
             } else if matches!(state.mode(), Mode::Search | Mode::Actions)
@@ -2194,8 +2056,8 @@ impl Renderer {
                     } else {
                         "Back"
                     },
-                    "Esc",
-                    HitTarget::EscLink,
+                    "Ctrl+H",
+                    HitTarget::Back,
                 )
             };
 
@@ -2254,14 +2116,14 @@ impl Renderer {
             }
         }
 
-        let primary_lbl = if state.panel.is_some() || state.show_help {
+        let primary_lbl = if state.panel.is_some() || state.show_help || state.armed == "Delete" {
             String::new()
         } else {
             state.primary_action_label()
         };
         if !primary_lbl.is_empty() && fx > fx_left_limit + 40.0 {
             let kh = 20.0;
-            let kw = 22.0;
+            let kw = 52.0;
             let ky = foot_y + (foot_h - kh) * 0.5;
             let kx = fx - kw;
             let (pk_fill, pk_border, pk_fg, pl_fg) = if armed {
@@ -2332,18 +2194,18 @@ impl Renderer {
         }
 
         if let Some(panel) = &state.panel {
-            let esc_x = fx - 32.0;
+            let esc_x = fx - 54.0;
             self.draw_keycap_mono(
                 &mut pixmap,
                 scale,
                 esc_x,
                 foot_cy - 10.0,
-                30.0,
+                52.0,
                 20.0,
                 4.5,
                 sec_key_fill,
                 sec_key_border,
-                "Esc",
+                "Ctrl+H",
                 10.5,
                 sec_key_fg,
             );
@@ -2366,14 +2228,12 @@ impl Renderer {
                 LogicalRect {
                     x: esc_x - 40.0,
                     y: foot_y,
-                    w: 76.0,
+                    w: 96.0,
                     h: foot_h,
                 },
                 HitTarget::PanelBack,
             ));
             self.draw_action_panel(&mut pixmap, &mut hits, panel, t, layout, scale, frame);
-        } else if state.show_help {
-            self.draw_help_overlay(&mut pixmap, &mut hits, state, layout, scale);
         }
 
         let pm_ref = self.scratch.insert(pixmap);
@@ -2461,21 +2321,8 @@ impl Renderer {
                             sw.fg.alpha(0.18)
                         },
                     );
-                    // Simulated mini prompt line
-                    self.draw_text(
-                        pm,
-                        scale,
-                        "❯",
-                        &mono,
-                        12.0,
-                        Weight::BOLD,
-                        Style::Normal,
-                        None,
-                        sw.accent,
-                        inner_x + 12.0,
-                        cy + 10.0,
-                        16.0,
-                        false,
+                    self.draw_icon_centered(
+                        pm, scale, "chevron_right", 15.0, inner_x + 16.0, cy + 17.5, sw.accent,
                     );
                     self.draw_text(
                         pm,
@@ -2906,7 +2753,7 @@ impl Renderer {
                 self.draw_text(
                     pm,
                     scale,
-                    "↵ copy result · y yank",
+                    "Enter  Copy result",
                     &mono,
                     11.0,
                     Weight::NORMAL,
@@ -3075,11 +2922,11 @@ impl Renderer {
                 );
 
                 let mut footer_meta = if is_dir {
-                    "↵ terminal · Shift+↵ fm · y yank".to_string()
+                    "↵ terminal · Shift+↵ fm · Ctrl+Y copy".to_string()
                 } else if is_text {
-                    "↵ nvim · Shift+↵ open · y yank".to_string()
+                    "↵ nvim · Shift+↵ open · Ctrl+Y copy".to_string()
                 } else {
-                    "↵ open · Shift+↵ term · y yank".to_string()
+                    "↵ open · Shift+↵ term · Ctrl+Y copy".to_string()
                 };
 
                 match state.file_previews.get(abs_path) {
@@ -3132,7 +2979,7 @@ impl Renderer {
                         }
                         let sz = crate::sources::human_bytes(*total_bytes);
                         let trunc = if *truncated { " · preview" } else { "" };
-                        footer_meta = format!("{sz}{trunc} · ↵ nvim · y yank");
+                        footer_meta = format!("{sz}{trunc} · ↵ nvim · Ctrl+Y copy");
                     }
                     Some(crate::sources::FilePreviewContent::Directory {
                         entries,
@@ -3204,7 +3051,7 @@ impl Renderer {
                                 ly += line_h;
                             }
                         }
-                        footer_meta = format!("{total_count} items · ↵ term · y yank");
+                        footer_meta = format!("{total_count} items · ↵ term · Ctrl+Y copy");
                     }
                     Some(crate::sources::FilePreviewContent::Image { img, total_bytes }) => {
                         blit_image_fit(
@@ -3247,7 +3094,7 @@ impl Renderer {
                             inner_w - 16.0,
                             true,
                         );
-                        footer_meta = format!("{sz} · ↵ open · y yank");
+                        footer_meta = format!("{sz} · ↵ open · Ctrl+Y copy");
                     }
                     None => {
                         self.draw_text(
@@ -3390,9 +3237,9 @@ impl Renderer {
                 }
 
                 let hint = if state.has_actions() {
-                    "↵ run · ^K actions · y yank"
+                    "↵ run · Alt+Enter actions · Ctrl+Y copy"
                 } else {
-                    "↵ open · y yank"
+                    "↵ open · Ctrl+Y copy"
                 };
                 self.draw_text(
                     pm,
@@ -3413,7 +3260,7 @@ impl Renderer {
         }
     }
 
-    /// Which-Key style floating keyboard shortcuts overlay (`?` / `Ctrl+/`).
+    /// Which-Key style floating keyboard shortcuts overlay (`Ctrl+/`).
     fn draw_help_overlay(
         &mut self,
         pm: &mut Pixmap,
@@ -3430,17 +3277,6 @@ impl Renderer {
         let sw = layout.sheet_w as f32;
         let body_top = oy + (INPUT_H + 1) as f32;
         let body_h = (layout.footer_y - INPUT_H - 2) as f32;
-
-        // Subtle dim over list body
-        fill_rect(
-            pm,
-            scale,
-            ox + 1.0,
-            body_top,
-            sw - 2.0,
-            body_h,
-            Rgba::new(0, 0, 0, if t.is_light { 36 } else { 118 }),
-        );
 
         let pad_x = 18.0;
         let pad_y = 12.0;
@@ -3480,7 +3316,7 @@ impl Renderer {
         self.draw_text(
             pm,
             scale,
-            "KEYMAPS · VIM & TELESCOPE",
+            "KEYBOARD SHORTCUTS",
             &mono,
             10.5,
             Weight::BOLD,
@@ -3492,7 +3328,7 @@ impl Renderer {
             w * 0.6,
             true,
         );
-        let close_hint = "Esc / ? / q";
+        let close_hint = "Ctrl+/  Hide";
         let chw = self.measure_text(close_hint, &mono, 10.5, Weight::MEDIUM, None);
         self.draw_text(
             pm,
@@ -3517,7 +3353,7 @@ impl Renderer {
         let col_w = (w - 28.0 - col_gap) * 0.5;
         let max_y = y + h - 10.0;
 
-        let left_groups = ["MOTION", "INSERT"];
+        let left_groups = ["MOTION", "EDIT"];
         let right_groups = ["MODES", "ACTIONS"];
 
         for (col_idx, groups) in [left_groups, right_groups].iter().enumerate() {
@@ -3664,7 +3500,7 @@ impl Renderer {
             HitTarget::PanelBody,
         ));
 
-        let hdr = format!("ACTIONS · {}", panel.title.to_uppercase());
+        let hdr = panel.title.to_uppercase();
         let (title, _) = self.elide_text(&hdr, &mono, 10.0, Weight::BOLD, width - 72.0);
         self.draw_text(
             pm,
@@ -3839,45 +3675,31 @@ impl Renderer {
             1.0,
             t.fg.alpha(0.11),
         );
-        self.draw_text(
-            pm,
-            scale,
-            "❯",
-            &mono,
-            13.5,
-            Weight::SEMIBOLD,
-            Style::Normal,
-            None,
-            t.accent,
-            x + 14.0,
-            bottom - 27.5,
-            14.0,
-            false,
+        self.draw_icon_centered(
+            pm, scale, "chevron_right", 17.0, x + 17.0, bottom - 19.0, t.accent,
         );
         let empty = panel.query.is_empty();
-        let query = if empty {
-            "filter actions…"
+        let query = if empty && panel.editing_alias() {
+            "Type alias or clear to remove…"
+        } else if empty && panel.standalone {
+            "Filter…"
+        } else if empty {
+            "Filter actions…"
         } else {
             panel.query.as_str()
         };
         let available = width - 48.0;
-        let (text, tw) = self.elide_text(query, &mono, 12.5, Weight::NORMAL, available);
-        self.draw_text(
+        let caret_x = self.draw_input(
             pm,
             scale,
-            &text,
-            &mono,
+            query,
+            if empty { 0 } else { query.len() },
             12.5,
-            Weight::NORMAL,
-            Style::Normal,
-            None,
             if empty { t.dim } else { t.fg },
             x + 32.0,
             bottom - 26.5,
             available,
-            true,
         );
-        let caret_x = if empty { x + 30.0 } else { x + 33.0 + tw };
         fill_rect(
             pm,
             scale,
@@ -4213,6 +4035,58 @@ impl Renderer {
         }
     }
 
+    // Scroll the shaped run in device pixels so the caret stays visible at either edge.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_input(
+        &mut self,
+        pm: &mut Pixmap,
+        scale: f32,
+        text: &str,
+        cursor: usize,
+        size: f32,
+        color: Rgba,
+        x: f32,
+        y: f32,
+        width: f32,
+    ) -> f32 {
+        let font = self.mono_code_family.clone();
+        let px = size * scale;
+        let lh = (size * 1.25).round() * scale;
+        let run = self.shape_cached(text, &font, px, lh, Weight::NORMAL, Style::Normal);
+        let advance = if cursor == text.len() {
+            run.line_w
+        } else {
+            self.shape_cached(
+                text.get(..cursor).unwrap_or(""),
+                &font,
+                px,
+                lh,
+                Weight::NORMAL,
+                Style::Normal,
+            )
+            .line_w
+        };
+        let left = (x * scale).round() as i32;
+        let right = ((x + width) * scale).round() as i32;
+        let scroll = input_scroll(advance, run.line_w, width * scale, px);
+        draw_cached_run(
+            &mut self.font_system,
+            &mut self.swash_cache,
+            pm,
+            &run,
+            left - scroll,
+            (y * scale).round() as i32,
+            color,
+            Some(left..right),
+            0.,
+        );
+        if cursor == 0 {
+            x - 2.
+        } else {
+            x + (advance - scroll as f32) / scale + 1.
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_text(
         &mut self,
@@ -4239,8 +4113,8 @@ impl Renderer {
 
         let draw_x = (x * scale).round() as i32;
         let draw_y = (y * scale).round() as i32;
-        let max_px_x = if clip_right {
-            Some(((x + max_w) * scale).round() as i32)
+        let clip_x = if clip_right {
+            Some(0..((x + max_w) * scale).round() as i32)
         } else {
             None
         };
@@ -4255,7 +4129,7 @@ impl Renderer {
                 draw_x,
                 draw_y,
                 color,
-                max_px_x,
+                clip_x,
                 extra_px,
             );
             (run.line_w + (run.glyphs.len().saturating_sub(1) as f32) * extra_px) / scale
@@ -4265,18 +4139,38 @@ impl Renderer {
     }
 }
 
+fn input_scroll(advance: f32, total: f32, width: f32, em: f32) -> i32 {
+    let overflow = (total + em * 0.35 - width).max(0.);
+    (advance + em * 2. - width).clamp(0., overflow).ceil() as i32
+}
+
+#[cfg(test)]
+#[test]
+fn long_input_tracks_the_cursor() {
+    for scale in [1., 1.5, 2.] {
+        let width = 300. * scale;
+        let em = 15. * scale;
+        let total = 900. * scale;
+        assert_eq!(input_scroll(0., total, width, em), 0);
+        assert_eq!(input_scroll(40., 40., width, em), 0);
+        for advance in [width, total * 0.6, total] {
+            let caret = advance - input_scroll(advance, total, width, em) as f32;
+            assert!(caret > 0. && caret + 3. * scale <= width);
+        }
+    }
+}
+
 fn row_right_label(item: &LauncherItem) -> String {
-    if item.key == "focus_session" || (item.kind == ItemKind::Scheme && !item.active) {
+    if item.kind == ItemKind::Scheme && !item.active {
         return String::new();
     }
-    if !item.badge.is_empty()
+    if matches!(
+        item.kind,
+        ItemKind::Emoji | ItemKind::Sum | ItemKind::Notice | ItemKind::File | ItemKind::Setting
+    ) || !item.badge.is_empty()
         && matches!(
             item.kind,
-            ItemKind::Setting
-                | ItemKind::Scheme
-                | ItemKind::Notice
-                | ItemKind::Clip
-                | ItemKind::Mode
+            ItemKind::Scheme | ItemKind::Clip | ItemKind::Mode
         )
     {
         return item.badge.clone();
@@ -4297,9 +4191,6 @@ fn semantic_icon_tile(
     };
     if is_danger || item.confirm {
         return glass_tile("#ff6b6b", "#c92a2a");
-    }
-    if item.key == "focus_session" {
-        return glass_tile("#55d995", "#138047");
     }
     if item.kind == ItemKind::Mode && item.key == "wifi" {
         return glass_tile("#69b1ff", "#1c64c7");
@@ -4555,12 +4446,14 @@ fn draw_cached_run(
     origin_x: i32,
     origin_y: i32,
     color: Rgba,
-    clip_max_x: Option<i32>,
+    clip_x: Option<std::ops::Range<i32>>,
     extra_px: f32,
 ) {
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
-    let max_x = clip_max_x.map(|m| m.min(pw)).unwrap_or(pw);
+    let clip = clip_x.unwrap_or(0..pw);
+    let min_x = clip.start.max(0);
+    let max_x = clip.end.min(pw);
     let data = pixmap.data_mut();
 
     for (idx, glyph) in run.glyphs.iter().enumerate() {
@@ -4578,6 +4471,9 @@ fn draw_cached_run(
             0
         };
         let gx = origin_x + extra + glyph.x + img.placement.left;
+        if gx >= max_x || gx + gw <= min_x {
+            continue;
+        }
         let gy = origin_y + glyph.y - img.placement.top;
 
         match img.content {
@@ -4595,7 +4491,7 @@ fn draw_cached_run(
                     let dst_row = (dy * pw) as usize;
                     for col in 0..gw {
                         let dx = gx + col;
-                        if dx < 0 || dx >= max_x {
+                        if dx < min_x || dx >= max_x {
                             continue;
                         }
                         let mask = img.data[src_row + col as usize] as u32;
@@ -4631,7 +4527,7 @@ fn draw_cached_run(
                     let dst_row = (dy * pw) as usize;
                     for col in 0..gw {
                         let dx = gx + col;
-                        if dx < 0 || dx >= max_x {
+                        if dx < min_x || dx >= max_x {
                             continue;
                         }
                         let soff = src_row + (col as usize) * 4;

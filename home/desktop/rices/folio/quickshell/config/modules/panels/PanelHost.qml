@@ -59,7 +59,7 @@ PanelWindow {
         anchors.fill: parent
         focus: true
 
-        Keys.onEscapePressed: Panels.back()
+        Keys.onEscapePressed: Panels.close()
 
         Rectangle {
             anchors.fill: parent

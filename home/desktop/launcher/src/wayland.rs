@@ -10,7 +10,7 @@ use crate::render::{
     copy_pixmap_to_wl_argb8888,
 };
 use crate::sources::{self, SshEntry, TmuxEntry};
-use crate::state::{AsyncRequest, InputMode, LauncherState, Mode};
+use crate::state::{AsyncRequest, LauncherState, Mode};
 use smithay_client_toolkit::compositor::Region;
 use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_manager_v1::{self as effects, ExtBackgroundEffectManagerV1},
@@ -286,6 +286,7 @@ impl DaemonApp {
     fn close_window(&mut self) {
         self.cancel_repeat();
         self.state.close();
+        self.flush_async_requests();
         if let Some(win) = &mut self.window
             && win.last_layout.is_some()
             && win.sheet_surface.is_some()
@@ -579,7 +580,9 @@ impl DaemonApp {
                 WorkerResult::Ssh(entries) => {
                     self.state.loading_ssh = false;
                     self.state.ssh_entries = entries;
-                    if self.state.open && self.state.locked_section == "ssh" {
+                    if self.state.open
+                        && (self.state.locked_section == "ssh" || self.state.mode() == Mode::Search)
+                    {
                         self.state.rebuild_items();
                         changed = true;
                     }
@@ -621,6 +624,13 @@ impl DaemonApp {
         if !self.state.open {
             return;
         }
+        if closes_launcher(keysym, self.modifiers.ctrl, self.modifiers.alt, self.modifiers.shift) {
+            self.cancel_repeat();
+            self.destroy_window();
+            self.state.close();
+            self.flush_async_requests();
+            return;
+        }
         let max_rows = self.max_visible_rows();
         self.state.hovered_row = None;
         self.dispatch_key(keysym, utf8, max_rows);
@@ -639,184 +649,59 @@ impl DaemonApp {
         let shift = self.modifiers.shift;
         let cmd_key = normalize_command_keysym(keysym);
 
+        let keysym = if ctrl || alt { cmd_key } else { keysym };
+        if ctrl && !alt && matches!(cmd_key, Keysym::slash | Keysym::question) {
+            self.state.toggle_help();
+            return;
+        }
         if self.state.show_help {
-            if matches!(cmd_key, Keysym::Escape | Keysym::q | Keysym::question)
-                || (ctrl
-                    && matches!(
-                        cmd_key,
-                        Keysym::c
-                            | Keysym::C
-                            | Keysym::bracketleft
-                            | Keysym::slash
-                            | Keysym::question
-                            | Keysym::o
-                    ))
-            {
+            if ctrl && matches!(cmd_key, Keysym::h | Keysym::o) {
                 self.state.show_help = false;
             }
             return;
         }
-
-        if self.state.pending_network.is_some() {
-            if ctrl && !alt && !shift && matches!(cmd_key, Keysym::c | Keysym::bracketleft) {
+        if ctrl && !alt && cmd_key == Keysym::h {
+            if self.state.panel.is_some() {
+                self.state.panel_back();
+            } else {
                 self.state.step_back();
-                return;
             }
-        } else {
-            if ctrl && !alt && matches!(cmd_key, Keysym::slash | Keysym::question) {
-                self.state.toggle_help();
-                return;
-            }
+            return;
+        }
+        if self.state.pending_network.is_none() {
             if alt && !ctrl && cmd_key == Keysym::p {
                 self.state.toggle_preview();
                 return;
             }
-            if ctrl && !alt && cmd_key == Keysym::o {
-                self.state.jump_back();
+            if self.state.mode() == Mode::Search && ((ctrl && !alt && cmd_key == Keysym::r)
+                || (alt && !ctrl && cmd_key == Keysym::h)) {
+                self.state.open_search_list(cmd_key == Keysym::r);
                 return;
             }
-            if !alt
-                && ((ctrl && !shift && matches!(cmd_key, Keysym::c | Keysym::bracketleft))
-                    || (keysym == Keysym::Escape && self.state.escape_navigates()))
-            {
-                self.state.input_mode = InputMode::Normal;
-                self.state.armed.clear();
-                return;
-            }
-        }
-
-        let mut keysym = if ctrl || alt { cmd_key } else { keysym };
-        if self.state.normal_mode() {
-            let pending = self.state.input_mode == InputMode::PendingG;
-            self.state.input_mode = InputMode::Normal;
-            match cmd_key {
-                Keysym::u | Keysym::d if ctrl => {
-                    let half = (max_rows / 2).max(1) as isize;
-                    self.jump(if cmd_key == Keysym::u { -half } else { half }, max_rows);
-                    return;
-                }
-                _ if ctrl || alt => {}
-                Keysym::i | Keysym::slash => {
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::a => {
-                    self.state.cursor = self.state.input.len();
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::I => {
-                    self.state.cursor = 0;
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::c | Keysym::x => {
-                    self.state.clear_input();
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::colon => {
-                    self.state.start("actions");
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::f | Keysym::asciitilde => {
-                    self.state.start("~");
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::at => {
-                    self.state.start("@");
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::semicolon => {
-                    self.state.start(";");
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::equal => {
-                    self.state.start("=");
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::greater => {
-                    self.state.start(">");
-                    self.state.input_mode = InputMode::Insert;
-                    return;
-                }
-                Keysym::question => {
-                    self.state.toggle_help();
-                    return;
-                }
-                Keysym::p => {
-                    self.state.toggle_preview();
-                    return;
-                }
-                Keysym::y => {
-                    self.state.copy_selected_quick();
-                    return;
-                }
-                Keysym::g if !pending => {
-                    self.state.input_mode = InputMode::PendingG;
-                    return;
-                }
-                Keysym::g | Keysym::Home | Keysym::G | Keysym::End => {
-                    let last = matches!(cmd_key, Keysym::G | Keysym::End);
-                    let count = self
-                        .state
-                        .panel
-                        .as_ref()
-                        .map_or(self.state.items.len(), |p| p.len())
-                        as isize;
-                    self.jump(if last { count } else { -count }, max_rows);
-                    return;
-                }
-                Keysym::H | Keysym::M | Keysym::L if self.state.panel.is_none() => {
-                    if !self.state.items.is_empty() {
-                        let vis = self
-                            .state
-                            .items
-                            .len()
-                            .saturating_sub(self.state.scroll_offset)
-                            .min(max_rows);
-                        if vis > 0 {
-                            let target = match cmd_key {
-                                Keysym::H => self.state.scroll_offset,
-                                Keysym::M => self.state.scroll_offset + vis / 2,
-                                _ => self.state.scroll_offset + vis - 1,
-                            };
-                            self.state.selected = target.min(self.state.items.len() - 1);
-                            self.state.armed.clear();
-                            self.state.queue_selected_file_preview();
-                        }
+            if ctrl && !alt {
+                match cmd_key {
+                    Keysym::o => { self.state.jump_back(); return; }
+                    Keysym::u | Keysym::d => {
+                        let half = (max_rows / 2).max(1) as isize;
+                        self.jump(if cmd_key == Keysym::u { -half } else { half }, max_rows);
+                        return;
                     }
-                    return;
+                    _ => {}
                 }
-                Keysym::j => keysym = Keysym::Down,
-                Keysym::k => keysym = Keysym::Up,
-                Keysym::h | Keysym::Left => keysym = Keysym::Escape,
-                Keysym::l | Keysym::Right => keysym = Keysym::Return,
-                Keysym::space => return self.state.toggle_panel(),
-                Keysym::q => return self.state.close(),
-                Keysym::Escape
-                | Keysym::Return
-                | Keysym::KP_Enter
-                | Keysym::Up
-                | Keysym::Down
-                | Keysym::Page_Up
-                | Keysym::Page_Down
-                | Keysym::Tab
-                | Keysym::ISO_Left_Tab => {}
-                _ => return,
             }
         }
-
-        if ctrl && keysym == Keysym::k {
+        let keysym = if ctrl && !alt {
+            match keysym {
+                Keysym::l => Keysym::Return,
+                Keysym::p | Keysym::k => Keysym::Up,
+                Keysym::j | Keysym::n => Keysym::Down,
+                _ => keysym,
+            }
+        } else { keysym };
+        if alt && !ctrl && matches!(keysym, Keysym::Return | Keysym::KP_Enter) {
             self.state.toggle_panel();
         } else if let Some(panel) = &mut self.state.panel {
             match keysym {
-                Keysym::Escape => self.state.panel_back(),
                 Keysym::Return | Keysym::KP_Enter => {
                     if shift && !panel.confirming {
                         panel.select_alternate();
@@ -825,8 +710,6 @@ impl DaemonApp {
                 }
                 Keysym::Up | Keysym::ISO_Left_Tab => panel.step(-1),
                 Keysym::Down | Keysym::Tab => panel.step(1),
-                Keysym::p if ctrl => panel.step(-1),
-                Keysym::j | Keysym::n if ctrl => panel.step(1),
                 Keysym::Home => panel.select(0),
                 Keysym::End => panel.select(panel.len().saturating_sub(1)),
                 Keysym::BackSpace => {
@@ -844,10 +727,6 @@ impl DaemonApp {
                         .map(|i| i + 1)
                         .unwrap_or(0);
                     panel.query.truncate(cut);
-                    panel.edit("");
-                }
-                Keysym::u if ctrl => {
-                    panel.query.clear();
                     panel.edit("");
                 }
                 _ if !ctrl && !alt => {
@@ -879,9 +758,6 @@ impl DaemonApp {
         let shift = self.modifiers.shift;
         let alt = self.modifiers.alt;
         match keysym {
-            Keysym::Escape => {
-                self.state.step_back();
-            }
             Keysym::Return | Keysym::KP_Enter => {
                 let idx = self.state.selected;
                 self.state.activate(idx, shift);
@@ -973,22 +849,13 @@ impl DaemonApp {
             Keysym::w if ctrl => {
                 self.delete_prev_word();
             }
-            Keysym::p if ctrl => {
-                self.state.move_selection(-1, max_rows);
-            }
-            Keysym::j | Keysym::n if ctrl => {
-                self.state.move_selection(1, max_rows);
-            }
-            Keysym::u if ctrl => {
-                self.state.clear_input();
-            }
             Keysym::y if ctrl => {
                 self.state.copy_selected_quick();
             }
             Keysym::C if ctrl && shift => {
                 self.state.copy_selected_quick();
             }
-            Keysym::h if ctrl => {
+            Keysym::h if alt && !ctrl => {
                 if self.state.pending_network.is_some() {
                     self.state.show_password = !self.state.show_password;
                 }
@@ -1067,7 +934,6 @@ impl DaemonApp {
         } = event;
 
         let in_panel = self.state.panel.is_some();
-        let normal = self.state.normal_mode();
         let password = self.state.pending_network.is_some();
         let mode = self.state.mode();
         let ctrl = self.modifiers.ctrl;
@@ -1076,7 +942,6 @@ impl DaemonApp {
             move |_, _, app: &mut DaemonApp| {
                 if !app.state.open
                     || app.state.panel.is_some() != in_panel
-                    || app.state.normal_mode() != normal
                     || app.state.pending_network.is_some() != password
                     || app.state.mode() != mode
                     || app.modifiers.ctrl != ctrl
@@ -1198,7 +1063,6 @@ impl DaemonApp {
                 }
             }
             HitTarget::ToggleActions => self.state.toggle_actions(),
-            HitTarget::EscLink => self.state.step_back(),
         }
         self.flush_async_requests();
         if !self.state.open {
@@ -1213,9 +1077,6 @@ impl DaemonApp {
         let Some(ref win) = self.window else {
             return;
         };
-        if self.state.normal_mode() {
-            return;
-        }
         let target = win.hit_map.hit(x, y);
         if let Some(panel) = &mut self.state.panel {
             if let Some(HitTarget::PanelRow(index)) = target
@@ -1463,7 +1324,6 @@ impl KeyboardHandler for DaemonApp {
     ) {
         self.cancel_repeat();
         let before = self.state.mode();
-        let normal = self.state.normal_mode();
         let help = self.state.show_help;
         self.handle_key_action(event.keysym, event.utf8.as_deref());
         let cmd_key = normalize_command_keysym(event.keysym);
@@ -1473,18 +1333,18 @@ impl KeyboardHandler for DaemonApp {
                 Keysym::c
                     | Keysym::C
                     | Keysym::bracketleft
-                    | Keysym::k
+                    | Keysym::l
                     | Keysym::o
+                    | Keysym::r
+                    | Keysym::h
                     | Keysym::y
                     | Keysym::slash
                     | Keysym::question
             ))
-            || (self.modifiers.alt && cmd_key == Keysym::p);
+            || (self.modifiers.alt && matches!(cmd_key, Keysym::p | Keysym::h));
         if self.state.open
             && !self.state.show_help
             && help == self.state.show_help
-            && normal == self.state.normal_mode()
-            && (!normal || normal_repeat(cmd_key, self.modifiers.ctrl))
             && !non_repeat_chord
             && is_repeatable(event.keysym, before, self.state.mode())
         {
@@ -1777,13 +1637,8 @@ fn normalize_command_keysym(ks: Keysym) -> Keysym {
     }
 }
 
-fn normal_repeat(key: Keysym, ctrl: bool) -> bool {
-    match normalize_command_keysym(key) {
-        Keysym::Up | Keysym::Down | Keysym::Page_Up | Keysym::Page_Down | Keysym::j => true,
-        Keysym::k => !ctrl,
-        Keysym::p | Keysym::n | Keysym::u | Keysym::d => ctrl,
-        _ => false,
-    }
+fn closes_launcher(key: Keysym, ctrl: bool, alt: bool, shift: bool) -> bool {
+    key == Keysym::Escape || (ctrl && !alt && !shift && normalize_command_keysym(key) == Keysym::c)
 }
 
 fn is_repeatable(ks: Keysym, before: Mode, after: Mode) -> bool {
@@ -1819,6 +1674,11 @@ fn spawn_worker(
         .spawn(move || {
             for req in rx {
                 match req {
+                    AsyncRequest::SavePreferences(prefs) => {
+                        if let Err(e) = prefs.save(&cfg.usage_file) {
+                            eprintln!("Folio cannot save search preferences: {e}");
+                        }
+                    }
                     AsyncRequest::Qalc(expr) => {
                         let res = math::eval_qalc(&cfg.qalc_bin, &expr);
                         let _ = tx.send(WorkerResult::Qalc { expr, res });
@@ -1869,6 +1729,9 @@ fn spawn_worker(
                         let entries = sources::probe_ssh();
                         let _ = tx.send(WorkerResult::Ssh(entries));
                         ping.ping();
+                    }
+                    AsyncRequest::ReadNotices(ids) => {
+                        let _ = qs_ipc::call_qs(&cfg.qs_sock, "notifications", "markRead", &[&ids]);
                     }
                     AsyncRequest::QsState => {
                         if let Some(qs) = qs_ipc::fetch_state(&cfg.qs_sock) {
@@ -2063,24 +1926,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normal_repeat_only_moves_selection() {
-        for key in [
-            Keysym::l,
-            Keysym::g,
-            Keysym::i,
-            Keysym::space,
-            Keysym::q,
-            Keysym::Right,
-        ] {
-            assert!(!normal_repeat(key, false));
-        }
-        assert!(normal_repeat(Keysym::k, false));
-        assert!(!normal_repeat(Keysym::k, true));
-        assert!(normal_repeat(Keysym::d, true));
+    fn close_is_layout_independent_and_preserves_copy() {
+        assert!(closes_launcher(Keysym::Escape, false, false, false));
+        assert!(closes_launcher(Keysym::c, true, false, false));
+        assert!(closes_launcher(Keysym::Cyrillic_es, true, false, false));
+        assert!(!closes_launcher(Keysym::c, false, false, false));
+        assert!(!closes_launcher(Keysym::C, true, false, true));
     }
 
     #[test]
     fn mode_prefix_is_consumed_once() {
+        assert!(!is_repeatable(Keysym::question, Mode::Search, Mode::Files));
         assert!(!is_repeatable(Keysym::at, Mode::Search, Mode::Controls));
         assert!(is_repeatable(Keysym::at, Mode::Note, Mode::Note));
         assert!(is_repeatable(Keysym::Down, Mode::Controls, Mode::Controls));
@@ -2099,8 +1955,5 @@ mod tests {
         assert_eq!(normalize_command_keysym(Keysym::Cyrillic_el), Keysym::k);
         assert_eq!(normalize_command_keysym(Keysym::Cyrillic_pe), Keysym::g);
         assert_eq!(normalize_command_keysym(Keysym::Cyrillic_PE), Keysym::G);
-        assert!(normal_repeat(Keysym::Cyrillic_o, false));
-        assert!(normal_repeat(Keysym::Cyrillic_el, false));
-        assert!(!normal_repeat(Keysym::Cyrillic_el, true));
     }
 }

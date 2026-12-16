@@ -28,6 +28,7 @@ Singleton {
         const btDevices = BluetoothService.devices.map(d => ({
             name: d.name || d.deviceName || "",
             address: d.address || "",
+            label: BluetoothService.deviceLabel(d),
             paired: !!d.paired,
             connected: !!d.connected,
             pairing: !!d.pairing,
@@ -94,7 +95,12 @@ Singleton {
                 muted: Audio.muted,
                 micMuted: Audio.micMuted,
                 volume: Math.round(Audio.volume * 100),
-                deviceName: Audio.deviceName
+                deviceName: Audio.deviceName,
+                outputs: Privacy.screen ? [] : Audio.outputs.filter(node => node.name).map(node => ({
+                    name: node.name,
+                    label: node.description || node.nickname || node.name,
+                    active: node === Audio.sink
+                }))
             },
             media: {
                 active: Media.active,
@@ -152,7 +158,10 @@ Singleton {
         case "notifications":
             if (fn === "toggleDnd") Notifs.toggleDnd();
             else if (fn === "toggleFocus") Notifs.toggleFocus();
-            else if (fn === "clear") { if (!Privacy.screen) Notifs.clearAll(); }
+            else if (fn === "markRead" && !Privacy.screen) {
+                const seen = new Set(a0.split(",").map(Number));
+                Notifs.unread = Notifs.unread.filter(id => !seen.has(id));
+            } else if (fn === "clear") { if (!Privacy.screen) Notifs.clearAll(); }
             else if (fn === "open" || fn === "dismiss" || fn === "invoke") {
                 const nid = parseInt(a0);
                 const n = Notifs.history.find(x => x.id === nid);
@@ -189,6 +198,11 @@ Singleton {
         case "audio":
             if (fn === "toggleMute") Audio.toggleMute();
             else if (fn === "toggleMicMute") Audio.toggleMicMute();
+            else if (fn === "mixer") Quickshell.execDetached(["pwvucontrol"]);
+            else if (fn === "selectOutput" && a0 && !Privacy.screen) {
+                const node = Audio.outputs.find(output => output.name === a0);
+                if (node) Audio.selectOutput(node);
+            }
             return "ok";
         case "display":
             if (fn === "setChoice") Display.setChoice(parseInt(a0) || 0);

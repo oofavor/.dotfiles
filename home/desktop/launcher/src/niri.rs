@@ -48,11 +48,6 @@ pub struct NiriState {
 }
 
 impl NiriState {
-    pub fn focused_window(&self) -> Option<&NiriWindow> {
-        let id = self.focused_window_id?;
-        self.windows.get(&id)
-    }
-
     pub fn slot_label_for_workspace(&self, ws_id: Option<u64>) -> String {
         let Some(id) = ws_id else {
             return String::new();
@@ -316,18 +311,6 @@ impl NiriClient {
     pub fn focus_workspace(&self, id: u64) {
         self.send_request(json!({
             "Action": { "FocusWorkspace": { "reference": { "Id": id } } }
-        }));
-    }
-
-    pub fn move_window_to_workspace(&self, window_id: u64, ws_id: u64) {
-        self.send_request(json!({
-            "Action": {
-                "MoveWindowToWorkspace": {
-                    "window_id": window_id,
-                    "reference": { "Id": ws_id },
-                    "focus": false
-                }
-            }
         }));
     }
 

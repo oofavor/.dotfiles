@@ -5,6 +5,14 @@ use crate::state::{ItemAction, ItemKind, LauncherState, NoticeOp};
 #[derive(Clone)]
 enum Operation {
     Primary,
+    Pin,
+    MovePin(isize),
+    Hide,
+    Restore(String),
+    Recall(String),
+    Reset,
+    EditAlias,
+    SaveAlias,
     Navigate(&'static str),
     Alternate,
     Copy(String),
@@ -12,8 +20,6 @@ enum Operation {
     Notice(NoticeOp),
     Fullscreen(u64),
     Close(u64),
-    Workspaces(u64),
-    Move(u64, u64),
 }
 
 pub struct Choice {
@@ -55,6 +61,7 @@ pub struct ActionPanel {
     pub query: String,
     pub selected: usize,
     pub confirming: bool,
+    pub standalone: bool,
     choices: Vec<Choice>,
     matches: Vec<usize>,
     parent: Option<Box<ActionPanel>>,
@@ -70,6 +77,7 @@ impl ActionPanel {
             query: String::new(),
             selected: 0,
             confirming: false,
+            standalone: false,
             parent: None,
         }
     }
@@ -79,10 +87,10 @@ impl ActionPanel {
     }
 
     pub fn empty_message(&self) -> &'static str {
-        if !self.choices.is_empty() {
+        if self.standalone && self.choices.is_empty() {
+            "Nothing here yet"
+        } else if !self.choices.is_empty() {
             "No matching actions"
-        } else if self.parent.is_some() {
-            "No other workspaces available"
         } else {
             "Result no longer available"
         }
@@ -106,8 +114,24 @@ impl ActionPanel {
         }
     }
 
+    pub fn editing_alias(&self) -> bool {
+        matches!(
+            self.choices.first().map(|c| &c.op),
+            Some(Operation::SaveAlias)
+        )
+    }
+
     pub fn edit(&mut self, text: &str) {
         self.query.push_str(text);
+        if self.editing_alias() {
+            self.choices[0].label = if self.query.is_empty() {
+                "Remove alias"
+            } else {
+                "Save alias"
+            }
+            .into();
+            return;
+        }
         let query = self.query.to_lowercase();
         let mut ranked: Vec<_> = self
             .choices
@@ -151,6 +175,36 @@ fn app_actions(rows: &mut Vec<Choice>, app: &crate::apps::DesktopApp, terminal: 
 }
 
 impl LauncherState {
+    pub fn open_search_list(&mut self, history: bool) {
+        if self.qs.privacy
+            || self.panel.is_some()
+            || !self.armed.is_empty()
+            || self.pending_network.is_some()
+        {
+            return;
+        }
+        let (title, rows) = if history {
+            let rows = self
+                .prefs
+                .history()
+                .into_iter()
+                .map(|q| Choice::new(q.clone(), "history", Operation::Recall(q)))
+                .collect();
+            ("Recent searches", rows)
+        } else {
+            let mut ids: Vec<_> = self.prefs.hidden.iter().cloned().collect();
+            ids.sort();
+            let rows = ids
+                .into_iter()
+                .map(|id| Choice::new(id.clone(), "visibility", Operation::Restore(id)))
+                .collect();
+            ("Restore hidden result", rows)
+        };
+        let mut panel = ActionPanel::new(title.into(), rows);
+        panel.standalone = true;
+        self.panel = Some(panel);
+    }
+
     pub fn has_actions(&self) -> bool {
         !self.show_help
             && self.pending_network.is_none()
@@ -192,11 +246,6 @@ impl LauncherState {
                         rows.push(alternate("Launch Application Again", "open_in_new"));
                     }
                 }
-                rows.push(Choice::new(
-                    "Move to Workspace…",
-                    "move_up",
-                    Operation::Workspaces(*win_id),
-                ));
                 rows.push(Choice::new(
                     "Toggle Fullscreen",
                     "fullscreen",
@@ -399,6 +448,48 @@ impl LauncherState {
             }
             _ => rows.push(Choice::copy("Copy Name", &item.name)),
         }
+        if item.personal() && !self.qs.privacy {
+            let id = &item.key;
+            if self.prefs.hidden.contains(id) {
+                rows.push(Choice::new(
+                    "Restore in Search",
+                    "visibility",
+                    Operation::Restore(id.clone()),
+                ));
+            } else {
+                if let Some(index) = self.prefs.favorites.iter().position(|k| k == id) {
+                    rows.push(Choice::new("Unpin from Favorites", "star", Operation::Pin));
+                    if index > 0 {
+                        rows.push(Choice::new(
+                            "Move Favorite Up",
+                            "arrow_upward",
+                            Operation::MovePin(-1),
+                        ));
+                    }
+                    if index + 1 < self.prefs.favorites.len() {
+                        rows.push(Choice::new(
+                            "Move Favorite Down",
+                            "arrow_downward",
+                            Operation::MovePin(1),
+                        ));
+                    }
+                } else {
+                    rows.push(Choice::new("Pin to Favorites", "star", Operation::Pin));
+                }
+                rows.push(Choice::new(
+                    "Hide from Search",
+                    "visibility_off",
+                    Operation::Hide,
+                ));
+            }
+            rows.push(Choice::new(
+                "Edit Search Alias",
+                "edit",
+                Operation::EditAlias,
+            ));
+            rows.push(Choice::new("Reset Ranking", "restart_alt", Operation::Reset).destructive());
+            rows.push(Choice::copy("Copy Result ID", id));
+        }
         self.hovered_row = None;
         self.panel = Some(ActionPanel::new(item.display_title(), rows));
     }
@@ -430,6 +521,86 @@ impl LauncherState {
             return;
         }
         match op {
+            Operation::Recall(query) => {
+                self.input = query;
+                self.cursor = self.input.len();
+                self.on_input_edited();
+            }
+            Operation::Restore(id) => {
+                self.prefs.hidden.remove(&id);
+                self.save_preferences();
+                self.rebuild_items();
+            }
+            Operation::EditAlias => {
+                let id = &self.items[self.selected].key;
+                let mut next = ActionPanel::new(
+                    "Search alias".into(),
+                    vec![Choice::new("Save alias", "edit", Operation::SaveAlias)],
+                );
+                if let Some((alias, _)) = self.prefs.aliases.iter().find(|(_, key)| *key == id) {
+                    next.edit(alias);
+                }
+                next.parent = Some(Box::new(panel));
+                self.panel = Some(next);
+            }
+            Operation::Pin
+            | Operation::MovePin(_)
+            | Operation::Hide
+            | Operation::Reset
+            | Operation::SaveAlias => {
+                let id = self.items[self.selected].key.clone();
+                let pins = &mut self.prefs.favorites;
+                let index = pins.iter().position(|v| v == &id);
+                match op {
+                    Operation::Pin => {
+                        if let Some(i) = index {
+                            pins.remove(i);
+                        } else {
+                            pins.push(id.clone());
+                        }
+                    }
+                    Operation::MovePin(delta) => {
+                        if let Some(i) = index {
+                            let dest = i.saturating_add_signed(delta);
+                            if dest < pins.len() {
+                                pins.swap(i, dest);
+                            }
+                        }
+                    }
+                    Operation::Hide => {
+                        self.prefs.hidden.insert(id.clone());
+                    }
+                    Operation::Reset => self.prefs.reset(&id),
+                    Operation::SaveAlias => {
+                        let alias = panel.query.trim().to_lowercase();
+                        if alias.len() > 32
+                            || !alias.chars().all(|c| c.is_alphanumeric() || c == '-')
+                        {
+                            panel.choices[0].label =
+                                "Use letters, digits or - (max 32 bytes)".into();
+                            self.panel = Some(panel);
+                            return;
+                        }
+                        if self.prefs.managed.contains_key(&alias)
+                            || self.prefs.aliases.get(&alias).is_some_and(|k| k != &id)
+                        {
+                            panel.choices[0].label = "Alias already assigned".into();
+                            self.panel = Some(panel);
+                            return;
+                        }
+                        self.prefs.aliases.retain(|_, k| k != &id);
+                        if !alias.is_empty() {
+                            self.prefs.aliases.insert(alias, id.clone());
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                self.save_preferences();
+                self.rebuild_items();
+                if let Some(i) = self.items.iter().position(|r| r.key == id) {
+                    self.selected = i;
+                }
+            }
             Operation::Primary => self.activate(self.selected, false),
             Operation::Navigate(path) => self.start(path),
             Operation::Alternate => {
@@ -453,29 +624,6 @@ impl LauncherState {
                 {
                     self.perform_notice(&notice, op);
                 }
-            }
-            Operation::Workspaces(id) => {
-                let snapshot = self.niri.snapshot();
-                let current = snapshot.windows.get(&id).and_then(|w| w.workspace_id);
-                let choices = snapshot
-                    .workspaces
-                    .iter()
-                    .filter(|w| Some(w.id) != current)
-                    .map(|w| {
-                        let label = w
-                            .name
-                            .clone()
-                            .unwrap_or_else(|| format!("Workspace {}", w.idx));
-                        Choice::new(label, "desktop_windows", Operation::Move(id, w.id))
-                    })
-                    .collect();
-                let mut next = ActionPanel::new("Move to Workspace".into(), choices);
-                next.parent = Some(Box::new(panel));
-                self.panel = Some(next);
-            }
-            Operation::Move(id, ws) => {
-                self.niri.move_window_to_workspace(id, ws);
-                self.close();
             }
             Operation::Fullscreen(id) => {
                 self.niri

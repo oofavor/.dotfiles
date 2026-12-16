@@ -11,12 +11,6 @@ PanelSurface {
     property bool open: false
     // How far it slides in from; 0 for a plain fade.
     property real slideDistance: 10
-    // Appear with no enter animation, for surfaces opened many times a day
-    // (the launcher). The exit still fades.
-    property bool instantOpen: false
-    // Current slide-in offset, so PopoutRegion can follow it.
-    readonly property real slide: slideIn.y
-
     readonly property real travel: Theme.reduceMotion ? 0 : slideDistance
 
     visible: opacity > 0
@@ -37,8 +31,8 @@ PanelSurface {
     transitions: [
         Transition {
             to: "open"
-            NumberAnimation { target: root; property: "opacity"; duration: root.instantOpen || Theme.reduceMotion ? 0 : Theme.durMed; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.curveStandard }
-            NumberAnimation { target: slideIn; property: "y"; duration: root.instantOpen || Theme.reduceMotion ? 0 : Theme.durMed; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.curveDecel }
+            NumberAnimation { target: root; property: "opacity"; duration: Theme.reduceMotion ? 0 : Theme.durMed; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.curveStandard }
+            NumberAnimation { target: slideIn; property: "y"; duration: Theme.reduceMotion ? 0 : Theme.durMed; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.curveDecel }
         },
         Transition {
             from: "open"

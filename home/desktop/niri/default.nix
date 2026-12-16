@@ -364,10 +364,6 @@ in
           matches = [ { namespace = "^qs-backdrop$"; } ];
           place-within-backdrop = true;
         }
-        {
-          matches = [ { namespace = "^qs-notifications$"; } ];
-          block-out-from = "screencast";
-        }
       ];
 
       input = {
@@ -511,7 +507,16 @@ in
         "Mod+Ctrl+b".action.spawn = qs "bar" "toggle" [ ];
         "Mod+a".action.spawn = qs "panels" "toggle" [ "control" ];
         "Mod+b".action.spawn = qs "panels" "toggle" [ "calendar" ];
-        "Mod+n".action.spawn = qs "panels" "toggle" [ "notices" ];
+        "Mod+p".action.spawn = [
+          "folio-launcher"
+          "toggle"
+          "@"
+        ];
+        "Mod+n".action.spawn = [
+          "folio-launcher"
+          "toggle"
+          "@notifications "
+        ];
         "Mod+slash".action.spawn = qs "panels" "toggle" [ "keys" ];
         "Mod+Shift+n".action.spawn = qs "notifications" "toggleDnd" [ ];
         "Mod+Escape".action.spawn = qs "panels" "toggle" [ "powermenu" ];

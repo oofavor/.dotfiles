@@ -102,12 +102,20 @@ pub struct QsBluetooth {
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct QsBtDevice {
     pub name: String,
+    #[serde(default)]
+    pub label: String,
     pub address: String,
     pub paired: bool,
     pub connected: bool,
     pub pairing: bool,
     pub connecting: bool,
     pub icon: String,
+}
+
+impl QsBtDevice {
+    pub fn display_name(&self) -> &str {
+        if self.label.is_empty() { &self.name } else { &self.label }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -155,6 +163,15 @@ pub struct QsAudio {
     pub volume: i32,
     #[serde(default)]
     pub device_name: String,
+    #[serde(default)]
+    pub outputs: Vec<QsOutput>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct QsOutput {
+    pub name: String,
+    pub label: String,
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

@@ -3,6 +3,7 @@ import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
+import Quickshell.Bluetooth
 import qs.common
 import qs.services
 import qs.widgets
@@ -49,7 +50,7 @@ FocusScope {
         note: "Append a note to " + noteName + "…",
         emoji: "Search symbols & emoji…",
         clip: "Search clipboard history…",
-        controls: "Wi-Fi, Bluetooth, Power, Themes, TMS, SSH…",
+        controls: "Search connectors…",
         tmux: "Filter projects & tmux sessions…",
         ssh: "Filter SSH hosts & Tailscale peers…"
     })
@@ -82,6 +83,8 @@ FocusScope {
         if (lockedSection === "wifi") return Network.icon;
         if (lockedSection === "bluetooth") return BluetoothService.icon;
         if (lockedSection === "power") return "bolt";
+        if (lockedSection === "display") return "monitor";
+        if (lockedSection === "audio") return "graphic_eq";
         if (lockedSection === "theme") return "palette";
         if (lockedSection === "tms") return "terminal";
         if (lockedSection === "ssh") return "dns";
@@ -273,37 +276,9 @@ FocusScope {
         return slot ? slot.label + " · " + key : "Desk " + key;
     }
 
-    function workspaceActions() {
-        const win = Niri.focusedWindow;
-        const actions = [];
-        for (const ws of Niri.workspaces) {
-            const slot = Niri.namedSlots[ws.name];
-            if (!slot || ws.is_focused) continue;
-            actions.push({
-                kind: "command", verb: "Go to", name: slot.label, badge: "Desk",
-                detail: "Super+" + slot.key, words: "workspace switch desk " + slot.label,
-                icon: "space_dashboard",
-                run: () => Niri.focusWorkspace(ws.id)
-            });
-            if (win && win.workspace_id !== ws.id) {
-                actions.push({
-                    kind: "command", verb: "Move", name: "window to " + slot.label, badge: "Desk",
-                    detail: "Stay on current desk", words: "move send window workspace " + slot.label,
-                    icon: "drive_file_move",
-                    run: () => Niri.action("MoveWindowToWorkspace", {
-                        window_id: win.id, reference: { Id: ws.id }, focus: false
-                    })
-                });
-            }
-        }
-        return actions;
-    }
-
     function buildActions() {
         const list = [
-            ...workspaceActions(),
-            { kind: "setting", verb: "Open", name: "Dashboard", badge: "Panel", icon: "dashboard", detail: "Super+A", words: "control center settings", keepOpen: true, run: () => Panels.open("dashboard", Panels.output) },
-            { kind: "setting", verb: "Open", name: "Power & display", badge: "Panel", icon: "battery_charging_full", detail: Battery.status, words: "power battery performance refresh brightness display", keepOpen: true, run: () => Panels.open("dashboard", Panels.output) },
+            { kind: "setting", verb: "Open", name: "Open Dashboard", icon: "dashboard", detail: "Super+A", words: "control center settings brightness", keepOpen: true, run: () => Panels.open("dashboard", Panels.output) },
             { kind: "setting", verb: "Open", name: "VPN settings", badge: "Network", icon: "vpn_lock", detail: Network.vpnName || "Throne", words: "vpn tunnel throne", run: () => Panels.open("vpn", Panels.output) },
             { kind: "command", verb: "Copy", name: "IP address", badge: "Network", icon: "content_copy", detail: Network.label, words: "ip network local address", run: () => Network.copyIp() },
             ...Theme.schemes.filter(scheme => scheme.id !== Theme.currentThemeId).map(scheme => ({
@@ -314,17 +289,13 @@ FocusScope {
                 run: () => Theme.setScheme(scheme.id)
             })),
             { kind: "setting", verb: "Toggle", name: "Colour pictures", badge: "Theme", icon: "tonality", detail: Theme.colour ? "Tinted" : "Monochrome", words: "colour color tint shaders pictures", run: () => { Theme.colour = !Theme.colour; } },
-            { kind: "command", verb: Notifs.focusSeconds ? "End" : "Start", name: "focus mode", badge: "Focus", icon: "timer", detail: Notifs.focusSeconds ? Math.ceil(Notifs.focusSeconds / 60) + " min left" : "25 min · mute alerts", words: "pomodoro focus work timer", run: () => Notifs.toggleFocus() },
+            { kind: "command", verb: Notifs.focusSeconds ? "End" : "Start", name: "focus mode", badge: "Focus", icon: "timer", detail: Notifs.focusSeconds ? Math.ceil(Notifs.focusSeconds / 60) + " min left" : "25 min · hide the bar", words: "pomodoro focus work timer", run: () => Notifs.toggleFocus() },
             { kind: "setting", verb: Notifs.dnd ? "Allow" : "Hold", name: "Quiet mode", badge: Notifs.dnd ? "On" : "Off", icon: Notifs.dnd ? "notifications_off" : "notifications", detail: Notifs.dnd ? "Notifications silenced" : "Do Not Disturb", words: "quiet dnd do not disturb mute notifications", run: () => { Notifs.toggleDnd(); } },
-            { kind: "setting", verb: "Toggle", name: "Night Light", badge: Toggles.nightLight ? "On" : "Off", icon: "nightlight", detail: Toggles.nightLight ? "Warm" : "Neutral", words: "night light warm redshift wlsunset", run: () => { Toggles.nightLight = !Toggles.nightLight; } },
+            { kind: "setting", verb: "Toggle", connector: "display", name: Toggles.nightLight ? "Turn off night light" : "Turn on night light", badge: Toggles.nightLight ? "On" : "Off", icon: "nightlight", detail: Toggles.nightLight ? "Warm" : "Neutral", words: "night light warm redshift wlsunset", run: () => { Toggles.nightLight = !Toggles.nightLight; } },
             { kind: "setting", verb: "Toggle", name: "Keep Awake", badge: Toggles.caffeine ? "On" : "Off", icon: "coffee", detail: Toggles.caffeine ? "Idle inhibited" : "Prevent sleep", words: "keep awake caffeine stay awake sleep idle", run: () => { Toggles.caffeine = !Toggles.caffeine; } },
-            { kind: "setting", verb: Audio.micMuted ? "Unmute" : "Mute", name: "Microphone", badge: Audio.micMuted ? "Muted" : "Live", icon: Audio.micMuted ? "mic_off" : "mic", detail: Audio.micMuted ? "Currently muted" : "Currently live", words: "mic microphone mute audio", run: () => Audio.toggleMicMute() },
-            { kind: "setting", verb: Audio.muted ? "Unmute" : "Mute", name: "Volume", badge: Audio.muted ? "Muted" : Math.round(Audio.volume * 100) + "%", icon: Audio.muted ? "volume_off" : "volume_up", detail: Audio.deviceName, words: "volume sound mute audio", run: () => Audio.toggleMute() },
-            { kind: "setting", verb: "Open", name: "Wi-Fi", badge: "Panel", icon: Network.icon, detail: Network.label, words: "wifi network internet connect", keepOpen: true, run: () => Panels.open("wifi", Panels.output) },
-            { kind: "setting", verb: "Open", name: "Bluetooth", badge: "Panel", icon: BluetoothService.icon, detail: BluetoothService.label, words: "bluetooth bt headphones devices", keepOpen: true, run: () => Panels.open("bluetooth", Panels.output) },
-            { kind: "setting", verb: "Open", name: "Audio", badge: "Panel", icon: "graphic_eq", detail: Audio.deviceName, words: "volume mixer sound output microphone speakers headphones", keepOpen: true, run: () => Panels.open("audio", Panels.output) },
-            { kind: "setting", verb: "Open", name: "Calendar", badge: "Panel", icon: "calendar_today", detail: Time.format("dddd d MMMM"), words: "calendar date month week", keepOpen: true, run: () => Panels.open("calendar", Panels.output) },
-            { kind: "setting", verb: "Read", name: "Notifications", badge: Notifs.count > 0 ? String(Notifs.count) : "Inbox", icon: "inbox", detail: Notifs.count > 0 ? Notifs.count + " in history" : "All caught up", words: "inbox notices notifications earlier history missed", keepOpen: true, run: () => Panels.open("notices", Panels.output) },
+            { kind: "setting", verb: Audio.micMuted ? "Unmute" : "Mute", connector: "audio", name: Audio.micMuted ? "Unmute microphone" : "Mute microphone", badge: Audio.micMuted ? "Muted" : "Live", icon: Audio.micMuted ? "mic_off" : "mic", detail: Audio.micMuted ? "Currently muted" : "Currently live", words: "mic microphone mute audio", run: () => Audio.toggleMicMute() },
+            { kind: "setting", verb: Audio.muted ? "Unmute" : "Mute", connector: "audio", name: Audio.muted ? "Unmute audio" : "Mute audio", badge: Audio.muted ? "Muted" : Math.round(Audio.volume * 100) + "%", icon: Audio.muted ? "volume_off" : "volume_up", detail: Privacy.screen ? "" : Audio.deviceName, words: "volume sound mute audio", run: () => Audio.toggleMute() },
+            { kind: "setting", verb: "Open", name: "Open Calendar", icon: "calendar_today", detail: Time.format("dddd d MMMM"), words: "calendar date month week", keepOpen: true, run: () => Panels.open("calendar", Panels.output) },
             { kind: "command", verb: "Show", name: "Keyboard shortcuts", badge: "Help", icon: "keyboard", detail: "Key & mouse bindings", words: "keys keybinds shortcuts help sheet", keepOpen: true, run: () => Panels.open("keys", Panels.output) },
             { kind: "command", verb: FolioState.barHidden ? "Show" : "Hide", name: "the top bar", badge: "View", icon: "web_asset", detail: "Zen full-height mode", words: "bar top rail hide show zen fullscreen", run: () => { FolioState.setBarHidden(!FolioState.barHidden); } },
             { kind: "command", verb: "Next", name: "desk view", badge: "Canvas", icon: "wallpaper", detail: "Currently " + FolioState.view, words: "next view canvas wallpaper turn desk", run: () => FolioState.stepView(1) },
@@ -340,13 +311,42 @@ FocusScope {
             { kind: "command", verb: "Restart", name: "machine", badge: "Power", icon: "restart_alt", detail: "Reboot", words: "restart reboot", confirm: true, run: () => Quickshell.execDetached(["systemctl", "reboot"]) },
             { kind: "command", verb: "Shut down", name: "machine", badge: "Power", icon: "power_settings_new", detail: "Power off", words: "shutdown shut down poweroff power off", confirm: true, run: () => Quickshell.execDetached(["systemctl", "poweroff"]) }
         ];
+        if (mode !== "controls") {
+            const words = {
+                wifi: "wifi network internet connect", bluetooth: "bt headphones devices",
+                display: "monitor screen", audio: "sound output speakers headphones volume",
+                power: "battery profiles performance session", theme: "palette colors appearance",
+                notifications: "inbox notices history", tms: "tmux sessions projects", ssh: "hosts tailnet"
+            };
+            for (const section of controls.sections) {
+                list.push({
+                    kind: "mode", connector: section.key, alias: section.alias,
+                    name: section.title, icon: section.icon, badge: "@" + section.alias,
+                    detail: Privacy.screen && ["wifi", "bluetooth", "audio"].includes(section.key) ? "" : section.status,
+                    prefix: "@" + section.key + " ", words: section.key + " " + words[section.key]
+                });
+            }
+        }
+        if (!Privacy.screen) {
+            const outputs = Audio.outputs.filter(node => node.name).map(node => ({
+                kind: "setting", connector: "audio", verb: "Select output",
+                name: "Use " + (node.description || node.nickname || node.name),
+                badge: node === Audio.sink ? "Current" : "", detail: "Audio output",
+                icon: "graphic_eq", words: "audio sound output speakers headphones",
+                run: () => Audio.selectOutput(node)
+            }));
+            list.unshift(...outputs);
+        }
+        list.push({ kind: "setting", connector: "audio", name: "Open audio mixer",
+            icon: "tune", words: "volume mixer pwvucontrol", run: () => Quickshell.execDetached(["pwvucontrol"]) });
         if (PowerMode.available) {
             for (const m of PowerMode.modes) {
                 list.push({
                     kind: "setting",
                     verb: "Set",
-                    name: m.name + " power mode",
-                    badge: PowerMode.current === m.id ? "Active" : "Power",
+                    connector: "power",
+                    name: "Enable " + m.name + " mode",
+                    badge: PowerMode.current === m.id ? "Current" : "",
                     icon: m.icon || "speed",
                     detail: m.detail,
                     words: "power mode cpu " + m.name + " " + m.key + " tdp battery",
@@ -354,27 +354,30 @@ FocusScope {
                 });
             }
         }
+        if (BluetoothService.enabled && !Privacy.screen) {
+            for (const device of BluetoothService.devices) {
+                const name = BluetoothService.deviceLabel(device);
+                if (!name || !device.paired || device.pairing || device.state === BluetoothDeviceState.Connecting) continue;
+                const connected = device.connected;
+                const icon = BluetoothService.deviceIcon(device);
+                list.push({
+                    kind: "setting", connector: "bluetooth", icon: icon,
+                    name: (connected ? "Disconnect " : "Connect ") + name,
+                    badge: connected ? "Connected" : "Paired", confirm: connected,
+                    words: "bluetooth " + icon + " " + name,
+                    run: () => connected ? device.disconnect() : device.connect()
+                });
+            }
+        }
         if (Display.available) {
-            list.push({
-                kind: "setting",
-                verb: "Set",
-                name: "Auto refresh rate",
-                badge: Display.choice === 0 ? "Active" : "Display",
-                icon: "monitor",
-                detail: "Adaptive Hz",
-                words: "refresh rate hz auto display screen",
-                run: () => Display.setChoice(0)
-            });
-            for (const r of Display.rates) {
+            for (const r of [0, ...Display.rates]) {
                 const hz = Display.hz(r);
                 list.push({
-                    kind: "setting",
-                    verb: "Set",
-                    name: hz + " Hz refresh rate",
-                    badge: Display.choice === r ? "Active" : "Display",
-                    icon: "monitor",
-                    detail: "Internal display",
-                    words: "refresh rate display screen " + hz + "hz " + hz + " hz",
+                    kind: "setting", connector: "display", verb: "Apply", hz: hz,
+                    name: "Set refresh rate to " + (r ? hz + " Hz" : "Auto"),
+                    badge: Display.choice === r ? "Current" : "",
+                    icon: "monitor", detail: r ? "" : "Lower on battery",
+                    words: "refresh rate hz display screen monitor " + (r ? hz + "hz " + hz + " hz" : "automatic adaptive"),
                     run: () => Display.setChoice(r)
                 });
             }
@@ -402,9 +405,7 @@ FocusScope {
             });
         }
         list.push(
-            { kind: "mode", name: "Projects & tmux sessions", badge: "@tms", icon: "terminal", detail: "Attach or open workspace", prefix: "@tms ", words: "tms tmux sessions projects" },
-            { kind: "mode", name: "SSH & Tailscale hosts", badge: "@ssh", icon: "dns", detail: "Connect or copy host", prefix: "@ssh ", words: "ssh tailscale hosts tailnet" },
-            { kind: "mode", name: "Controls & connections", badge: "@", icon: "tune", detail: "Wi-Fi, Bluetooth, Power, Themes", prefix: "@", words: "controls settings wifi bluetooth power theme notifications" },
+            { kind: "mode", name: "Connectors", badge: "@", icon: "tune", detail: "Browse system controls", prefix: "@", words: "controls settings connectors" },
             { kind: "mode", name: "Clipboard history", badge: ";", icon: "content_paste", detail: "Search & paste recent copies", prefix: ";", words: "clip clipboard history paste copy" },
             { kind: "mode", name: "Symbols & emoji", badge: ":", icon: "mood", detail: "Search Unicode symbols", prefix: ":", words: "emoji symbol unicode" },
             { kind: "mode", name: "Calculator", badge: "=", icon: "calculate", detail: "Math & unit conversions", prefix: "=", words: "calc calculator math convert currency" },
@@ -646,16 +647,23 @@ FocusScope {
             scored.sort((a, b) => a.score - b.score || a.name.localeCompare(b.name));
             return scored.slice(0, 28);
         }
-        if (mode === "controls") return controls.rows;
+        const scoped = mode === "controls" && ["audio", "display"].includes(lockedSection);
+        if (mode === "controls" && !scoped) return controls.rows;
 
         const actionRows = [];
-        if (q || mode === "actions") {
+        if (q || mode === "actions" || scoped) {
             for (const action of buildActions()) {
-                const score = fuzzyScore(q, [action.name, action.verb, action.words, action.detail]);
+                if (scoped && action.connector !== lockedSection) continue;
+                let score = fuzzyScore(q, [action.name, action.verb, action.words, action.detail]);
+                if (action.hz && q.replace(/ *hz$/, "") === String(action.hz)) score = -25;
+                else if (action.hz !== undefined && ["refresh rate", "refresh", "display", "hz"].includes(q)) score = 0;
+                else if (q.length >= 2 && action.kind === "mode" && action.connector
+                    && (action.connector.startsWith(q) || action.name.toLowerCase().startsWith(q)
+                        || action.alias === q || (action.connector === "tms" && "tmux".startsWith(q)))) score = -50;
                 if (isFinite(score)) actionRows.push(Object.assign({}, action, { score: score + 5, order: actionRows.length }));
             }
             if (q) actionRows.sort((left, right) => left.score - right.score || left.order - right.order);
-            if (mode === "actions") return actionRows;
+            if (mode === "actions" || scoped) return actionRows;
         }
 
         const windows = [];
@@ -689,6 +697,7 @@ FocusScope {
             const score = fuzzyScore(q, [app.name, detail, app.id, (app.keywords || []).join(" ")]);
             if (isFinite(score)) {
                 const count = usage.counts[app.id] ?? 0;
+                if (!q && (!count || Privacy.screen)) continue;
                 const boost = count > 0 ? Math.min(5, Math.log(1 + count) * 1.4) : 0;
                 apps.push({
                     kind: "app",
@@ -875,6 +884,8 @@ FocusScope {
         list.positionViewAtBeginning();
         input.forceActiveFocus();
     }
+
+    onInboxChanged: if (!inbox && !Privacy.screen) Notifs.unread = []
 
     onOpenChanged: {
         if (open) {
@@ -1120,14 +1131,16 @@ FocusScope {
     }
 
     readonly property string footerHint: {
-        if (pendingNetwork) return "↵ Connect   ·   CTRL+H Show / hide";
+        if (pendingNetwork) return "↵ Connect   ·   ALT+H Show / hide";
         if (armed) return armed === "Delete"
-            ? "SHIFT+↵ Confirm delete   ·   ESC Cancel"
-            : "↵ Confirm " + armed.toLowerCase() + "   ·   ESC Cancel";
+            ? "SHIFT+↵ Confirm delete   ·   CTRL+H Cancel"
+            : "↵ Confirm " + armed.toLowerCase() + "   ·   CTRL+H Cancel";
+        if (arg && (mode === "search" || mode === "actions") && first?.connector)
+            return "@" + first.connector + "  More options";
         if (inbox && actionNotice) return "↵ Run action";
-        if (inbox) return "↵ Open   ·   TAB Actions   ·   DEL Dismiss   ·   CTRL+C Copy";
+        if (inbox) return "↵ Open   ·   TAB Actions   ·   DEL Dismiss   ·   CTRL+Y Copy";
         if (mode === "clip") return "↵ Copy   ·   SHIFT+↵ ×2 Delete";
-        if (mode === "calc") return calcReady ? "↵ Copy result   ·   CTRL+C Copy" : "Type an expression";
+        if (mode === "calc") return calcReady ? "↵ Copy result   ·   CTRL+Y Copy" : "Type an expression";
         if (mode === "run") return "↵ Run in Ghostty   ·   SHIFT+↵ Background";
         if (mode === "note") return "↵ Append to " + noteName;
         if (mode === "emoji") return "↵ Copy symbol";
@@ -1142,21 +1155,25 @@ FocusScope {
             return lockedSection ? "↵ Select   ·   TAB Complete" : "↵ Enter section   ·   SPACE / TAB Complete";
         }
         if (first?.kind === "window") return "↵ Focus window   ·   SHIFT+↵ New instance";
-        if (first?.kind === "sum") return "↵ Copy result   ·   CTRL+C Copy";
+        if (first?.kind === "sum") return "↵ Copy result   ·   CTRL+Y Copy";
         if (first?.kind === "mode") return "↵ Enter mode";
         if (first?.kind === "tmux" || first?.kind === "project") return "↵ Open project   ·   SHIFT+↵ Open here";
-        return "↵ Open   ·   ↑↓ Navigate   ·   @ Controls";
+        return "↵ Open   ·   ↑↓ Navigate   ·   @ Connectors";
     }
 
     function handleKey(event) {
         const ctrl = !!(event.modifiers & Qt.ControlModifier);
         const shift = !!(event.modifiers & Qt.ShiftModifier);
 
-        if (inbox && actionNotice && [Qt.Key_Escape, Qt.Key_Backspace, Qt.Key_Tab, Qt.Key_Backtab].includes(event.key)) {
+        if (event.key === Qt.Key_Escape || (ctrl && event.key === Qt.Key_C)) {
+            Panels.close();
+        } else if (ctrl && event.key === Qt.Key_H) {
+            if (!event.isAutoRepeat) stepBack();
+        } else if (inbox && actionNotice && [Qt.Key_Backspace, Qt.Key_Tab, Qt.Key_Backtab].includes(event.key)) {
             closeNoticeActions();
-        } else if (inbox && first?.notice && (event.key === Qt.Key_Delete || (ctrl && event.key === Qt.Key_C))) {
-            if (!event.isAutoRepeat) performNotice(first.notice, ctrl && event.key === Qt.Key_C ? "copy" : "dismiss");
-        } else if (ctrl && event.key === Qt.Key_C && !input.selectedText) {
+        } else if (inbox && first?.notice && (event.key === Qt.Key_Delete || (ctrl && event.key === Qt.Key_Y))) {
+            if (!event.isAutoRepeat) performNotice(first.notice, ctrl && event.key === Qt.Key_Y ? "copy" : "dismiss");
+        } else if (ctrl && event.key === Qt.Key_Y && !input.selectedText) {
             if (first?.kind === "sum") {
                 Niri.spawn([Generated.wlCopy, first.value]);
                 Panels.close();
@@ -1164,8 +1181,6 @@ FocusScope {
                 Niri.spawn([Generated.wlCopy, first.copyValue || first.host]);
                 Panels.close();
             } else return;
-        } else if (event.key === Qt.Key_Escape) {
-            stepBack();
         } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
             if (inbox && first?.notice && event.key === Qt.Key_Tab) {
                 noticeIndex = selected;
@@ -1181,8 +1196,9 @@ FocusScope {
         } else if (event.key === Qt.Key_Right && suggestion && input.cursorPosition === input.length && !event.modifiers) {
             start(completion);
         } else if (ctrl && event.key === Qt.Key_U) {
-            if (input.text) input.clear();
-            else start("");
+            selected = Math.max(0, selected - Math.max(1, Math.floor(maxRows / 2)));
+        } else if (ctrl && event.key === Qt.Key_D) {
+            selected = Math.max(0, Math.min(items.length - 1, selected + Math.max(1, Math.floor(maxRows / 2))));
         } else if (event.key === Qt.Key_Backspace && !input.text && activePrefix) {
             if (!event.isAutoRepeat) {
                 if (lockedAction) start("@" + lockedSection + " ");
@@ -1196,7 +1212,7 @@ FocusScope {
             move(1);
         } else if (event.key === Qt.Key_Up || (ctrl && [Qt.Key_K, Qt.Key_P].includes(event.key))) {
             move(-1);
-        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || (ctrl && event.key === Qt.Key_L)) {
             if (!event.isAutoRepeat) activate(selected, shift);
         } else {
             return;
@@ -1278,7 +1294,7 @@ FocusScope {
                     }
                     Tooltip {
                         hoverSource: root.canStepBack ? backMouse : null
-                        text: "Back (Esc)"
+                        text: "Back (Ctrl+H)"
                     }
                 }
 
@@ -1383,9 +1399,11 @@ FocusScope {
                     clip: true
                     Accessible.role: Accessible.EditableText
                     Accessible.name: "Wi-Fi password for " + (root.pendingNetwork?.name ?? "")
-                    Keys.onEscapePressed: root.pendingNetwork = null
+                    Keys.onEscapePressed: Panels.close()
                     Keys.onPressed: event => {
-                        if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_H) {
+                        if ((event.modifiers & Qt.ControlModifier) && [Qt.Key_C, Qt.Key_H].includes(event.key)) {
+                            root.handleKey(event);
+                        } else if ((event.modifiers & Qt.AltModifier) && event.key === Qt.Key_H) {
                             root.showPassword = !root.showPassword;
                             event.accepted = true;
                         }
@@ -1565,7 +1583,7 @@ FocusScope {
                     spacing: 14
                     Repeater {
                         model: [
-                            { label: "@ Ctrl", prefix: "@" },
+                            { label: "@", prefix: "@" },
                             { label: "; Clip", prefix: ";" },
                             { label: ": Emoji", prefix: ":" },
                             { label: "= Calc", prefix: "=" },
@@ -1899,6 +1917,7 @@ FocusScope {
                         : root.clipboard && Privacy.screen ? "Clipboard history is hidden while screen sharing."
                         : root.loading ? "Loading…"
                         : root.arg ? "No matches for “" + root.arg + "”."
+                        : root.mode === "search" ? "Type an app or command, or press @ to browse connectors."
                         : root.mode === "windows" ? "No other open windows."
                         : root.clipboard ? "Clipboard history is empty."
                         : root.lockedSection === "tms" ? "No tmux sessions or projects found."
@@ -1953,7 +1972,7 @@ FocusScope {
                         link: true
                         lit: false
                         font.pixelSize: 10
-                        text: root.pendingNetwork ? "Esc Cancel" : root.canStepBack ? "Esc Back" : "Esc Close"
+                        text: root.pendingNetwork ? "Ctrl+H Cancel" : root.canStepBack ? "Ctrl+H Back" : "Esc Close"
                         activeColor: Theme.accent
                         onPressed: root.stepBack()
                     }

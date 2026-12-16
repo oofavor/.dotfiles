@@ -8,13 +8,14 @@ import Quickshell.Io
 Singleton {
     id: root
 
-    readonly property var sections: ["dashboard", "calendar", "notices"]
-    readonly property var details: ["wifi", "bluetooth", "refresh", "audio"]
-    readonly property bool inDashboard: sections.includes(current) || details.includes(current)
-    readonly property var names: [...sections, ...details, "launcher", "power", "keys"]
+    readonly property bool inDashboard: current === "dashboard" || current === "calendar"
+    readonly property var names: ["dashboard", "calendar", "launcher", "power", "keys"]
+    readonly property var connectors: ({
+        notices: "notifications", refresh: "display", display: "display",
+        audio: "audio", wifi: "wifi", bluetooth: "bluetooth"
+    })
     property string current: ""
     property string output: ""
-    property string controlPage: "main"
     property string launcherPrefix: ""
     signal launcherRequested(string prefix)
 
@@ -35,6 +36,11 @@ Singleton {
 
     function open(name, output) {
         const panel = resolve(name);
+        if (Object.prototype.hasOwnProperty.call(connectors, panel)) {
+            close();
+            Niri.spawn(["folio-launcher", "toggle", "@" + connectors[panel] + " "]);
+            return;
+        }
         if (panel === "vpn") {
             close();
             const throne = Object.values(Niri.windows).find(win => win.app_id === "Throne");
@@ -46,11 +52,6 @@ Singleton {
             return;
         root.output = screenName(output);
         current = panel;
-    }
-
-    function back() {
-        if (details.includes(current)) open("dashboard", output);
-        else close();
     }
 
     function close() {

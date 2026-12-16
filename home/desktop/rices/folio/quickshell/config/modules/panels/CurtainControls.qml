@@ -7,10 +7,6 @@ import qs.widgets
 
 GridLayout {
     id: root
-    readonly property alias wifiAnchor: wifi
-    readonly property alias bluetoothAnchor: bluetooth
-    readonly property alias refreshAnchor: refresh
-    readonly property alias audioAnchor: output
     columns: width < 600 ? 1 : 2
     columnSpacing: 36
     rowSpacing: 18
@@ -81,7 +77,7 @@ GridLayout {
         Accessible.name: destination + ": " + label + " " + status
         Keys.onReturnPressed: click()
         Keys.onEnterPressed: click()
-        onClicked: Panels.open(Panels.current === destination ? "dashboard" : destination, Panels.output)
+        onClicked: Panels.open(destination, Panels.output)
         background: Rectangle {
             color: "transparent"
             border.color: picker.visualFocus ? Theme.accent : "transparent"
@@ -104,12 +100,12 @@ GridLayout {
                 text: picker.label
                 font.family: Theme.fontSerif
                 font.pixelSize: picker.compact ? 19 : 26
-                color: picker.hovered || Panels.current === picker.destination ? Theme.accent : picker.compact || picker.connected ? Theme.fg : Theme.dim
+                color: picker.hovered ? Theme.accent : picker.compact || picker.connected ? Theme.fg : Theme.dim
             }
             Small { text: picker.status; visible: text !== ""; lit: false }
-            Small { visible: picker.enabled; text: Panels.current === picker.destination ? "↑" : "↓"; color: Theme.accent }
+            Small { visible: picker.enabled; text: "↗"; color: Theme.accent }
         }
-        Controls.ToolTip.visible: hovered && titleText.truncated && Panels.current !== destination
+        Controls.ToolTip.visible: hovered && titleText.truncated
         Controls.ToolTip.text: label
     }
 
@@ -164,7 +160,6 @@ GridLayout {
             Layout.fillWidth: true
             spacing: 8
             Picker {
-                id: output
                 compact: true
                 destination: "audio"
                 label: Audio.ready ? Audio.deviceName.replace(/ HD Audio Controller /i, " · ") : "No audio output"

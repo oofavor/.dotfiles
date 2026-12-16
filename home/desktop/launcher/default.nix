@@ -48,6 +48,16 @@ let
 in
 {
   options.ofavor.desktop.launcher = {
+    favorites = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Ordered Folio result IDs to pin on the home screen.";
+    };
+    aliases = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = "Search shortcuts mapped to Folio result IDs.";
+    };
     fontsDir = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
@@ -57,13 +67,20 @@ in
 
   config = lib.mkIf config.ofavor.desktop.enable {
     home.packages = [ pkg ];
+    xdg.configFile."folio-launcher/search.json".text = builtins.toJSON {
+      favorites = lib.unique cfg.favorites;
+      inherit (cfg) aliases;
+    };
 
     systemd.user.services.folio-launcher = {
       Unit = {
         Description = "Instant Wayland launcher daemon";
         PartOf = [ "graphical-session.target" ];
         After = [ "graphical-session.target" ];
-        X-Restart-Triggers = [ "${pkg}" ];
+        X-Restart-Triggers = [
+          "${pkg}"
+          (builtins.hashString "sha256" config.xdg.configFile."folio-launcher/search.json".text)
+        ];
       };
       Service = {
         ExecStart = "${lib.getExe pkg} daemon";

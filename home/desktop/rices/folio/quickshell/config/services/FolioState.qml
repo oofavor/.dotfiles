@@ -13,7 +13,6 @@ Singleton {
 
     readonly property var views: ["orbit", "cosmos", "dial", "numeral", "plate", "words"]
     property string view: "words"
-    property int missedCount: 0
     property bool manuallyHidden: false
     property bool focusHidden: false
     readonly property bool barHidden: manuallyHidden || focusHidden

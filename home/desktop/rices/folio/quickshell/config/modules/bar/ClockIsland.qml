@@ -16,7 +16,7 @@ Row {
         anchors.verticalCenter: parent.verticalCenter
         link: true
         lit: true
-        active: Panels.inDashboard && Panels.current !== "notices" && Panels.output === root.screenName
+        active: Panels.inDashboard && Panels.output === root.screenName
         activeColor: Theme.barFocus
         text: Time.format("HH:mm")
         tooltip: Time.format("dddd, d MMMM") + " · Shift-click calendar · Right-click quiet mode"
@@ -50,9 +50,8 @@ Row {
         readonly property int unread: Notifs.unread.length
         readonly property string count: unread ? String(unread).padStart(2, "0") : ""
         link: true
-        active: Panels.isOpenOn("notices", root.screenName)
         activeColor: Theme.barFocus
-        color: active || hovered || activeFocus ? Theme.barFocus : unread ? Theme.barActivity : Theme.dim
+        color: active || hovered || activeFocus ? Theme.barFocus : unread && !Notifs.dnd ? Theme.barActivity : Theme.dim
         text: "[" + (Notifs.dnd ? "/" + count : count || "–") + "]"
         tooltip: "Notifications · " + unread + " unread" + (Notifs.dnd ? " · Do not disturb" : "")
             + (Notifs.focusSeconds ? " · Focusing" : " · Ctrl-click for 25 min focus")

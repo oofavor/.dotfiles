@@ -5,6 +5,7 @@ mod fuzzy;
 mod math;
 mod motion;
 mod niri;
+mod preferences;
 mod qs_ipc;
 mod render;
 mod sources;
@@ -220,6 +221,7 @@ fn mock_qs_state() -> QsState {
             devices: vec![
                 QsBtDevice {
                     name: "AirPods Pro".into(),
+                    label: "AirPods Pro · 82%".into(),
                     address: "AA:BB:CC:DD:EE:01".into(),
                     paired: true,
                     connected: true,
@@ -229,6 +231,7 @@ fn mock_qs_state() -> QsState {
                 },
                 QsBtDevice {
                     name: "HHKB Hybrid".into(),
+                    label: "HHKB Hybrid".into(),
                     address: "AA:BB:CC:DD:EE:02".into(),
                     paired: true,
                     connected: false,
@@ -271,14 +274,19 @@ fn mock_qs_state() -> QsState {
         },
         display: QsDisplay {
             available: true,
-            choice: 120,
-            rates: vec![60, 120],
+            choice: 119_998,
+            rates: vec![60_000, 119_998],
         },
         audio: QsAudio {
             muted: false,
             mic_muted: false,
             volume: 65,
             device_name: "Built-in Speakers".into(),
+            outputs: vec![qs_ipc::QsOutput {
+                name: "speaker".into(),
+                label: "Built-in Speakers".into(),
+                active: true,
+            }],
         },
         media: QsMedia {
             active: true,
@@ -351,6 +359,7 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut renderer = Renderer::new(&cfg);
     let mut state = LauncherState::new(cfg, apps, niri, emojis);
     state.qs = mock_qs_state();
+    state.prefs = Default::default();
     state.open = true;
     let app_count = state.apps.apps.read().map(|v| v.len()).unwrap_or(0);
     println!(
@@ -465,11 +474,10 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }),
         ),
         (
-            "14_iris_vim_normal.png",
+            "14_iris_selection.png",
             "iris",
             Box::new(|s| {
                 s.start("");
-                s.input_mode = crate::state::InputMode::Normal;
                 if s.items.len() > 2 {
                     s.selected = 1;
                 }
@@ -488,7 +496,6 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 ];
                 s.loading_clip = false;
                 s.rebuild_items();
-                s.input_mode = crate::state::InputMode::Normal;
             }),
         ),
         (
@@ -506,7 +513,6 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 s.start("@");
                 s.start("@wifi ");
                 s.start("@wifi connect ");
-                s.input_mode = crate::state::InputMode::Normal;
             }),
         ),
         (
@@ -514,7 +520,6 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             "paper",
             Box::new(|s| {
                 s.start("@theme ");
-                s.input_mode = crate::state::InputMode::Normal;
                 if s.items.len() > 1 {
                     s.selected = 1;
                 }
@@ -585,8 +590,17 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     },
                 );
                 s.loading_files = false;
-                s.start("~");
-                s.input_mode = crate::state::InputMode::Normal;
+                s.start("?");
+                let folder = s.items.iter().find(|row| row.name == "launcher").unwrap();
+                assert_eq!(folder.kind_label(), "Folder");
+            }),
+        ),
+        (
+            "20_iris_long_query.png",
+            "iris",
+            Box::new(|s| {
+                s.start(&format!("{}visible-end", "длинный-запрос-".repeat(10)));
+                assert!(!s.empty_message().contains("visible-end"));
             }),
         ),
     ];
@@ -594,7 +608,6 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     for (filename, theme_id, setup) in scenarios {
         state.theme = Theme::preset(theme_id);
         state.open = true;
-        state.input_mode = crate::state::InputMode::Insert;
         state.show_help = false;
         state.preview_override = None;
         state.active_prefix.clear();
@@ -613,22 +626,104 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    // Exercise the same contextual commands as keyboard and pointer activation.
+    state.prefs.favorites = vec!["mode:@".into(), "mode:~".into()];
+    state.start("");
+    assert_eq!(state.items[0].key, "mode:@");
+    assert_eq!(state.items[1].key, "mode:~");
+    let run_action = |s: &mut LauncherState, label: &str| {
+        s.toggle_panel();
+        s.panel.as_mut().unwrap().edit(label);
+        s.run_panel_action();
+    };
+    run_action(&mut state, "Move Favorite Down");
+    assert_eq!(state.items[0].key, "mode:~");
+    assert_eq!(state.selected, 1);
+    run_action(&mut state, "Edit Search Alias");
+    state.prefs.managed.insert("zz".into(), "mode:~".into());
+    let panel = state.panel.as_mut().unwrap();
+    panel.edit("zz");
+    state.run_panel_action();
+    assert!(state.panel.as_ref().unwrap().editing_alias());
+    state.panel.as_mut().unwrap().edit("folio");
+    state.run_panel_action();
+    state.start("zzfolio");
+    assert_eq!(state.items[0].key, "mode:@");
+    run_action(&mut state, "Hide from Search");
+    assert!(!state.items.iter().any(|row| row.key == "mode:@"));
+    state.open_search_list(false);
+    state.rebuild_items();
+    state.run_panel_action();
+    assert_eq!(state.items[0].key, "mode:@");
+    state.activate(0, false);
+    state.start("");
+    state.open_search_list(true);
+    state.run_panel_action();
+    assert_eq!(state.input, "zzfolio");
+    state.open_search_list(true);
+    state.qs.privacy = true;
+    state.rebuild_items();
+    assert_eq!(state.panel.as_ref().unwrap().len(), 0);
+    state.qs.privacy = false;
+    state.prefs = Default::default();
+
+    // A rounded search must still apply the exact compositor rate in mHz.
+    let rate_id = "cmd:display.setChoice:119998";
+    state.start("");
+    assert!(!state.items.iter().any(|item| item.key == rate_id));
+    for query in ["120", "120hz", "120 Hz", "@d 120", "@display 120hz"] {
+        state.start(query);
+        assert_eq!(state.items[0].key, rate_id);
+        assert_eq!(state.items[0].badge, "Current");
+        assert_eq!(state.items[0].connector(), Some("display"));
+    }
+    state.prefs.managed.insert("hz".into(), rate_id.into());
+    state.start("hz");
+    assert_eq!(state.items[0].key, rate_id);
+    state.prefs.favorites.push(rate_id.into());
+    state.start("");
+    assert_eq!(state.items[0].key, rate_id);
+    state.prefs = Default::default();
+    for (query, key) in [("wifi", "cmd:Wi-Fi"), ("bluetooth", "cmd:Bluetooth"), ("audio", "cmd:Audio")] {
+        state.start(query);
+        assert!(state.items.iter().any(|item| item.key == key));
+    }
+    state.start("refresh rate");
+    assert!(state.items.iter().any(|item| item.key == rate_id));
+    state.start("@d ");
+    assert!(state.items.iter().all(|item| item.connector() == Some("display")));
+    state.start("@a ");
+    assert_eq!(state.items[0].name, "Use Built-in Speakers");
+    assert!(state.items[0].key.is_empty());
+    assert!(!state.items.iter().any(|item| item.key == "cmd:Audio"));
+    assert!(state.items.iter().all(|item| item.connector() == Some("audio")));
+    for (query, key) in [("blue", "cmd:Bluetooth"), ("wi", "cmd:Wi-Fi"),
+        ("aud", "cmd:Audio"), ("disp", "mode:@display"), ("pow", "cmd:Power & display"),
+        ("them", "mode:@theme"), ("notif", "cmd:Notifications"), ("tmux", "mode:@tms"), ("ssh", "mode:@ssh")] {
+        state.start(query);
+        assert_eq!(state.items[0].key, key);
+    }
+    state.prefs.managed.insert("blue".into(), "mode:~".into());
+    state.start("blue");
+    assert_eq!(state.items[0].key, "mode:~");
+    state.prefs = Default::default();
+    state.start("headphones");
+    assert!(state.items.iter().any(|item| item.name.contains("AirPods Pro · 82%") && item.key.is_empty()));
+    state.qs.privacy = true;
+    state.rebuild_items();
+    assert!(!state.items.iter().any(|item| item.name.contains("AirPods")));
+    state.qs.privacy = false;
+
     // Check layout stability and interrupted transitions with a deterministic clock.
     state.preview_override = None;
     state.show_help = false;
-    state.input_mode = crate::state::InputMode::Insert;
     state.start("");
     let home = compute_layout(&state, 1280, 800);
     let mut motion = motion::Motion::default();
     let now = Instant::now();
     motion.frame(now, &state, 0., false);
     state.insert_text("no-such-result-493821");
-    assert!(state.escape_navigates());
-    state.input_mode = crate::state::InputMode::Normal;
-    assert!(!state.escape_navigates());
-    let normal = motion.frame(now, &state, 0., false);
-    assert_eq!((normal.caret, normal.pulse), (0., false));
-    state.input_mode = crate::state::InputMode::Insert;
+    assert!(!state.show_help);
     let empty = compute_layout(&state, 1280, 800);
     assert_eq!(home.sheet_h, empty.sheet_h);
     assert_eq!(home.footer_y, empty.footer_y);
@@ -654,8 +749,8 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         _ => None,
     }).collect();
     assert_eq!(groups, ["Connectivity", "System", "Developer"]);
-    assert_eq!(controls.visible_rows, 7);
-    for (alias, key) in [("t", "theme"), ("p", "power"), ("bt", "bluetooth"), ("n", "notifications")] {
+    assert_eq!(controls.visible_rows, 9);
+    for (alias, key) in [("d", "display"), ("a", "audio"), ("t", "theme"), ("p", "power"), ("bt", "bluetooth"), ("n", "notifications")] {
         state.start(&format!("@{alias}"));
         assert_eq!(state.items[0].key, key);
         state.activate(0, false);
@@ -671,16 +766,26 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     state.rebuild_items();
     assert!(!state.items.iter().any(|item| item.key == "disconnect"));
 
-    // Vim jump-list (Ctrl+O), help overlay (?), and Telescope split preview toggle (p / Alt+P).
+    state.start("@notifications ");
+    assert!(state.inbox());
+    state.pending_requests.clear();
+    state.start("@");
+    assert!(state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::ReadNotices(ids) if !ids.is_empty())));
+    state.qs.privacy = true;
+    state.start("@notifications ");
+    state.pending_requests.clear();
+    state.start("@");
+    assert!(!state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::ReadNotices(_))));
+    state.qs.privacy = false;
     state.nav_history.clear();
     state.start("@");
     state.start("@wifi ");
     state.start("@wifi connect ");
-    assert_eq!(state.context_path(), vec!["@controls", "wi-fi", "connect"]);
+    assert_eq!(state.context_path(), vec!["@", "wi-fi", "connect"]);
     assert!(state.jump_back());
-    assert_eq!(state.context_path(), vec!["@controls", "wi-fi"]);
+    assert_eq!(state.context_path(), vec!["@", "wi-fi"]);
     assert!(state.jump_back());
-    assert_eq!(state.context_path(), vec!["@controls"]);
+    assert_eq!(state.context_path(), vec!["@"]);
     state.toggle_help();
     assert!(state.show_help);
     assert!(!state.has_actions());
@@ -692,9 +797,11 @@ fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     state.toggle_preview();
     assert!(!state.preview_visible());
     state.preview_override = None;
-    state.start("~flake");
+    state.start("");
+    state.insert_text("?");
+    state.insert_text("flake");
     assert_eq!(state.mode(), crate::state::Mode::Files);
-    assert_eq!(state.context_path(), vec!["~files"]);
+    assert_eq!(state.context_path(), vec!["?"]);
     assert!(state.preview_visible());
     assert_eq!(state.items[0].name, "flake.nix");
 

@@ -6,37 +6,17 @@ import Quickshell.Io
 import qs.common
 import Quickshell.Services.Notifications
 
-// Notification daemon: tracks history and the subset currently shown as toasts.
+// Notification daemon: keeps history and unread IDs for the launcher and bar.
 Singleton {
     id: root
 
     property bool dnd: false
-    property var popups: []
     property var unread: []
     // QObjects can't take ad-hoc properties, so arrival times live here by id.
     property var receivedAt: ({})
 
     readonly property var history: server.trackedNotifications.values.slice().reverse()
     readonly property int count: server.trackedNotifications.values.length
-
-    // History grouped by app, newest group first, newest first within each:
-    // [{ key, items: [Notification] }].
-    readonly property var groups: {
-        const out = [];
-        const byKey = Object.create(null);
-        for (const n of history) {
-            const key = groupKey(n);
-            if (!byKey[key]) {
-                byKey[key] = {
-                    "key": key,
-                    "items": []
-                };
-                out.push(byKey[key]);
-            }
-            byKey[key].items.push(n);
-        }
-        return out;
-    }
 
     property double focusEnd: 0
     property int focusSeconds: 0
@@ -58,29 +38,8 @@ Singleton {
         onTriggered: root.focusSeconds = Math.max(0, Math.ceil((root.focusEnd - Date.now()) / 1000))
     }
 
-    readonly property bool quiet: dnd || focusSeconds > 0 || Niri.focusedFullscreen || FolioState.barHidden
-    onQuietChanged: if (quiet) popups = popups.filter(n => n.urgency === NotificationUrgency.Critical)
-
-    Connections {
-        target: Privacy
-        function onScreenChanged() {
-            if (Privacy.screen) root.popups = [];
-            else if (Panels.current === "notices") root.unread = [];
-        }
-    }
-
     function groupKey(n) {
         return n.appName || n.desktopEntry || "Notification";
-    }
-
-    function dismissGroup(key) {
-        for (const n of server.trackedNotifications.values.slice())
-            if (groupKey(n) === key)
-                n.dismiss();
-    }
-
-    function removePopup(n) {
-        popups = popups.filter(p => p !== n);
     }
 
     function toggleDnd() {
@@ -88,7 +47,6 @@ Singleton {
     }
 
     function clearAll() {
-        popups = [];
         for (const n of server.trackedNotifications.values.slice())
             n.dismiss();
     }
@@ -177,16 +135,6 @@ Singleton {
         }
     }
 
-    Connections {
-        target: Panels
-        function onCurrentChanged() {
-            if (Panels.current === "notices" && !Privacy.screen) {
-                root.popups = [];
-                root.unread = [];
-            }
-        }
-    }
-
     NotificationServer {
         id: server
 
@@ -202,17 +150,13 @@ Singleton {
         onNotification: n => {
             n.tracked = true;
             root.receivedAt[n.id] = Date.now();
-            if ((Privacy.screen || Panels.current !== "notices") && !root.unread.includes(n.id))
+            if (!root.unread.includes(n.id))
                 root.unread = [...root.unread, n.id];
             const noticeId = n.id;
             n.closed.connect(() => {
-                root.removePopup(n);
                 root.unread = root.unread.filter(id => id !== noticeId);
                 delete root.receivedAt[noticeId];
             });
-            const critical = n.urgency === NotificationUrgency.Critical;
-            if (!Privacy.screen && (!root.quiet || critical) && Panels.current !== "notices")
-                root.popups = [n, ...root.popups.filter(p => p !== n)].slice(0, 4);
         }
     }
 

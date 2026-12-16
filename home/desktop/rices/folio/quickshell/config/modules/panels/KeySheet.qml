@@ -28,13 +28,13 @@ Item {
             name: "Launcher",
             rows: [
                 ["↵", "Open · Shift+↵ for alternate action"],
-                ["↑ ↓", "Select result"],
-                ["TAB", "Browse actions · Tab again to return"],
+                ["CTRL J / K", "Select next or previous result"],
+                ["ALT ENTER / TAB", "Result actions / commands"],
                 ["SUPER CTRL V / ;", "Clipboard · Shift+↵ twice to delete"],
-                ["@  (W BT P T N)", "Controls: Wi-Fi, Bluetooth, Power, Themes, Inbox"],
+                ["SUPER P / @", "Connectors · ? to find files"],
                 ["@TMS  @SSH", "Projects & tmux sessions · SSH & Tailscale"],
                 ["=  >  +  :", "Calculator, shell command, quick note, emoji"],
-                ["ESC", "Step back or close"]
+                ["CTRL H / ESC", "Back / close (Ctrl+C also closes)"]
             ]
         },
         {
