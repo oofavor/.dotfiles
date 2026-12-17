@@ -178,7 +178,7 @@ impl LauncherState {
 
     pub fn placeholder(&self) -> String {
         if self.dashboard() {
-            return "Type to search apps and commands…".into();
+            return "Search apps and commands…".into();
         }
         if self.action_notice.is_some() {
             return "Choose an action…".into();
@@ -289,7 +289,7 @@ impl LauncherState {
         let Some(item) = self.items.get(self.selected) else { return String::new() };
         match &item.action {
             ItemAction::None if self.locked_section == "wifi" && self.locked_action == "connect" => {
-                String::new()
+                "Esc  Back".into()
             }
             ItemAction::AdjustLevel { .. } if self.input.is_empty() => "←→  Adjust".into(),
             ItemAction::AdjustLevel { .. } => "Alt+←→  Adjust".into(),
@@ -463,18 +463,18 @@ impl LauncherState {
             ("Navigation", "Ctrl+D / Ctrl+U", "Half page down or up"),
             ("Navigation", "Ctrl+H / Shift+Tab", "Step back one level"),
             ("Navigation", super::shortcuts::HISTORY, "Jump back in history"),
-            ("Navigation", "Esc", "Step back or close"),
+            ("Navigation", "Esc", "Step back, disarm or close"),
             ("Modes", "Tab", "Switch Search / Commands"),
             ("Modes", "Alt+1 / Alt+2 / Alt+3", "Search, Commands, Dashboard"),
-            ("Query Prefixes (at start)", "@", "Commands (@w, @bt, @p)"),
-            ("Query Prefixes (at start)", "?", "Find files"),
-            ("Query Prefixes (at start)", ";", "Clipboard history"),
-            ("Query Prefixes (at start)", ":", "Symbols & emoji"),
-            ("Query Prefixes (at start)", "=", "Calculator"),
-            ("Query Prefixes (at start)", ">", "Run shell command"),
-            ("Query Prefixes (at start)", "+", "Quick note"),
-            ("Controls & Files", "Alt+↑ / Alt+↓", "Scroll file preview"),
-            ("Controls & Files", "Alt+← / Alt+→", "Adjust volume or brightness"),
+            ("Query prefixes (at start)", "@", "Commands (@w, @bt, @p)"),
+            ("Query prefixes (at start)", "?", "Find files"),
+            ("Query prefixes (at start)", ";", "Clipboard history"),
+            ("Query prefixes (at start)", ":", "Symbols & emoji"),
+            ("Query prefixes (at start)", "=", "Calculator"),
+            ("Query prefixes (at start)", ">", "Run shell command"),
+            ("Query prefixes (at start)", "+", "Quick note"),
+            ("Controls & files", "Alt+↑ / Alt+↓", "Scroll file preview"),
+            ("Controls & files", "Alt+← / Alt+→", "Adjust volume or brightness"),
             ("Actions", "↵ / Ctrl+L", "Open selection (2× for power)"),
             ("Actions", super::shortcuts::ACTIONS, "Contextual actions"),
             ("Actions", "Ctrl+Y", "Copy selection"),
@@ -495,9 +495,9 @@ impl LauncherState {
         ];
         let current = match self.mode() {
             Mode::Clip => "Clipboard",
-            Mode::Files => "Controls & Files",
+            Mode::Files => "Controls & files",
             _ if self.inbox() => "Notifications",
-            _ if matches!(self.locked_section.as_str(), "audio" | "display") => "Controls & Files",
+            _ if matches!(self.locked_section.as_str(), "audio" | "display") => "Controls & files",
             _ => "",
         };
         if !current.is_empty() {

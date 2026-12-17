@@ -437,7 +437,53 @@ impl Renderer {
             } else {
                 item.name.as_str()
             };
-            let box_h = (max_y - cy - 26.0).max(72.0);
+            let chars = raw.chars().count();
+            let lines = raw.lines().count().max(1);
+            let kind_title = if raw.starts_with("http://") || raw.starts_with("https://") {
+                "Link"
+            } else if item.is_code {
+                "Command"
+            } else {
+                "Clipboard text"
+            };
+            let meta = if lines > 1 {
+                format!("{chars} chars · {lines} lines")
+            } else {
+                format!("{chars} chars")
+            };
+            self.draw_text(
+                pm,
+                scale,
+                kind_title,
+                &sans,
+                14.0,
+                Weight::SEMIBOLD,
+                Style::Normal,
+                None,
+                t.text_strong,
+                inner_x,
+                cy,
+                inner_w,
+                true,
+            );
+            cy += 19.0;
+            self.draw_text(
+                pm,
+                scale,
+                &meta,
+                &sans,
+                11.5,
+                Weight::NORMAL,
+                Style::Normal,
+                None,
+                t.dim,
+                inner_x,
+                cy,
+                inner_w,
+                true,
+            );
+            cy += 17.0;
+            let box_h = (max_y - cy - 4.0).max(72.0);
             fill_rounded_rect(
                 pm,
                 scale,
@@ -471,28 +517,6 @@ impl Renderer {
                 cy + 10.0,
                 inner_w - 20.0,
                 max_lines,
-            );
-            let chars = raw.chars().count();
-            let lines = raw.lines().count().max(1);
-            let meta = if lines > 1 {
-                format!("{chars} chars · {lines} lines")
-            } else {
-                format!("{chars} chars")
-            };
-            self.draw_text(
-                pm,
-                scale,
-                &meta,
-                &sans,
-                11.5,
-                Weight::NORMAL,
-                Style::Normal,
-                None,
-                t.dim,
-                inner_x,
-                cy + box_h + 7.0,
-                inner_w,
-                true,
             );
         }
     }
@@ -601,24 +625,46 @@ impl Renderer {
                 3,
             );
         } else {
-            // Unread state is already signaled by the single dot in the list row;
-            // keep the preview focused on quiet metadata, headline, and clear message body.
+            // Avoid repeating the row's headline verbatim; lead with sender & timestamp header
+            // matching the Files & Clipboard preview rhythm, then render the full message body.
+            let sender = item
+                .detail
+                .split(" · ")
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&item.name);
+            let time_part = item.detail.split_once(" · ").map(|(_, t)| t).unwrap_or("");
             let unread = item.badge.eq_ignore_ascii_case("Unread");
-            let meta = if unread || item.badge.is_empty() {
-                item.detail.clone()
-            } else if item.detail.is_empty() {
-                item.badge.clone()
-            } else {
-                format!("{} · {}", item.detail, item.badge)
+            let sub_meta = match (time_part.is_empty(), unread) {
+                (false, true) => format!("{time_part} · Unread"),
+                (false, false) => time_part.to_string(),
+                (true, true) => "Unread".to_string(),
+                (true, false) => String::new(),
             };
-            if !meta.is_empty() {
+            self.draw_text(
+                pm,
+                scale,
+                sender,
+                &sans,
+                14.0,
+                Weight::SEMIBOLD,
+                Style::Normal,
+                None,
+                t.text_strong,
+                inner_x,
+                cy,
+                inner_w,
+                true,
+            );
+            cy += 19.0;
+            if !sub_meta.is_empty() {
                 self.draw_text(
                     pm,
                     scale,
-                    &meta,
+                    &sub_meta,
                     &sans,
                     11.5,
-                    Weight::MEDIUM,
+                    Weight::NORMAL,
                     Style::Normal,
                     None,
                     t.dim,
@@ -627,21 +673,8 @@ impl Renderer {
                     inner_w,
                     true,
                 );
-                cy += 20.0;
+                cy += 17.0;
             }
-            cy = self.draw_wrapped_text(
-                pm,
-                scale,
-                &item.name,
-                &sans,
-                15.0,
-                t.text_strong,
-                inner_x,
-                cy,
-                inner_w,
-                3,
-            );
-            cy += 10.0;
             if !item.body.is_empty() {
                 let box_h = (max_y - cy - 4.0).max(56.0);
                 fill_rounded_rect(

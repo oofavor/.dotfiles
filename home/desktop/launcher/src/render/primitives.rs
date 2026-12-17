@@ -229,37 +229,6 @@ pub(super) fn draw_media_glyph(
     }
 }
 
-/// Crisp anti-aliased vector return arrow `↵` for the selected menu action.
-pub(super) fn draw_return_glyph(pixmap: &mut Pixmap, scale: f32, cx: f32, cy: f32, color: Rgba) {
-    let mut paint = Paint::default();
-    paint.set_color(color.to_skia());
-    paint.anti_alias = true;
-
-    let mut stroke = Stroke::default();
-    stroke.width = 1.35 * scale;
-    stroke.line_cap = LineCap::Round;
-    stroke.line_join = LineJoin::Round;
-
-    // Right vertical stem down -> left horizontal bar
-    let mut pb = PathBuilder::new();
-    pb.move_to((cx + 4.2) * scale, (cy - 3.2) * scale);
-    pb.line_to((cx + 4.2) * scale, (cy + 1.4) * scale);
-    pb.line_to((cx - 3.8) * scale, (cy + 1.4) * scale);
-    if let Some(path) = pb.finish() {
-        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-    }
-
-    // Left arrowhead
-    let mut ah = PathBuilder::new();
-    ah.move_to((cx - 1.4) * scale, (cy - 1.1) * scale);
-    ah.line_to((cx - 4.0) * scale, (cy + 1.4) * scale);
-    ah.line_to((cx - 1.4) * scale, (cy + 3.9) * scale);
-    if let Some(path) = ah.finish() {
-        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-    }
-}
-
-
 #[inline(always)]
 pub(super) fn div255(x: u32) -> u32 {
     let t = x + 128;

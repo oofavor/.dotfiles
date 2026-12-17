@@ -415,7 +415,7 @@ impl LauncherState {
                 body: n.body.clone(),
                 detail: format!("{} · {}", n.sender, n.ago),
                 badge: if n.unread { "Unread".into() } else { String::new() },
-                icon: "mail".into(),
+                icon: if n.unread { "mark_email_unread" } else { "drafts" }.into(),
                 app_icon: String::new(),
                 emoji: String::new(),
                 swatch: None,

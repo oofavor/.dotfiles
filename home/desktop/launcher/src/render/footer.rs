@@ -29,7 +29,7 @@ impl Renderer {
         let mut right = edge;
         let armed = !state.armed.is_empty();
         let prompt = state.pending_network.is_some();
-        let panel = state.panel.as_ref();
+        let panel = state.panel.as_ref().filter(|_| frame.panel_alpha >= 0.35);
         let normal = !armed && !prompt && !state.show_help && panel.is_none();
 
         // Full-span 1px hairline matching the header divider.
@@ -49,6 +49,56 @@ impl Renderer {
         let keycap_fg = t.dim.mix(t.fg, 0.36);
         let muted_lbl = t.dim.mix(t.fg, 0.28);
 
+        // Keep Help [Ctrl+/] consistently available across main, armed, and password states.
+        if !state.show_help && panel.is_none() && layout.sheet_w >= 440 {
+            let help_key = "Ctrl+/";
+            let help_cap_w =
+                (self.measure_text(scale, help_key, &mono, 10.5, Weight::MEDIUM, None) + 10.)
+                    .max(40.);
+            let help_lbl = "Help";
+            let lw = self.measure_text(scale, help_lbl, &font, 12.0, Weight::NORMAL, None);
+            let item_w = lw + 6. + help_cap_w;
+            self.draw_text(
+                pixmap,
+                scale,
+                help_lbl,
+                &font,
+                12.0,
+                Weight::NORMAL,
+                Style::Normal,
+                None,
+                muted_lbl,
+                left,
+                cy - 7.5,
+                lw + 2.,
+                false,
+            );
+            self.draw_keycap_mono(
+                pixmap,
+                scale,
+                left + lw + 6.,
+                cy - 10.,
+                help_cap_w,
+                20.,
+                5.5,
+                keycap_fill,
+                keycap_border,
+                help_key,
+                10.5,
+                keycap_fg,
+            );
+            hits.targets.push((
+                LogicalRect {
+                    x: left - 4.,
+                    y,
+                    w: item_w + 8.,
+                    h,
+                },
+                HitTarget::ToggleHelp,
+            ));
+            left += item_w + 14.;
+        }
+
         if normal {
             let show_preview_btn = !state.dashboard()
                 && layout.sheet_w >= MIN_PREVIEW_WIDTH
@@ -56,58 +106,6 @@ impl Renderer {
                 && (layout.preview_w > 0
                     || state.auto_preview_mode()
                     || state.mode() == Mode::Calc);
-
-            // Consistent `Label [Key]` grammar across both left and right footer controls.
-            // On narrow sheets (<440px), omit Help instead of emitting an unlabeled orphan keycap
-            // that could be misread as the prefix for the adjacent hint.
-            if layout.sheet_w >= 440 {
-                let help_key = "Ctrl+/";
-                let help_cap_w =
-                    (self.measure_text(scale, help_key, &mono, 10.5, Weight::MEDIUM, None) + 10.)
-                        .max(40.);
-                let help_lbl = "Help";
-                let lw = self.measure_text(scale, help_lbl, &font, 12.0, Weight::NORMAL, None);
-                let item_w = lw + 6. + help_cap_w;
-                self.draw_text(
-                    pixmap,
-                    scale,
-                    help_lbl,
-                    &font,
-                    12.0,
-                    Weight::NORMAL,
-                    Style::Normal,
-                    None,
-                    muted_lbl,
-                    left,
-                    cy - 7.5,
-                    lw + 2.,
-                    false,
-                );
-                self.draw_keycap_mono(
-                    pixmap,
-                    scale,
-                    left + lw + 6.,
-                    cy - 10.,
-                    help_cap_w,
-                    20.,
-                    5.5,
-                    keycap_fill,
-                    keycap_border,
-                    help_key,
-                    10.5,
-                    keycap_fg,
-                );
-                hits.targets.push((
-                    LogicalRect {
-                        x: left - 4.,
-                        y,
-                        w: item_w + 8.,
-                        h,
-                    },
-                    HitTarget::ToggleHelp,
-                ));
-                left += item_w + 14.;
-            }
 
             if show_preview_btn {
                 let active = layout.preview_w > 0;

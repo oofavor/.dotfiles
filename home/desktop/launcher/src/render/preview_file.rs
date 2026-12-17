@@ -41,6 +41,7 @@ impl Renderer {
         scale: f32,
     ) {
         let t = &state.theme;
+        let sans = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         let PreviewArea {
             inner_x,
@@ -60,13 +61,13 @@ impl Renderer {
 
         // Filename + middle-elided relative path
         let (elided_name, _) =
-            self.elide_text(scale, &item.name, &mono, 13.5, Weight::SEMIBOLD, inner_w);
+            self.elide_text(scale, &item.name, &sans, 14.0, Weight::SEMIBOLD, inner_w);
         self.draw_text(
             pm,
             scale,
             &elided_name,
-            &mono,
-            13.5,
+            &sans,
+            14.0,
             Weight::SEMIBOLD,
             Style::Normal,
             None,
@@ -76,7 +77,7 @@ impl Renderer {
             inner_w,
             false,
         );
-        cy += 18.0;
+        cy += 19.0;
         let (elided_rel, _) =
             self.elide_middle_path(scale, rel_path, &mono, 11.0, Weight::NORMAL, inner_w);
         self.draw_text(
@@ -94,7 +95,7 @@ impl Renderer {
             inner_w,
             false,
         );
-        cy += 18.0;
+        cy += 17.0;
 
         let box_h = area.file_height();
         fill_rounded_rect(
@@ -134,7 +135,7 @@ impl Renderer {
                 let start = start.min(lines.len().saturating_sub(max_rows));
                 let gutter_w = 26.0;
                 let code_x = inner_x + 8.0 + gutter_w;
-                let code_w = (inner_w - 16.0 - gutter_w).max(40.0);
+                let code_w = (inner_w - 22.0 - gutter_w).max(40.0);
                 let char_w = self.measure_text(scale, "0000000000", &mono, code_sz, Weight::NORMAL, None) / 10.0;
                 let max_cols = ((code_w / char_w.max(5.0)).floor() as usize).max(16);
                 let mut ly = cy + 7.0;
@@ -178,7 +179,7 @@ impl Renderer {
                                 Weight::NORMAL,
                                 Style::Normal,
                                 None,
-                                t.dim.alpha(0.74),
+                                t.dim.mix(t.fg, 0.24),
                                 inner_x + 7.0,
                                 ly + 1.0,
                                 gutter_w - 4.0,

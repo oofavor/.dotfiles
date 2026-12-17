@@ -2,7 +2,7 @@ use super::Renderer;
 use super::layout::{
     HitMap, HitTarget, INPUT_H, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout,
 };
-use super::primitives::{draw_return_glyph, fill_rect, fill_rounded_rect, stroke_rounded_rect};
+use super::primitives::{fill_rect, fill_rounded_rect, stroke_rounded_rect};
 use crate::config::Rgba;
 use crate::state::LauncherState;
 use cosmic_text::{Style, Weight};
@@ -83,9 +83,9 @@ impl Renderer {
             }
         }
 
-        let row_step = 20.0_f32;
-        let hdr_h = 18.0_f32;
-        let sec_gap = 7.0_f32;
+        let row_step = 19.5_f32;
+        let hdr_h = 16.5_f32;
+        let sec_gap = 10.0_f32;
         let key_h = 17.5_f32;
         let group_h = |count: usize, is_first: bool| -> f32 {
             (if is_first { 0.0 } else { sec_gap }) + hdr_h + count as f32 * row_step
@@ -505,7 +505,7 @@ impl Renderer {
             scale,
             "search",
             15.0,
-            x + 18.0,
+            x + 21.0,
             filter_cy,
             t.dim.alpha(alpha),
         );
@@ -519,7 +519,7 @@ impl Renderer {
         } else {
             panel.query.as_str()
         };
-        let available_q = width - 48.0;
+        let available_q = width - 50.0;
         let caret_x = if empty {
             self.draw_text(
                 pm,
@@ -531,12 +531,12 @@ impl Renderer {
                 Style::Normal,
                 None,
                 t.dim.alpha(alpha),
-                x + 37.0,
+                x + 38.0,
                 filter_cy - 8.0,
-                (available_q - 5.0).max(20.0),
+                available_q.max(20.0),
                 true,
             );
-            x + 32.0
+            x + 34.0
         } else {
             self.draw_input(
                 pm,
@@ -545,7 +545,7 @@ impl Renderer {
                 query.len(),
                 13.0,
                 t.fg.alpha(alpha),
-                x + 32.0,
+                x + 38.0,
                 filter_cy - 8.0,
                 available_q,
             )
@@ -642,7 +642,7 @@ impl Renderer {
                 scale,
                 choice.icon,
                 15.0,
-                x + 23.0,
+                x + 21.0,
                 ry + row_h * 0.5,
                 if selected {
                     if choice.danger {
@@ -662,7 +662,7 @@ impl Renderer {
             } else {
                 choice.label.clone()
             };
-            let kw = if !selected && !choice.shortcut.is_empty() {
+            let kw = if !choice.shortcut.is_empty() {
                 (self.measure_text(scale, choice.shortcut, &mono, 10.0, Weight::MEDIUM, None)
                     + 12.0)
                     .max(24.0)
@@ -670,14 +670,8 @@ impl Renderer {
                 0.0
             };
             let right_edge = x + 6.0 + row_w - 8.0;
-            let right_reserve = if selected {
-                26.0
-            } else if kw > 0.0 {
-                kw + 10.0
-            } else {
-                4.0
-            };
-            let available = (right_edge - right_reserve - (x + 40.0)).max(40.0);
+            let right_reserve = if kw > 0.0 { kw + 10.0 } else { 4.0 };
+            let available = (right_edge - right_reserve - (x + 38.0)).max(40.0);
             let (label, _) = self.elide_text(scale, &label, &font, 12.5, Weight::MEDIUM, available);
             self.draw_text(
                 pm,
@@ -694,24 +688,12 @@ impl Renderer {
                     color
                 })
                 .alpha(alpha),
-                x + 40.0,
+                x + 38.0,
                 ry + (row_h - 16.0) * 0.5,
                 available,
                 true,
             );
-            if selected {
-                draw_return_glyph(
-                    pm,
-                    scale,
-                    right_edge - 8.0,
-                    ry + row_h * 0.5,
-                    if choice.danger {
-                        t.bar_alert.alpha(alpha)
-                    } else {
-                        t.accent.alpha(alpha)
-                    },
-                );
-            } else if kw > 0.0 {
+            if kw > 0.0 {
                 self.draw_keycap_mono(
                     pm,
                     scale,

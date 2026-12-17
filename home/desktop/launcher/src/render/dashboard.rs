@@ -36,8 +36,8 @@ impl Renderer {
         let card_border = t.fg.alpha(if t.is_light { 0.065 } else { 0.055 });
         let focus_fill = t.selection().mix(t.accent, 0.05);
         let focus_border = t.accent.alpha(0.55);
-        let switch_off_fill = t.fg.alpha(0.24);
-        let switch_off_border = t.fg.alpha(0.32);
+        let switch_off_fill = t.fg.alpha(0.30);
+        let switch_off_border = t.fg.alpha(0.42);
         macro_rules! text {
             ($str:expr,$x:expr,$cy:expr,$width:expr,$sz:expr,$weight:expr,$color:expr) => {{
                 let (label, _) = self.elide_text(s, $str, &font, $sz, $weight, $width);
@@ -221,49 +221,29 @@ impl Renderer {
                 left += 30.;
             }
             let mut width = r.x + r.w - 10. - left;
-            if !compact {
-                if !narrow {
-                    self.draw_icon_centered(
-                        pm,
-                        s,
-                        "chevron_right",
-                        15.,
-                        r.x + r.w - 15.,
-                        cy,
-                        t.dim.alpha(0.8),
-                    );
-                    width -= 18.;
-                } else {
-                    self.draw_icon_centered(
-                        pm,
-                        s,
-                        "chevron_right",
-                        13.,
-                        r.x + r.w - 11.,
-                        cy - 10.,
-                        t.dim.alpha(0.68),
-                    );
-                }
+            if !compact && !narrow {
+                self.draw_icon_centered(
+                    pm,
+                    s,
+                    "chevron_right",
+                    15.,
+                    r.x + r.w - 15.,
+                    cy,
+                    t.dim.alpha(0.88),
+                );
+                width -= 18.;
             }
             let mut detail = item.detail.clone();
-            if i == 2 && !item.badge.is_empty() {
+            if i == 2 && !item.badge.is_empty() && !narrow {
                 let pct = item.badge.split(" · ").next().unwrap_or_default();
-                let full_power = format!("{detail} · {pct}");
-                if !narrow
-                    || self.measure_text(s, &full_power, &font, 11.5, Weight::NORMAL, None)
-                        <= width - 4.
-                {
-                    detail = full_power;
-                } else {
-                    detail = pct.into();
-                }
+                detail = format!("{detail} · {pct}");
             }
             if !compact {
                 if narrow {
                     let sym = item.fallback_icon();
                     let icon_col = if state.selected == i { t.accent } else { t.fg.alpha(0.82) };
                     self.draw_icon_centered(pm, s, sym, 13.5, left + 6.5, cy - 10., icon_col);
-                    let title_w = (width - 28.).max(24.);
+                    let title_w = (width - 17.).max(24.);
                     text!(
                         &item.name,
                         left + 17.,
@@ -494,7 +474,7 @@ impl Renderer {
                 w: col,
                 h: quick_h,
             };
-            card(pm, hits, i, r, false);
+            card(pm, hits, i, r, true);
             if narrow {
                 // Two-row narrow Quick Settings tile: recognizable pill switch on top right,
                 // clear icon on top left, and unabbreviated label along the bottom.
@@ -543,7 +523,7 @@ impl Renderer {
                         sx + if on { sw_w - 7. } else { 7. },
                         top_cy,
                         4.8,
-                        if on { t.bg } else { t.fg },
+                        t.text_strong,
                     );
                 }
                 let label = ["Do not disturb", "Night light", "Keep awake"][i - 5];
@@ -602,7 +582,7 @@ impl Renderer {
                         sx + if on { 19. } else { 7. },
                         cy,
                         5.,
-                        if on { t.bg } else { t.fg },
+                        t.text_strong,
                     );
                 }
             }

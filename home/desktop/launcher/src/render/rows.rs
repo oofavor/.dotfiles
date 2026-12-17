@@ -85,17 +85,17 @@ impl Renderer {
                     t.fg.alpha(0.05 * frame.hover * content_a),
                 );
             }
-            if !panel_open
-                && state
-                    .items
-                    .get(state.selected)
-                    .is_some_and(|it| it.kind != ItemKind::Hint)
+            if state
+                .items
+                .get(state.selected)
+                .is_some_and(|it| it.kind != ItemKind::Hint)
                 && let Some(sy) = layout.row_y(state.selected, row_h)
             {
                 let sy = sy + frame.selection;
                 {
-                    let sel_a = frame.selection_alpha.clamp(0.0, 1.0) * sel_content_a;
-                    let bg = if armed {
+                    let anchor_mul = if panel_open { 0.55 } else { 1.0 };
+                    let sel_a = frame.selection_alpha.clamp(0.0, 1.0) * sel_content_a * anchor_mul;
+                    let bg = if armed && !panel_open {
                         t.bar_alert.alpha(0.20 * sel_content_a)
                     } else {
                         let base = t.selection().mix(t.accent, 0.04);
@@ -114,10 +114,10 @@ impl Renderer {
                         2.5,
                         bar_h,
                         1.25,
-                        if armed {
+                        if armed && !panel_open {
                             t.bar_alert.alpha(sel_content_a)
                         } else {
-                            t.accent.alpha(sel_content_a)
+                            t.accent.alpha(sel_content_a * anchor_mul)
                         },
                     );
                 }
@@ -133,10 +133,10 @@ impl Renderer {
                             SUB_HEADER_H as f32
                         };
                         let label_y = if *is_first {
-                            y + (hh - 16.) * 0.5
+                            y + hh - 17.0
                         } else {
-                            // Extra top space groups the header with the rows below it.
-                            y + hh - 19.0
+                            // Clear ~2:1 top/bottom proximity binds each heading to its own rows.
+                            y + hh - 16.5
                         };
                         self.draw_text(
                             pixmap,
@@ -234,8 +234,8 @@ impl Renderer {
                 h: list_h,
             });
 
-            // Thin rounded scrollbar inside the list pane
-            if has_scroll {
+            // Thin rounded scrollbar inside the list pane (hidden while Action Panel is open).
+            if has_scroll && !panel_open {
                 let total = state.items.len() as f32;
                 let vis = layout.max_rows as f32;
                 let track_top = body_start_y + 6.0;
@@ -579,6 +579,11 @@ impl Renderer {
                 }
             };
             let is_trigger = state.controls_root() && metadata.starts_with('@');
+            let metadata = if is_trigger && state.panel.is_some() {
+                ""
+            } else {
+                metadata
+            };
             let (m_fam, m_sz) = if is_trigger {
                 (&mono, 12.0)
             } else {
@@ -846,12 +851,19 @@ impl Renderer {
             };
             let mut badge_x = lx + title_w + 13.;
             if !subtitle.is_empty() && !subtitle.eq_ignore_ascii_case(&title) {
+                let show_active_dot = !is_danger
+                    && item.active
+                    && (status_x.is_some() || subtitle.eq_ignore_ascii_case("Connected"));
                 let sub_x = if is_danger {
                     badge_x
+                } else if let Some(sx) = status_x {
+                    sx
+                } else if show_active_dot {
+                    badge_x + 10.0
                 } else {
-                    status_x.unwrap_or(badge_x)
+                    badge_x
                 };
-                if !is_danger && status_x.is_some() && item.active {
+                if show_active_dot {
                     let dot = if item.connector() == Some("notifications") {
                         t.accent
                     } else if t.is_light {

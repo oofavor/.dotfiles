@@ -135,7 +135,7 @@ fn group_title(state: &LauncherState, item: &LauncherItem) -> &'static str {
     } else if item.destination().is_some() {
         "Frequent controls"
     } else if item.kind == ItemKind::Window {
-        "Open Windows"
+        "Open windows"
     } else {
         "Applications"
     }
@@ -168,6 +168,9 @@ fn build_display_entries(state: &LauncherState, visible_rows: usize) -> Vec<Disp
 }
 
 pub fn sheet_top(state: &LauncherState, height: i32) -> i32 {
+    if height <= 680 {
+        return (state.bar_offset() + 12).max(((height - 492) / 2).max(20));
+    }
     (state.bar_offset() + 24).max((height as f32 * 0.16).round() as i32)
 }
 

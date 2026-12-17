@@ -555,21 +555,12 @@ impl Renderer {
                         caret,
                     );
                 }
-            } else {
-                let shown = if state.show_password {
-                    state.password.clone()
-                } else {
-                    "•".repeat(state.password.chars().count())
-                };
+            } else if state.show_password {
                 let caret_x = self.draw_input(
                     pixmap,
                     scale,
-                    &shown,
-                    if state.show_password {
-                        state.password_cursor
-                    } else {
-                        state.password[..state.password_cursor].chars().count() * "•".len()
-                    },
+                    &state.password,
+                    state.password_cursor,
                     in_size,
                     t.text_strong,
                     cx,
@@ -581,6 +572,36 @@ impl Renderer {
                         pixmap,
                         scale,
                         caret_x,
+                        oy + (input_h - 24.0) * 0.5,
+                        2.0,
+                        24.0,
+                        caret,
+                    );
+                }
+            } else {
+                let total_dots = state.password.chars().count();
+                let cursor_dots = state.password[..state.password_cursor].chars().count();
+                let step = 10.5_f32;
+                let max_dots = ((input_w - 8.0) / step).floor().max(1.0) as usize;
+                let start = cursor_dots.saturating_sub(max_dots);
+                let visible = total_dots.saturating_sub(start).min(max_dots);
+                let dot_cy = oy + input_h * 0.5;
+                for i in 0..visible {
+                    fill_circle(
+                        pixmap,
+                        scale,
+                        cx + 4.0 + i as f32 * step,
+                        dot_cy,
+                        3.1,
+                        t.text_strong,
+                    );
+                }
+                let caret_x = cx + (cursor_dots.saturating_sub(start) as f32) * step + 3.0;
+                if show_main_caret {
+                    self.draw_caret(
+                        pixmap,
+                        scale,
+                        caret_x.min(cx + input_w - 2.0),
                         oy + (input_h - 24.0) * 0.5,
                         2.0,
                         24.0,
