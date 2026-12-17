@@ -86,7 +86,7 @@ pub(super) fn check(
 
         // Negative control: a one-pixel error in the actual preview must fail,
         // even though the dimensions and all other pixels are identical.
-        let x = (496.0 * scale) as u32;
+        let x = (428.0 * scale) as u32;
         let y = (317.0 * scale) as u32;
         let offset = ((y * first.width() + x) * 4) as usize;
         first.data_mut()[offset..offset + 4].copy_from_slice(&[0, 0, 0, 255]);
