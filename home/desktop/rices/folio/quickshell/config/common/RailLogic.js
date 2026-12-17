@@ -1,26 +1,5 @@
 .pragma library
 
-function workspaceNames(workspaces, output, occupied) {
-    return workspaces.filter(function(workspace) {
-        return workspace.monitor && workspace.monitor.name === output
-            && (workspace.active || occupied.indexOf(workspace.name) !== -1);
-    }).map(function(workspace) { return workspace.name; }).sort(function(a, b) {
-        return a.localeCompare(b, undefined, { numeric: true });
-    });
-}
-
-// Electron apps all register as "<App>_status_icon_1" with an empty title.
-function trayName(item) {
-    var name = String(item.tooltipTitle || item.title || "").trim();
-    if (!name) name = String(item.id || "").replace(/_status_icon_\d+$/, "").replace(/[-_.]+/g, " ").trim();
-    return name || "application";
-}
-
-function trayTip(item) {
-    var detail = String(item.tooltipDescription || "").trim();
-    return trayName(item) + (detail && detail.indexOf("<") === -1 ? " · " + detail : "");
-}
-
 function isoWeek(date) {
     var day = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
     day.setUTCDate(day.getUTCDate() + 4 - (day.getUTCDay() || 7));

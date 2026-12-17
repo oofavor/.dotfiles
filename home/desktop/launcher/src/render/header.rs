@@ -3,7 +3,7 @@ use super::layout::{
     HitMap, HitTarget, INPUT_H, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout,
 };
 use super::primitives::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
-use crate::state::{LauncherState, Mode};
+use crate::state::LauncherState;
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
@@ -194,26 +194,17 @@ impl Renderer {
                 );
             }
             hits.targets.push((leading, HitTarget::Back));
-            let leading_icon = if state.controls_root() && !state.hovered_back {
-                "search"
-            } else {
-                "arrow_back"
-            };
             self.draw_icon_centered(
                 pixmap,
                 scale,
-                leading_icon,
+                "arrow_back",
                 19.,
                 ox + 29.,
                 cy,
                 if state.hovered_back { t.fg } else { t.dim },
             );
 
-            // Show one clean, compact context pill when inside a sub-mode or control section.
-            // On Commands root (`@`), the segmented switcher already shows "Commands", keeping
-            // the caret anchored at the exact same x-coordinate as Search!
-            let show_chip = !state.controls_root() && sw >= 420.;
-            if show_chip {
+            if !state.controls_root() && !state.dashboard() && sw >= 420. {
                 let chip_icon = state.mode_icon();
                 let chip_text: String = if let Some(ref ssid) = state.pending_network {
                     ssid.clone()
@@ -388,129 +379,6 @@ impl Renderer {
                     false,
                 );
                 input_right = sx - 10.0;
-            } else if !armed
-                && state.input.is_empty()
-                && sw >= 320.
-                && (state.mode() == Mode::Search || state.controls_root() || state.dashboard())
-            {
-                // Unified top-level segmented mode switcher: Search | Commands | Dashboard
-                // Keep full unabbreviated labels even on narrow sheets with tighter horizontal padding.
-                let compact_tabs = sw < 540.;
-                let tabs = [
-                    ("Search", "", state.mode() == Mode::Search && !state.dashboard()),
-                    ("Commands", "@", state.controls_root()),
-                    ("Dashboard", "dashboard", state.dashboard()),
-                ];
-                let tab_sz = if compact_tabs { 11.0 } else { 12.0 };
-                let tab_pad = if compact_tabs { 10.0 } else { 18.0 };
-                let mut tab_widths = [0.0_f32; 3];
-                let mut tab_xs = [0.0_f32; 3];
-                let mut total_w = 6.0_f32;
-                for (i, (label, _, _)) in tabs.iter().enumerate() {
-                    let tw = self.measure_text(scale, label, &sans, tab_sz, Weight::MEDIUM, None);
-                    tab_widths[i] = tw + tab_pad;
-                    total_w += tab_widths[i];
-                }
-                let track_x = input_right - total_w;
-                let track_h = if compact_tabs { 26.0 } else { 28.0 };
-                let track_y = cy - track_h * 0.5;
-                fill_rounded_rect(
-                    pixmap,
-                    scale,
-                    track_x,
-                    track_y,
-                    total_w,
-                    track_h,
-                    8.0,
-                    t.fg.alpha(if t.is_light { 0.045 } else { 0.045 }),
-                );
-                stroke_rounded_rect(
-                    pixmap,
-                    scale,
-                    track_x + 0.5,
-                    track_y + 0.5,
-                    total_w - 1.0,
-                    track_h - 1.0,
-                    7.5,
-                    1.0,
-                    t.fg.alpha(0.09),
-                );
-                let mut tx = track_x + 3.0;
-                for i in 0..3 {
-                    tab_xs[i] = tx;
-                    tx += tab_widths[i];
-                }
-                // Slide active indicator pill smoothly underneath while active text turns crisp immediately.
-                let active_pos = if frame.mode_tab >= 0.0 {
-                    frame.mode_tab.clamp(0.0, 2.0)
-                } else if state.dashboard() {
-                    2.0
-                } else if state.controls_root() {
-                    1.0
-                } else {
-                    0.0
-                };
-                let lo = (active_pos.floor() as usize).min(2);
-                let hi = (lo + 1).min(2);
-                let frac = (active_pos - lo as f32).clamp(0.0, 1.0);
-                let pill_x = tab_xs[lo] + (tab_xs[hi] - tab_xs[lo]) * frac;
-                let pill_w = tab_widths[lo] + (tab_widths[hi] - tab_widths[lo]) * frac;
-                fill_rounded_rect(
-                    pixmap,
-                    scale,
-                    pill_x,
-                    track_y + 3.0,
-                    pill_w,
-                    track_h - 6.0,
-                    5.5,
-                    t.accent.mix(t.fg, 0.25).alpha(0.18),
-                );
-                stroke_rounded_rect(
-                    pixmap,
-                    scale,
-                    pill_x + 0.5,
-                    track_y + 3.5,
-                    pill_w - 1.0,
-                    track_h - 7.0,
-                    5.0,
-                    1.0,
-                    t.accent.alpha(0.32),
-                );
-                for (i, (label, mode_pref, active)) in tabs.iter().enumerate() {
-                    let seg = LogicalRect {
-                        x: tab_xs[i],
-                        y: track_y + 3.0,
-                        w: tab_widths[i],
-                        h: track_h - 6.0,
-                    };
-                    let lw = self.measure_text(scale, label, &sans, tab_sz, Weight::MEDIUM, None);
-                    self.draw_text(
-                        pixmap,
-                        scale,
-                        label,
-                        &sans,
-                        tab_sz,
-                        Weight::MEDIUM,
-                        Style::Normal,
-                        None,
-                        if *active {
-                            t.text_strong
-                        } else {
-                            t.dim.mix(t.fg, 0.14)
-                        },
-                        seg.x + (seg.w - lw) * 0.5,
-                        cy - tab_sz * 0.625,
-                        lw + 2.0,
-                        false,
-                    );
-                    let target = if *mode_pref == "@" && !state.dashboard() {
-                        HitTarget::ToggleActions
-                    } else {
-                        HitTarget::SwitchMode(mode_pref)
-                    };
-                    hits.targets.push((seg, target));
-                }
-                input_right = track_x - if compact_tabs { 10.0 } else { 14.0 };
             }
         }
 

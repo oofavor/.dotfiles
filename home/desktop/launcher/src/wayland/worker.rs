@@ -154,7 +154,7 @@ impl DaemonApp {
                             self.state.request_clips();
                         }
                         if self.state.open {
-                            self.state.rebuild_items();
+                            self.rebuild_preserving_selected();
                             if bar_changed && let Some(ref mut win) = self.window {
                                 let new_bar = self.state.bar_offset();
                                 if win.bar_offset != new_bar {
@@ -184,6 +184,13 @@ impl DaemonApp {
                         self.state.theme.reload_if_changed(&self.state.cfg.theme_file);
                     }
                     if !self.state.effects.current(ticket) { continue; }
+                    // A completed append must not clear edits made while saving.
+                    if ok && ticket.lane == Lane::Note && self.state.mode() == Mode::Note
+                        && self.state.effects.uninterrupted(ticket)
+                    {
+                        self.state.input.clear();
+                        self.state.cursor = 0;
+                    }
                     if self.state.effects.finish(ticket, ok) && self.state.open {
                         self.close_window();
                     } else if self.state.open {
@@ -244,7 +251,7 @@ impl DaemonApp {
         }
     }
 
-    fn rebuild_preserving_selected(&mut self) {
+    pub(super) fn rebuild_preserving_selected(&mut self) {
         // Network names are transient, never preference keys. Follow the selected
         // network when signal strength or connection status reorders the list.
         let network = (self.state.locked_section == "wifi" && self.state.locked_action == "connect")

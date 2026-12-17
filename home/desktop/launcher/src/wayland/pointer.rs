@@ -93,7 +93,7 @@ impl DaemonApp {
                 self.state.selected = row;
                 let frac = ((x - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
                 let pct = (frac * 100.0).round() as i32;
-                self.state.set_level(kind, pct, true);
+                self.state.set_level(kind, pct);
                 self.dragging_level = Some((kind, bar_x, bar_w));
             }
             HitTarget::ConfirmDelete => {
@@ -109,8 +109,6 @@ impl DaemonApp {
                     self.state.activate(sel, self.modifiers.shift);
                 }
             }
-            HitTarget::ToggleActions => self.state.toggle_actions(),
-            HitTarget::SwitchMode(mode) => self.state.start(mode),
         }
         self.flush_async_requests();
         if !self.state.open {
@@ -218,7 +216,7 @@ impl PointerHandler for DaemonApp {
                             let frac =
                                 ((ev.position.0 as f32 - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
                             let pct = (frac * 100.0).round() as i32;
-                            if self.state.set_level(kind, pct, true) {
+                            if self.state.set_level(kind, pct) {
                                 self.flush_async_requests();
                                 self.mark_content_dirty();
                                 self.redraw();

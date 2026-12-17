@@ -14,7 +14,7 @@ impl LauncherState {
             Mode::Emoji => "Emoji",
             Mode::Clip => "Clipboard",
             Mode::Files => "Files",
-            Mode::Controls if self.controls_root() => "Commands",
+            Mode::Controls if self.controls_root() => "Controls",
             Mode::Controls => section_title(&self.locked_section),
         }
     }
@@ -95,7 +95,7 @@ impl LauncherState {
                         other => section_title(other),
                     }.into()
                 } else {
-                    "Commands".into()
+                    "Controls".into()
                 }
             }
         }
@@ -293,10 +293,9 @@ impl LauncherState {
             }
             ItemAction::AdjustLevel { .. } if self.input.is_empty() => "←→  Adjust".into(),
             ItemAction::AdjustLevel { .. } => "Alt+←→  Adjust".into(),
-            ItemAction::SetLevel { .. } => "Shift+↵  Keep open".into(),
             ItemAction::ClipEntry { .. } if item.clip_format.is_empty() => "Ctrl+Space  Mark".into(),
             ItemAction::NoticeOp { .. } if self.action_notice.is_none() => {
-                "Tab  Notice actions · Del  Dismiss".into()
+                "Shift+↵  Notice actions · Del  Dismiss".into()
             }
             ItemAction::OpenFile { path, .. }
                 if self.preview_visible()
@@ -310,11 +309,8 @@ impl LauncherState {
             {
                 "Alt+↑↓  Scroll preview".into()
             }
-            _ if !self.dashboard() && self.input.is_empty() && self.mode() == Mode::Search => {
-                "Tab  Commands · Alt+3  Dashboard".into()
-            }
             _ if self.controls_root() && self.input.is_empty() => {
-                "Tab  Search · Alt+3  Dashboard".into()
+                "Backspace  Search".into()
             }
             _ => String::new(),
         }
@@ -350,7 +346,7 @@ impl LauncherState {
             return "No matches. Try a shorter search.".into();
         }
         match self.mode() {
-            Mode::Search => "Type an app or command, or press Tab for commands.".into(),
+            Mode::Search => "Search for an app, a control or the dashboard.".into(),
             Mode::Windows => "No other open windows.".into(),
             Mode::Clip => "Clipboard history is empty.".into(),
             Mode::Files => "No files found in home directory.".into(),
@@ -449,7 +445,7 @@ impl LauncherState {
                 ("Dashboard", "Space", "Toggle Wi-Fi, Bluetooth or mute"),
                 ("Dashboard", "↵ / Ctrl+L", "Open or activate"),
                 ("Dashboard", super::shortcuts::ACTIONS, "Contextual actions"),
-                ("Modes", "Alt+1 / Alt+2 / Alt+3", "Search, Commands, Dashboard"),
+                ("Modes", "Alt+1 / Alt+2 / Alt+3", "Search, Controls, Dashboard"),
                 ("Modes", "Type", "Jump to search"),
                 ("Navigation", "Esc / Ctrl+C", "Close dashboard"),
             ].into_iter().filter(|(group, key, label)| {
@@ -461,12 +457,12 @@ impl LauncherState {
             ("Navigation", "↑ / ↓", "Move selection"),
             ("Navigation", "Ctrl+J / Ctrl+K", "Move selection (Vim)"),
             ("Navigation", "Ctrl+D / Ctrl+U", "Half page down or up"),
-            ("Navigation", "Ctrl+H / Shift+Tab", "Step back one level"),
+            ("Navigation", "Ctrl+H", "Step back one level"),
             ("Navigation", super::shortcuts::HISTORY, "Jump back in history"),
             ("Navigation", "Esc", "Step back, disarm or close"),
-            ("Modes", "Tab", "Switch Search / Commands"),
-            ("Modes", "Alt+1 / Alt+2 / Alt+3", "Search, Commands, Dashboard"),
-            ("Query prefixes (at start)", "@", "Commands (@w, @bt, @p)"),
+            ("Modes", "Alt+1 / Alt+2 / Alt+3", "Search, Controls, Dashboard"),
+            ("Query prefixes (at start)", "@", "Controls (@w, @bt, @p)"),
+            ("Query prefixes (at start)", "#", "Dashboard"),
             ("Query prefixes (at start)", "?", "Find files"),
             ("Query prefixes (at start)", ";", "Clipboard history"),
             ("Query prefixes (at start)", ":", "Symbols & emoji"),
@@ -490,7 +486,7 @@ impl LauncherState {
             ("Dashboard", "← / →", "Adjust focused slider"),
             ("Clipboard", "Ctrl+Space", "Mark clipboard text"),
             ("Clipboard", "Shift+↵", "Delete clipboard entry"),
-            ("Notifications", "Tab", "Open notice actions"),
+            ("Notifications", "Shift+↵", "Open notice actions"),
             ("Notifications", "Del", "Dismiss notification"),
         ];
         let current = match self.mode() {

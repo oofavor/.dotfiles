@@ -2,7 +2,7 @@ use super::effects::{self, Lane};
 use super::{AsyncRequest, ItemAction, ItemKind, LauncherState, NoticeOp};
 use crate::apps::DesktopApp;
 use crate::levels::{self, LevelKind};
-use crate::qs_ipc::{self, QsNotice};
+use crate::qs_ipc::QsNotice;
 use crate::system::SystemAction;
 
 impl LauncherState {
@@ -114,7 +114,7 @@ impl LauncherState {
     pub fn copy_selected_quick(&mut self) -> bool {
         if self.mode() == super::Mode::Clip && !self.qs.privacy && !self.marked_clips.is_empty() {
             if !self.effects.busy(Lane::Clipboard) {
-                let ticket = self.effects.begin(Lane::Clipboard, "Copy", true);
+                let ticket = self.effects.begin(Lane::Clipboard, "Copy");
                 self.pending_requests.push(AsyncRequest::CopyClips(ticket, self.marked_clips.clone()));
             }
             return true;
@@ -213,7 +213,7 @@ impl LauncherState {
         }
     }
 
-    pub fn set_level(&mut self, kind: LevelKind, pct: i32, keep_open: bool) -> bool {
+    pub fn set_level(&mut self, kind: LevelKind, pct: i32) -> bool {
         let val = levels::clamp_level(kind, pct);
         let changed = match kind {
             LevelKind::Brightness => {
@@ -232,24 +232,21 @@ impl LauncherState {
                 prev != (self.levels.volume, self.levels.muted)
             }
         };
-        if changed || !keep_open {
+        if changed {
             self.pending_requests.retain(|req| {
                 !matches!(req, AsyncRequest::SetLevel { kind: k, .. } if *k == kind)
             });
             let label = if kind == LevelKind::Volume { "Volume change" } else { "Brightness change" };
-            let ticket = self.effects.begin(kind.into(), label, !keep_open);
+            let ticket = self.effects.begin(kind.into(), label);
             self.pending_requests.push(AsyncRequest::SetLevel { ticket, kind, value: val });
-        }
-        if keep_open {
-            if changed {
-                let keep_key = self.items.get(self.selected).map(|i| i.key.clone());
-                self.rebuild_items();
-                if let Some(key) = keep_key
-                    && !key.is_empty()
-                    && let Some(pos) = self.items.iter().position(|i| i.key == key)
-                {
-                    self.selected = pos;
-                }
+
+            let keep_key = self.items.get(self.selected).map(|i| i.key.clone());
+            self.rebuild_items();
+            if let Some(key) = keep_key
+                && !key.is_empty()
+                && let Some(pos) = self.items.iter().position(|i| i.key == key)
+            {
+                self.selected = pos;
             }
         }
         changed
@@ -262,17 +259,17 @@ impl LauncherState {
         let ItemAction::AdjustLevel { kind, value, .. } = item.action else {
             return false;
         };
-        self.set_level(kind, value as i32 + delta, true);
+        self.set_level(kind, value as i32 + delta);
         true
     }
 
-    pub fn toggle_mute(&mut self, mic: bool, keep_open: bool) {
+    pub fn toggle_mute(&mut self, mic: bool) {
         if self.effects.busy(Lane::Volume) { return; }
-        let ticket = self.effects.begin(Lane::Volume, if mic { "Microphone change" } else { "Mute change" }, !keep_open);
+        let ticket = self.effects.begin(Lane::Volume, if mic { "Microphone change" } else { "Mute change" });
         self.pending_requests.push(AsyncRequest::ToggleMute { ticket, mic });
     }
 
-    pub(super) fn request_system_action(&mut self, action: SystemAction, keep_open: bool) {
+    pub(super) fn request_system_action(&mut self, action: SystemAction) {
         if self.effects.busy(Lane::System) { return; }
         let snapshot = self.sys.clone();
         if matches!(action, SystemAction::WifiToggle | SystemAction::WifiEnable | SystemAction::WifiDisconnect) {
@@ -280,7 +277,7 @@ impl LauncherState {
             self.connecting_wifi = None;
             self.failed_wifi = None;
         }
-        let ticket = self.effects.begin(Lane::System, effects::operation(&action), !keep_open);
+        let ticket = self.effects.begin(Lane::System, effects::operation(&action));
         self.pending_requests.push(AsyncRequest::SystemAction {
             epoch: self.effects.system_epoch, ticket: Some(ticket), wifi_epoch: self.wifi_epoch, action, snapshot,
         });
@@ -303,6 +300,10 @@ impl LauncherState {
             self.selected = idx;
         }
 
+        if shift && item.kind == ItemKind::Notice && self.inbox() && self.action_notice.is_none() {
+            self.open_notice_actions();
+            return;
+        }
         if item.kind == ItemKind::Clip && shift && self.armed != "Delete" {
             self.armed = "Delete".into();
             return;
@@ -339,20 +340,17 @@ impl LauncherState {
             ItemAction::LaunchApp(app) => {
                 self.launch_app(&app);
             }
-            ItemAction::QsCall {
-                target,
-                func,
-                args,
-                keep_open,
-            } => {
-                let ticket = self.effects.begin(Lane::Shell, "Shell request", !keep_open);
+            ItemAction::QsCall { target, func, args } => {
+                let ticket = if (target, func) == ("panels", "open") {
+                    self.effects.begin_handoff(Lane::Shell, "Open panel")
+                } else {
+                    self.effects.begin(Lane::Shell, "Shell request")
+                };
                 self.pending_requests.push(AsyncRequest::Shell { ticket, target, func, args });
             }
-            ItemAction::System { action, keep_open } => {
-                self.request_system_action(action, keep_open);
-            }
+            ItemAction::System { action } => self.request_system_action(action),
             ItemAction::SetTheme(id) => {
-                let ticket = self.effects.begin(Lane::Theme, "Theme change", true);
+                let ticket = self.effects.begin(Lane::Theme, "Theme change");
                 self.pending_requests.push(AsyncRequest::Theme(ticket, id));
             }
             ItemAction::CopyValue(v) => {
@@ -360,7 +358,7 @@ impl LauncherState {
             }
             ItemAction::ClipEntry { .. } => {
                 if self.qs.privacy || item.clip_id.is_empty() { return; }
-                let ticket = self.effects.begin(Lane::Clipboard, if shift { "Delete" } else { "Copy" }, !shift);
+                let ticket = self.effects.begin(Lane::Clipboard, if shift { "Delete" } else { "Copy" });
                 self.pending_requests.push(AsyncRequest::ClipAction { ticket, id: item.clip_id, delete: shift });
             }
             ItemAction::OpenFile {
@@ -412,7 +410,7 @@ impl LauncherState {
                     return;
                 }
                 if shift {
-                    self.launch(&["sh".into(), "-c".into(), cmd]);
+                    self.launch_background(vec!["sh".into(), "-c".into(), cmd]);
                 } else {
                     let shell_cmd = format!(r#"{cmd}; exec "${{SHELL:-sh}}""#);
                     self.launch(&[
@@ -426,7 +424,7 @@ impl LauncherState {
             }
             ItemAction::AppendNote(note) => {
                 if !note.is_empty() {
-                    let ticket = self.effects.begin(Lane::Note, "Save note", true);
+                    let ticket = self.effects.begin(Lane::Note, "Save note");
                     self.pending_requests.push(AsyncRequest::Note(ticket, note));
                 }
             }
@@ -479,6 +477,9 @@ impl LauncherState {
                     ]);
                 }
             }
+            ItemAction::ExecDetached(cmd) if matches!(item.key.as_str(), "vault:lock" | "vault:sync") => {
+                self.launch_background(cmd);
+            }
             ItemAction::ExecDetached(cmd) => self.queue_launch(&cmd, true),
             ItemAction::WifiConnect { name, needs_psk } => {
                 if self.connecting_wifi.is_some() {
@@ -498,27 +499,27 @@ impl LauncherState {
             ItemAction::AdjustLevel { kind, value, .. } => match kind {
                 LevelKind::Brightness => {
                     let delta = if shift { -5 } else { 5 };
-                    self.set_level(LevelKind::Brightness, value as i32 + delta, true);
+                    self.set_level(LevelKind::Brightness, value as i32 + delta);
                 }
                 LevelKind::Volume => {
-                    self.toggle_mute(false, true);
+                    self.toggle_mute(false);
                 }
             },
             ItemAction::SetLevel { kind, value } => {
-                self.set_level(kind, value as i32, shift);
+                self.set_level(kind, value as i32);
             }
             ItemAction::AudioToggleMute => {
-                self.toggle_mute(false, true);
+                self.toggle_mute(false);
             }
             ItemAction::AudioToggleMicMute => {
-                self.toggle_mute(true, false);
+                self.toggle_mute(true);
             }
             ItemAction::AudioSelectOutput { id } => {
-                let ticket = self.effects.begin(Lane::Volume, "Audio output change", true);
+                let ticket = self.effects.begin(Lane::Volume, "Audio output change");
                 self.pending_requests.push(AsyncRequest::SelectAudioOutput { ticket, id });
             }
             ItemAction::DisplaySetRefresh { rate } => {
-                let ticket = self.effects.begin(Lane::Display, "Refresh rate change", true);
+                let ticket = self.effects.begin(Lane::Display, "Refresh rate change");
                 self.pending_requests.push(AsyncRequest::SetDisplayRefresh {
                     ticket, info: self.display.clone(), rate,
                 });
@@ -529,9 +530,6 @@ impl LauncherState {
     pub(crate) fn perform_notice(&mut self, notice: &QsNotice, op: NoticeOp) {
         if self.qs.privacy {
             return;
-        }
-        if self.action_notice.take().is_some() {
-            self.selected = self.notice_index;
         }
         match op {
             NoticeOp::Copy => {
@@ -544,32 +542,24 @@ impl LauncherState {
                 };
                 self.wl_copy(&text);
             }
-            NoticeOp::Dismiss => {
-                let id_s = notice.id.to_string();
-                let _ = qs_ipc::call_qs(&self.cfg.qs_sock, "notifications", "dismiss", &[&id_s]);
-                let inbox = &mut self.qs.notifications;
-                if let Some(index) = inbox.items.iter().position(|n| n.id == notice.id) {
-                    if inbox.items.remove(index).unread {
-                        inbox.unread_count = inbox.unread_count.saturating_sub(1);
+            op => {
+                if self.effects.busy(Lane::Shell) { return; }
+                let mut args = vec![notice.id.to_string()];
+                let (func, ticket) = match op {
+                    NoticeOp::Open => ("open", self.effects.begin_handoff(Lane::Shell, "Open notification")),
+                    NoticeOp::Dismiss => ("dismiss", self.effects.begin(Lane::Shell, "Dismiss notification")),
+                    NoticeOp::Invoke(id) => {
+                        args.push(id);
+                        ("invoke", self.effects.begin(Lane::Shell, "Notification action"))
                     }
-                    inbox.count = inbox.count.saturating_sub(1);
+                    NoticeOp::Copy => unreachable!(),
+                };
+                if self.action_notice.is_some() && func != "open" {
+                    self.step_back();
                 }
-                self.rebuild_items();
-            }
-            NoticeOp::Invoke(act_id) => {
-                let id_s = notice.id.to_string();
-                let _ = qs_ipc::call_qs(
-                    &self.cfg.qs_sock,
-                    "notifications",
-                    "invoke",
-                    &[&id_s, &act_id],
-                );
-                self.close();
-            }
-            NoticeOp::Open => {
-                let id_s = notice.id.to_string();
-                let _ = qs_ipc::call_qs(&self.cfg.qs_sock, "notifications", "open", &[&id_s]);
-                self.close();
+                self.pending_requests.push(AsyncRequest::Shell {
+                    ticket, target: "notifications", func, args,
+                });
             }
         }
     }
@@ -587,15 +577,21 @@ impl LauncherState {
 
     pub(crate) fn wl_copy(&mut self, text: &str) {
         if self.effects.busy(Lane::Clipboard) { return; }
-        let ticket = self.effects.begin(Lane::Clipboard, "Copy", true);
+        let ticket = self.effects.begin(Lane::Clipboard, "Copy");
         self.pending_requests.push(AsyncRequest::CopyText(ticket, text.into()));
     }
 
     pub(crate) fn launch(&mut self, cmd: &[String]) { self.queue_launch(cmd, false); }
 
+    fn launch_background(&mut self, cmd: Vec<String>) {
+        if self.effects.busy(Lane::Launch) { return; }
+        let ticket = self.effects.begin(Lane::Launch, "Background launch");
+        self.pending_requests.push(AsyncRequest::Launch(ticket, cmd, true));
+    }
+
     fn queue_launch(&mut self, cmd: &[String], detached: bool) {
         if self.effects.busy(Lane::Launch) { return; }
-        let ticket = self.effects.begin(Lane::Launch, "Launch request", true);
+        let ticket = self.effects.begin_handoff(Lane::Launch, "Launch request");
         self.pending_requests.push(AsyncRequest::Launch(ticket, cmd.to_vec(), detached));
     }
 }

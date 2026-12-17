@@ -1,7 +1,6 @@
 import QtQuick
 import qs.common
 import qs.services
-import qs.widgets
 
 Row {
     id: root
@@ -76,27 +75,26 @@ Row {
         tooltip: "Idle sleep inhibited"
     }
 
-    // Battery link -> live discharge watts, scroll brightness, right-click power mode, middle-click caffeine.
+    // Battery link -> left-click @power in launcher, scroll brightness, right-click cycle power mode, middle-click caffeine.
     BarText {
         anchors.verticalCenter: parent.verticalCenter
         visible: Battery.available
         link: true
-        active: Panels.isOpenOn("dashboard", root.screenName)
         lit: true
-        color: Battery.critical ? Theme.barAlert : active ? Theme.barFocus : Theme.fg
+        color: Battery.critical ? Theme.barAlert : Theme.fg
         activeColor: color
         text: Math.round(Battery.percent * 100) + "%" + (Battery.charging ? "+" : "")
         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
         tooltip: Battery.status
             + (Battery.watts > 0.1 ? " · " + Battery.watts.toFixed(1) + " W" : "")
-            + (Brightness.available ? " · Scroll for brightness" : "")
+            + (Brightness.available ? "\nScroll to adjust brightness" : "")
         onPressed: mouse => {
             if (mouse.button === Qt.RightButton && PowerMode.available)
                 PowerMode.cycle();
             else if (mouse.button === Qt.MiddleButton)
                 Toggles.caffeine = !Toggles.caffeine;
             else
-                Panels.toggle("dashboard", root.screenName);
+                Panels.open("power_mode", root.screenName);
         }
         onWheeled: wheel => {
             if (Brightness.available)

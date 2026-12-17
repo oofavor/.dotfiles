@@ -40,8 +40,6 @@ Item {
             id: appWord
             anchors.verticalCenter: parent.verticalCenter
             lit: root.window !== null
-            active: Panels.isOpenOn("launcher", root.screenName)
-            activeColor: Theme.fg
             text: root.window ? root.appLabel : (area.containsMouse ? "LAUNCH" : "")
             visible: text !== ""
             width: Math.min(implicitWidth, Math.max(60, root.maxWidth * 0.45))
@@ -60,7 +58,7 @@ Item {
         anchors.left: parent.left
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 4
-        width: (appWord.active || area.containsMouse) ? Math.min(root.width, Math.max(appWord.width, contentRow.implicitWidth)) : 0
+        width: area.containsMouse ? Math.min(root.width, Math.max(appWord.width, contentRow.implicitWidth)) : 0
         height: 1
         color: Theme.fg
 
@@ -70,6 +68,7 @@ Item {
     }
 
     Tooltip {
+        hoverSource: area
         text: root.window
             ? root.appLabel + (root.cols.total > 1 && root.cols.active >= 0 ? " · Column " + (root.cols.active + 1) + "/" + root.cols.total : "")
             : ""

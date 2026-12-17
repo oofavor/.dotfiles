@@ -5,24 +5,33 @@ import Quickshell
 import Quickshell.Io
 
 // Which Folio sheet or overlay is open and on which output. Only one at a time.
+// All launcher & system control flows delegate directly to the Rust folio-launcher daemon.
 Singleton {
     id: root
 
-    readonly property bool inDashboard: current === "dashboard" || current === "calendar"
-    readonly property var names: ["dashboard", "calendar", "launcher", "power", "keys"]
+    readonly property var names: ["calendar", "power", "keys"]
     readonly property var connectors: ({
-        notices: "notifications", refresh: "display", display: "display",
-        audio: "audio", wifi: "wifi", bluetooth: "bluetooth"
+        notices: "notifications",
+        refresh: "display",
+        audio: "audio",
+        wifi: "wifi",
+        bluetooth: "bluetooth",
+        power_mode: "power"
     })
     property string current: ""
     property string output: ""
-    property string launcherPrefix: ""
-    signal launcherRequested(string prefix)
 
     function resolve(name) {
-        if (name === "control" || name === "power_sheet") return "dashboard";
         if (name === "powermenu") return "power";
         return name;
+    }
+
+    function openLauncher(prefix) {
+        close();
+        if (prefix && prefix.length > 0)
+            Niri.spawn(["folio-launcher", "toggle", prefix]);
+        else
+            Niri.spawn(["folio-launcher", "toggle"]);
     }
 
     function toggle(name, output) {
@@ -36,9 +45,12 @@ Singleton {
 
     function open(name, output) {
         const panel = resolve(name);
+        if (panel === "launcher") {
+            openLauncher("");
+            return;
+        }
         if (Object.prototype.hasOwnProperty.call(connectors, panel)) {
-            close();
-            Niri.spawn(["folio-launcher", "toggle", "@" + connectors[panel] + " "]);
+            openLauncher("@" + connectors[panel] + " ");
             return;
         }
         if (panel === "vpn") {
@@ -76,17 +88,8 @@ Singleton {
             root.toggle(name, "");
         }
 
-        function close(): void {
-            root.close();
-        }
-
         function launcher(prefix: string): void {
-            if (root.current === "launcher") {
-                root.launcherRequested(prefix);
-                return;
-            }
-            root.launcherPrefix = prefix;
-            root.open("launcher", "");
+            root.openLauncher(prefix);
         }
     }
 }

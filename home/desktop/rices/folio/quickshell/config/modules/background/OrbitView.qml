@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import qs.common
 import qs.services
 import qs.widgets
@@ -36,8 +35,6 @@ DotView {
     property var placed: []
     property real time: 0
     property int hovered: -1
-    property int dragging: -1
-    property point hand: Qt.point(0, 0)
 
     readonly property var stars: {
         const list = [];
@@ -59,10 +56,9 @@ DotView {
             const turn = Number(d.desk) * 2.399 || i * 2.399;
             const angle = turn + time * 0.055 / (1 + i * 0.45);
             const size = 9 + 4.5 * Math.min(d.count, 4);
-            const held = i === dragging;
             return Object.assign({}, d, {
-                x: held ? hand.x : centerX + ring * Math.cos(angle),
-                y: held ? hand.y : centerY + ring * Math.sin(angle) * squash,
+                x: centerX + ring * Math.cos(angle),
+                y: centerY + ring * Math.sin(angle) * squash,
                 r: size,
                 ring: ring
             });
@@ -76,9 +72,9 @@ DotView {
         return b ? Qt.vector4d(b.x, b.y, b.r, b.urgent ? -b.ring : b.ring) : Qt.vector4d(0, 0, 0, 0);
     }
 
-    function under(x, y, except) {
+    function under(x, y) {
         for (let i = 0; i < placed.length; i++) {
-            if (i !== except && Math.hypot(placed[i].x - x, placed[i].y - y) < placed[i].r + 5)
+            if (Math.hypot(placed[i].x - x, placed[i].y - y) < placed[i].r + 5)
                 return i;
         }
         return -1;
@@ -92,7 +88,7 @@ DotView {
         running: orbit.live && orbit.visible && !Theme.reduceMotion
         repeat: true
         onTriggered: {
-            if (orbit.hovered === -1 && orbit.dragging === -1)
+            if (orbit.hovered === -1)
                 orbit.time += Theme.step;
             orbit.place();
         }
@@ -131,7 +127,7 @@ DotView {
         property real pulse: Math.sin(orbit.time * 3) * 0.8
         property point marked: Qt.point(
             orbit.hovered === -1 ? -1 : orbit.order.indexOf(orbit.hovered),
-            orbit.dragging === -1 ? -1 : orbit.order.indexOf(orbit.dragging)
+            -1
         )
         property vector4d p0: orbit.drawn(0)
         property vector4d p1: orbit.drawn(1)
@@ -214,11 +210,10 @@ DotView {
         cursorShape: orbit.hovered !== -1 ? Qt.PointingHandCursor : Qt.ArrowCursor
         onPositionChanged: event => {
             const x = event.x / orbit.dot, y = event.y / orbit.dot;
-            orbit.hand = Qt.point(x, y);
-            orbit.hovered = orbit.under(x, y, -1);
+            orbit.hovered = orbit.under(x, y);
         }
         onPressed: event => {
-            held = orbit.under(event.x / orbit.dot, event.y / orbit.dot, -1);
+            held = orbit.under(event.x / orbit.dot, event.y / orbit.dot);
         }
         onReleased: {
             if (held !== -1 && orbit.placed[held])

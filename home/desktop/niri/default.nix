@@ -126,6 +126,14 @@ in
                 xray false
             }
         }
+
+        layer-rule {
+            match namespace="^folio-notify$"
+            block-out-from "screencast"
+            background-effect {
+                xray false
+            }
+        }
         KDL
         printf '\ninclude optional=true "%s/theme/niri.kdl"\n' "${config.xdg.configHome}" >> $out
         ${lib.getExe config.programs.niri.package} validate -c $out
@@ -510,7 +518,11 @@ in
           "@ssh "
         ];
         "Mod+Ctrl+b".action.spawn = qs "bar" "toggle" [ ];
-        "Mod+a".action.spawn = qs "panels" "toggle" [ "control" ];
+        "Mod+a".action.spawn = [
+          "folio-launcher"
+          "toggle"
+          "@"
+        ];
         "Mod+b".action.spawn = qs "panels" "toggle" [ "calendar" ];
         "Mod+p".action.spawn = [
           "folio-launcher"

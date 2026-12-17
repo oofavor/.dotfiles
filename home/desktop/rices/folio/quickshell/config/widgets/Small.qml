@@ -1,7 +1,7 @@
 import QtQuick
 import qs.common
 
-// Tracked uppercase Departure Mono word / link primitive (Folio editorial grammar).
+// Tracked uppercase Geist Mono word / link primitive.
 // Interactive links reveal a razor 1px animated underline on hover or active state.
 Text {
     id: word
@@ -27,8 +27,8 @@ Text {
         family: Theme.fontMono
         pixelSize: Theme.fontSm
         capitalization: Font.AllUppercase
-        weight: Font.Normal
-        letterSpacing: 0.2
+        weight: Font.Medium
+        letterSpacing: 0.4
         features: ({ "tnum": 1 })
     }
 

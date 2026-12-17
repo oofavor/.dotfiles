@@ -49,8 +49,6 @@ pub enum HitTarget {
     },
     ActivateSelected,
     ConfirmDelete,
-    ToggleActions,
-    SwitchMode(&'static str),
 }
 
 #[derive(Clone, Debug, Default)]

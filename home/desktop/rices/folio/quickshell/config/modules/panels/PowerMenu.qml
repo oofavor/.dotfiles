@@ -130,6 +130,7 @@ Item {
                         anchors.left: parent.left
                         anchors.leftMargin: 48
                         anchors.verticalCenter: parent.verticalCenter
+                        font.family: Theme.fontSerif
                         font.pixelSize: Math.min(40, parent.height * 0.64)
                         font.italic: action.chosen
                         color: action.confirming ? Theme.barAlert : action.chosen ? Theme.accent : Theme.fg

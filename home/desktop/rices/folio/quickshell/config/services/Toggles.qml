@@ -23,9 +23,5 @@ Singleton {
         function nightLight(): void {
             root.nightLight = !root.nightLight;
         }
-
-        function caffeine(): void {
-            root.caffeine = !root.caffeine;
-        }
     }
 }

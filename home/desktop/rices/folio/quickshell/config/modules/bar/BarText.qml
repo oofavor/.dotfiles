@@ -5,5 +5,5 @@ import qs.widgets
 Small {
     font.family: Theme.fontMono
     font.pixelSize: Theme.fontTechnical
-    font.weight: Font.Normal
+    font.weight: Font.Medium
 }

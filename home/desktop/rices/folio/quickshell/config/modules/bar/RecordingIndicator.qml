@@ -1,7 +1,6 @@
 import QtQuick
 import qs.common
 import qs.services
-import qs.widgets
 
 // Quiet typographic recording & 60s replay buffer readout.
 // REC: click stops recording. REPLAY: left-click saves last 60s, right-click stops buffer.
@@ -21,7 +20,7 @@ Row {
             anchors.verticalCenter: parent.verticalCenter
             width: 5
             height: 5
-            radius: 0
+            radius: 2.5
             color: Theme.barAlert
 
             SequentialAnimation on opacity {

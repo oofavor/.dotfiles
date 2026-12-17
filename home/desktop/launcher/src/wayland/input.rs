@@ -8,7 +8,7 @@ use crate::state::shortcuts::{Navigation, navigation};
 
 impl DaemonApp {
     pub(super) fn handle_key_action(&mut self, keysym: Keysym, utf8: Option<&str>) {
-        if !self.state.open {
+        if !self.state.open || matches!(keysym, Keysym::Tab | Keysym::ISO_Left_Tab) {
             return;
         }
         let ctrl = self.modifiers.ctrl;
@@ -72,8 +72,7 @@ impl DaemonApp {
             return;
         }
         if self.state.pending_network.is_none() && self.state.panel.is_none() && !self.state.show_help {
-            // Direct keyboard mode switching: Alt+1 Search, Alt+2 Commands, Alt+3 Dashboard,
-            // plus Ctrl+Tab cycling Search -> Commands -> Dashboard.
+            // Direct keyboard mode switching: Alt+1 Search, Alt+2 Commands, Alt+3 Dashboard.
             if alt && !ctrl {
                 match cmd_key {
                     Keysym::_1 => {
@@ -90,18 +89,6 @@ impl DaemonApp {
                     }
                     _ => {}
                 }
-            }
-            if ctrl && !alt && matches!(cmd_key, Keysym::Tab | Keysym::ISO_Left_Tab) {
-                let next = match (self.state.dashboard(), self.state.controls_root(), shift) {
-                    (false, false, false) => "@",
-                    (false, true, false) => "dashboard",
-                    (true, _, false) => "",
-                    (false, false, true) => "dashboard",
-                    (true, _, true) => "@",
-                    (false, true, true) => "",
-                };
-                self.state.start(next);
-                return;
             }
         }
         let nav = navigation(cmd_key, ctrl, alt, shift);
@@ -167,9 +154,7 @@ impl DaemonApp {
                 _ if ctrl || alt => {}
                 Keysym::Return | Keysym::KP_Enter => self.state.activate(i, false),
                 Keysym::space => self.state.dashboard_toggle(),
-                Keysym::Tab | Keysym::ISO_Left_Tab => {
-                    self.state.selected = (i + if shift { count - 1 } else { 1 }) % count;
-                }
+                Keysym::BackSpace => self.state.backspace(),
                 Keysym::Left | Keysym::Right => {
                     let right = keysym == Keysym::Right;
                     if matches!(i, 3 | 4) {
@@ -238,8 +223,8 @@ impl DaemonApp {
                     }
                     self.state.run_panel_action();
                 }
-                Keysym::Up | Keysym::ISO_Left_Tab => panel.step(-1),
-                Keysym::Down | Keysym::Tab => panel.step(1),
+                Keysym::Up => panel.step(-1),
+                Keysym::Down => panel.step(1),
                 Keysym::Page_Up | Keysym::Page_Down => {
                     let page = self.window.as_ref().and_then(|w| w.last_layout.as_ref())
                         .map_or(1, |layout| layout.panel_capacity());
@@ -317,24 +302,7 @@ impl DaemonApp {
             Keysym::Page_Down => {
                 self.state.page_selection(max_rows as isize, max_rows);
             }
-            Keysym::Tab | Keysym::y if self.state.pending_network.is_some() && (ctrl || keysym == Keysym::Tab) => {},
-            Keysym::Tab => {
-                if self.state.inbox() && self.state.action_notice.is_none() {
-                    self.state.open_notice_actions();
-                } else if self.state.mode() == Mode::Search || self.state.controls_root() {
-                    self.state.toggle_actions();
-                } else {
-                    let comp = self.state.completion();
-                    if !comp.is_empty() {
-                        self.state.start(&comp);
-                    }
-                }
-            }
-            Keysym::ISO_Left_Tab => {
-                if self.state.can_step_back() {
-                    self.state.step_back();
-                }
-            }
+            Keysym::y if ctrl && self.state.pending_network.is_some() => {}
             Keysym::BackSpace => {
                 if ctrl {
                     self.state.delete_text(true);

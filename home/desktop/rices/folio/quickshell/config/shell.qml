@@ -12,7 +12,10 @@ import qs.modules.osd
 import qs.modules.power
 
 ShellRoot {
-    Component.onCompleted: void FastIpc.socketPath
+    Component.onCompleted: {
+        void FastIpc.socketPath;
+        void NotifyBridge.enabled;
+    }
 
     Variants {
         model: Quickshell.screens
@@ -38,6 +41,7 @@ ShellRoot {
 
     LockScreen {}
     Osd {}
+    NotificationPopup {}
     RefreshRate {}
     BatteryBrightness {}
 }

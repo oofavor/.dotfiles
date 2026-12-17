@@ -11,7 +11,6 @@ impl LauncherState {
             "", "Network", if enabled { "wifi_off" } else { "wifi" }, enabled,
             ItemAction::System {
                 action: if enabled { SystemAction::WifiToggle } else { SystemAction::WifiEnable },
-                keep_open: true,
             },
         );
         row.verb = row.name.clone();
@@ -99,7 +98,7 @@ impl LauncherState {
                 "ssh" => ("dns", "Hosts and tailnet peers".into(), false),
                 _ => continue,
             };
-            let mut row = ctrl_mode(section.id, &format!("@{}", section.alias), section.title,
+            let mut row = ctrl_mode(section.id, "", section.title,
                 &status, icon, &format!("@{key} "));
             if self.qs.privacy && matches!(key, "wifi" | "bluetooth" | "audio") {
                 row.detail.clear();
@@ -207,7 +206,6 @@ impl LauncherState {
                             &format!("{base}disconnect"),
                             ItemAction::System {
                                 action: SystemAction::WifiDisconnect,
-                                keep_open: true,
                             },
                         ));
                     }
@@ -263,7 +261,6 @@ impl LauncherState {
                         &format!("{base}toggle"),
                         ItemAction::System {
                             action: SystemAction::BtToggle,
-                            keep_open: true,
                         },
                     ));
                 }
@@ -335,7 +332,6 @@ impl LauncherState {
                             false,
                             ItemAction::System {
                                 action: SystemAction::PowerSet(k.into()),
-                                keep_open: true,
                             },
                         );
                         item.active = act;
@@ -357,7 +353,6 @@ impl LauncherState {
                                 false,
                                 ItemAction::System {
                                     action: SystemAction::PowerSet(m.key.clone()),
-                                    keep_open: true,
                                 },
                             );
                             item.active = m.active;
@@ -434,7 +429,6 @@ impl LauncherState {
                         false,
                         ItemAction::System {
                             action: SystemAction::BtEnable,
-                            keep_open: true,
                         },
                     )];
                 }
@@ -493,10 +487,10 @@ pub(super) fn bluetooth_device_row(
         _ => SystemAction::BtConnect { address },
     };
     simple_setting(device.display_name(), detail, badge, &device.icon, op == "disconnect",
-        ItemAction::System { action, keep_open: true })
+        ItemAction::System { action })
 }
 
 pub(super) fn copy_ip() -> LauncherItem {
     ctrl_action("cmd:wifi.copyIp", "i", "Copy IP address", "Local IPv4", "content_copy", false,
-        "@wifi ip", ItemAction::System { action: SystemAction::CopyIp, keep_open: false })
+        "@wifi ip", ItemAction::System { action: SystemAction::CopyIp })
 }

@@ -37,6 +37,7 @@ pub struct Ticket {
 pub struct Effects {
     serial: u64,
     last_closed: u64,
+    last_input: u64,
     pending: HashMap<Lane, Ticket>,
     close_after: Option<Ticket>,
     message: Option<String>,
@@ -48,7 +49,14 @@ impl Effects {
         self.pending.contains_key(&lane)
     }
 
-    pub fn begin(&mut self, lane: Lane, operation: &'static str, close: bool) -> Ticket {
+    // Only explicit handoffs to another app or panel dismiss the launcher.
+    pub fn begin_handoff(&mut self, lane: Lane, operation: &'static str) -> Ticket {
+        let ticket = self.begin(lane, operation);
+        self.close_after = Some(ticket);
+        ticket
+    }
+
+    pub fn begin(&mut self, lane: Lane, operation: &'static str) -> Ticket {
         self.serial = self.serial.wrapping_add(1);
         let ticket = Ticket {
             lane,
@@ -59,13 +67,14 @@ impl Effects {
         if lane == Lane::System {
             self.system_epoch = self.system_epoch.wrapping_add(1);
         }
-        self.close_after = close.then_some(ticket);
+        self.close_after = None;
         self.message = None;
         ticket
     }
 
     // New input owns the launcher. Never dismiss it on behalf of an old command.
     pub fn interact(&mut self) {
+        self.last_input = self.serial;
         self.close_after = None;
         self.message = None;
     }
@@ -79,6 +88,10 @@ impl Effects {
 
     pub fn current(&self, ticket: Ticket) -> bool {
         self.pending.get(&ticket.lane) == Some(&ticket)
+    }
+
+    pub fn uninterrupted(&self, ticket: Ticket) -> bool {
+        self.current(ticket) && ticket.id > self.last_input
     }
 
     pub fn finish(&mut self, ticket: Ticket, ok: bool) -> bool {
@@ -155,10 +168,24 @@ pub(super) fn operation(action: &SystemAction) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    fn in_place_actions_never_request_close() {
+        let mut jobs = Effects::default();
+        for lane in [Lane::Theme, Lane::Volume, Lane::Brightness, Lane::Display, Lane::System,
+                     Lane::Note, Lane::Clipboard, Lane::Shell, Lane::Launch] {
+            let ticket = jobs.begin(lane, "Update");
+            assert!(!jobs.finish(ticket, true));
+            assert_eq!(jobs.status().as_deref(), Some("Update complete"));
+        }
+        let save = jobs.begin(Lane::Note, "Save note");
+        assert!(jobs.uninterrupted(save));
+        jobs.interact();
+        assert!(!jobs.uninterrupted(save));
+    }
+    #[test]
     fn stale_results_cannot_finish_a_newer_request() {
         let mut jobs = Effects::default();
-        let first = jobs.begin(Lane::Volume, "Volume", true);
-        let last = jobs.begin(Lane::Volume, "Volume", true);
+        let first = jobs.begin_handoff(Lane::Launch, "Launch");
+        let last = jobs.begin_handoff(Lane::Launch, "Launch");
         assert!(!jobs.finish(first, false));
         assert!(jobs.current(last));
         assert!(jobs.finish(last, true));
@@ -167,22 +194,33 @@ mod tests {
     #[test]
     fn input_or_failure_cancels_deferred_close() {
         let mut jobs = Effects::default();
-        let old = jobs.begin(Lane::Display, "Display", true);
+        let old = jobs.begin_handoff(Lane::Shell, "Open panel");
         jobs.interact();
         assert!(!jobs.finish(old, true));
-        let retry = jobs.begin(Lane::Display, "Display", true);
+        let retry = jobs.begin_handoff(Lane::Shell, "Open panel");
         assert!(!jobs.finish(retry, false));
         assert!(jobs.status().unwrap().contains("failed"));
         assert!(!jobs.busy(Lane::Display));
     }
     #[test]
+    fn copy_confirms_only_after_success_without_closing() {
+        let mut jobs = Effects::default();
+        let ticket = jobs.begin(Lane::Clipboard, "Copy");
+        assert_eq!(jobs.status().as_deref(), Some("Copy…"));
+        assert!(!jobs.finish(ticket, true));
+        assert_eq!(jobs.status().as_deref(), Some("Copy complete"));
+        let retry = jobs.begin(Lane::Clipboard, "Copy");
+        assert!(!jobs.finish(retry, false));
+        assert_eq!(jobs.status().as_deref(), Some("Copy failed. Try again."));
+    }
+    #[test]
     fn previous_session_failure_does_not_cancel_new_launch() {
         let mut jobs = Effects::default();
-        let old = jobs.begin(Lane::Clipboard, "Copy", true);
+        let old = jobs.begin(Lane::Clipboard, "Copy");
         jobs.end_session();
         assert!(jobs.busy(Lane::Clipboard));
         assert!(jobs.status().is_none());
-        let new = jobs.begin(Lane::Launch, "Launch", true);
+        let new = jobs.begin_handoff(Lane::Launch, "Launch");
         assert!(!jobs.finish(old, false));
         assert!(jobs.finish(new, true));
     }

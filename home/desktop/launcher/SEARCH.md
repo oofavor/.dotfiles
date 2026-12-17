@@ -4,7 +4,7 @@
 `disconnect` should help find the right control, not put a device disconnect
 under Enter. A connector is the destination labeled **Control** in Search.
 
-| Intent | Search or filtered Tab | Inside the control |
+| Intent | Search or filtered Commands | Inside the control |
 | --- | --- | --- |
 | `wifi`, `wi-fi`, `wifi off` | Wi-Fi, once | Browse networks, toggle the radio, disconnect, copy IP, edit connections |
 | `copy ip` | Wi-Fi | Copy IP address picks the first eligible local IPv4, not the SSID or public IP. It also works without a Wi-Fi association. |
@@ -22,8 +22,8 @@ immediately. A bare `lock` still targets the screen. These actions manage the
 local `rbw` session only. Authentication uses pinentry; Folio never lists
 vault entries or copies passwords. Check the notification inbox for the result.
 
-Search also includes apps, windows and projects. Tab limits discovery to controls
-and commands. `@` and Super+P are alternative entries to Tab. A path such as
+Search also includes apps, windows and projects. Commands limits discovery to controls
+and commands. `@` and Super+P are shortcuts to Commands. A path such as
 `@wifi off` is **already inside Wi-Fi**; it is not the same as searching for
 `wifi off`. Enter opens a destination. Space completes a connector name or
 shortcut, not an arbitrary matching task. Back returns to the originating query
@@ -35,7 +35,7 @@ when opened from its result. Ctrl+Shift+O walks the recorded navigation history.
 | --- | --- |
 | The flat action list was both a search index and the result list. Filtering just `wifi` broke down on partial searches. | Match child terms, keep the best score per owner and emit each destination once. Never deduplicate by rendered text. |
 | Live detail text was searchable. A network named `nowifi` made Copy IP match `wifi`. | Use names, verbs, titles and declared keywords. Status is display-only. Paired device names are intentional routing keywords outside privacy mode. |
-| Tab used `wifi`, Search used `cmd:Wi-Fi`. Only one was eligible for learning. | Use the historical result ID in both places. Keep the path token separate from the ID and the label. |
+| Commands used `wifi`, Search used `cmd:Wi-Fi`. Only one was eligible for learning. | Use the historical result ID in both places. Keep the path token separate from the ID and the label. |
 | Home could learn operations, and a user looking for a control could see the operation instead. | Learn control visits, not implicit recommendations to toggle devices. Keep an explicit pin or exact alias for an eligible operation. |
 | A long list of devices, outputs or rates crowded out other results. | Aggregate before truncating Search. The number of destination rows is bounded by the registry, not the number of devices. |
 | Duplicate Wi-Fi, Bluetooth and power definitions diverged on confirmation. | Use shared builders. Confirm Wi-Fi off, Bluetooth disconnect and destructive session commands. Opening a control never runs the operation. |
@@ -54,7 +54,7 @@ when opened from its result. Ctrl+Shift+O walks the recorded navigation history.
   names and prefixes have priority over fuzzy matches. A learned boost affects
   rank, not permission to surface a nested action. Explicit favorites may opt a
   stable action into Home. Filtering and availability still apply.
-- **Tab:** the unfiltered registry order is stable. It includes controls hidden
+- **Commands:** the unfiltered registry order is stable. It includes controls hidden
   from global search, so they remain reachable. Short path aliases such as `@t`
   select the same destination as `@theme`. Global personal aliases do not
   override these paths.
@@ -72,7 +72,7 @@ when opened from its result. Ctrl+Shift+O walks the recorded navigation history.
    persistent ID, group and keywords. Keep groups contiguous. Never derive new
    persistent IDs from translated labels, device addresses or status text.
 2. Add the status and drilldown in `state/controls.rs`. Use the same row for
-   Search and Tab. Keep probes off the rendering and typing paths.
+   Search and Commands. Keep probes off the rendering and typing paths.
 3. Give each indexed child a `LauncherItem::connector()` owner in `state/items.rs`
    or explicit ownership in `state/commands.rs` (session commands). `None` means
    standalone. **Review this default** for every new action. Avoid indexing

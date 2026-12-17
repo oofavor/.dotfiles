@@ -7,11 +7,11 @@ import qs.common
 import "../common/Logic.js" as Logic
 
 // Tracks the active empty-desk Folio canvas view and per-day workspace activity
-// spans for the 24-hour Dial and Orbit views.
+// spans for the Orbit view.
 Singleton {
     id: root
 
-    readonly property var views: ["orbit", "cosmos", "dial", "numeral", "plate", "words"]
+    readonly property var views: ["orbit", "words"]
     property string view: "words"
     property bool manuallyHidden: false
     property bool focusHidden: false
@@ -36,11 +36,6 @@ Singleton {
     function show(name) {
         if (views.indexOf(name) !== -1)
             view = name;
-    }
-
-    function stepView(delta) {
-        const i = views.indexOf(view);
-        view = views[(i + delta + views.length) % views.length];
     }
 
     function deskLabelForWorkspace(ws) {
@@ -134,46 +129,10 @@ Singleton {
     }
 
     IpcHandler {
-        target: "folio"
-
-        function nextView(): void {
-            root.stepView(1);
-        }
-
-        function prevView(): void {
-            root.stepView(-1);
-        }
-
-        function setView(name: string): void {
-            root.show(name);
-        }
-
-        function togglePaper(): void {
-            Theme.togglePaper();
-        }
-
-        function toggleKeys(): void {
-            Panels.toggle("keys", "");
-        }
-
-        function toggleBar(): void {
-            root.setBarHidden(!root.barHidden);
-        }
-    }
-
-    IpcHandler {
         target: "bar"
 
         function toggle(): void {
             root.setBarHidden(!root.barHidden);
-        }
-
-        function show(): void {
-            root.setBarHidden(false);
-        }
-
-        function hide(): void {
-            root.setBarHidden(true);
         }
     }
 }

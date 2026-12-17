@@ -33,10 +33,6 @@ Singleton {
 
     readonly property string mode: activeRate > 0 ? width + "x" + height + "@" + (activeRate / 1000).toFixed(3) : ""
 
-    function hz(rate) {
-        return Math.round(rate / 1000);
-    }
-
     function setChoice(rate) {
         saved.refresh = rate;
     }

@@ -244,6 +244,7 @@ impl KeyboardHandler for DaemonApp {
     ) {
         self.cancel_repeat();
         let before = self.state.mode();
+        let dashboard = self.state.dashboard();
         let help = self.state.show_help;
         self.handle_key_action(event.keysym, event.utf8.as_deref());
         let cmd_key = normalize_command_keysym(event.keysym);
@@ -268,6 +269,7 @@ impl KeyboardHandler for DaemonApp {
         if self.state.open
             // Delete dismisses a notification, not a character, in the inbox.
             && !(event.keysym == Keysym::Delete && self.state.inbox())
+            && dashboard == self.state.dashboard()
             && help == self.state.show_help
             && !non_repeat_chord
             && is_repeatable(event.keysym, before, self.state.mode())

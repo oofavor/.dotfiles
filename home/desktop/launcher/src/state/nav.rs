@@ -198,17 +198,6 @@ impl LauncherState {
         false
     }
 
-    pub fn toggle_actions(&mut self) {
-        let next = if self.controls_root() { "" } else { "@" };
-        let query = self.input.clone();
-        let cursor = self.cursor;
-        self.start(next);
-        self.input = query;
-        self.cursor = cursor;
-        self.update_calc();
-        self.rebuild_items();
-    }
-
     pub fn step_back(&mut self) {
         if !self.armed.is_empty() {
             self.armed.clear();
@@ -222,6 +211,8 @@ impl LauncherState {
                 matches!(&row.action, super::ItemAction::NoticeOp { notice, .. } if notice.id == previous.id)
             }).unwrap_or_else(|| self.notice_index.min(self.items.len().saturating_sub(1)));
         } else if self.nav_history.last().is_some_and(|p| p.prefix_sig == "dashboard") && self.locked_action.is_empty() {
+            self.jump_back();
+        } else if self.dashboard() && !self.nav_history.is_empty() {
             self.jump_back();
         } else if self.mode() == Mode::Controls {
             // Return to the query that opened a control, even if learning moved
@@ -288,6 +279,12 @@ impl LauncherState {
         if self.action_notice.is_some() {
             return;
         }
+        if text == "#" && self.input.is_empty() && (self.active_prefix.is_empty() || self.dashboard()) {
+            if !self.dashboard() {
+                self.start("dashboard");
+            }
+            return;
+        }
         if self.dashboard() {
             // Enter a prefixed mode directly so Back has no phantom search to visit.
             if text.starts_with(['=', '>', '+', ':', ';', '@', '?']) {
@@ -315,7 +312,12 @@ impl LauncherState {
             self.step_back();
             return;
         }
-        if self.dashboard() { return; }
+        if self.dashboard() {
+            if !self.nav_history.is_empty() {
+                self.jump_back();
+            }
+            return;
+        }
         if self.input.is_empty() && !self.active_prefix.is_empty() {
             self.step_back();
             return;
@@ -360,7 +362,9 @@ impl LauncherState {
             && let Some(first) = self.input.chars().next()
             && matches!(first, '=' | '>' | '+' | ':' | ';' | '@' | '?')
         {
-            let full = self.input.clone();
+            // The prefix belongs to the new mode, not the Search history entry.
+            let full = std::mem::take(&mut self.input);
+            self.cursor = 0;
             self.start(&full);
             return;
         }

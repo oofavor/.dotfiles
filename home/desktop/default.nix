@@ -4,6 +4,7 @@
     ./launcher
     ./niri
     ./notifications.nix
+    ../../folio-notify
     ./powerlog.nix
     ./rices/folio
     ./services.nix

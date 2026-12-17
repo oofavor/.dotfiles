@@ -3,10 +3,8 @@ import Quickshell
 import Quickshell.Wayland
 import qs.common
 import qs.services
-import qs.widgets
 
-// Authentic Folio top rail (seg6 TopLine grammar):
-// Solid matte bar, Departure Mono uppercase, zero pills, zero box borders.
+// Transparent rail between the screen edge and the first tiled window.
 PanelWindow {
     id: bar
 
@@ -19,8 +17,8 @@ PanelWindow {
         left: true
         right: true
     }
-    implicitHeight: Theme.barHeight
-    exclusiveZone: FolioState.barHidden ? 0 : Theme.barTotal
+    implicitHeight: Theme.barTotal
+    exclusiveZone: FolioState.barHidden ? 0 : Theme.barHeight
     color: "transparent"
 
     WlrLayershell.namespace: "qs-bar"
@@ -29,11 +27,6 @@ PanelWindow {
     IdleInhibitor {
         window: bar
         enabled: Toggles.caffeine && bar.modelData === Quickshell.screens[0]
-    }
-
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.barBg
     }
 
     Item {
@@ -71,6 +64,13 @@ PanelWindow {
             RecordingIndicator {
                 id: recording
                 anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Tray {
+                id: tray
+                anchors.verticalCenter: parent.verticalCenter
+                barWindow: bar
+                collapsed: count > 4 || fullWidth > content.width * 0.14
             }
 
             StatusIsland {

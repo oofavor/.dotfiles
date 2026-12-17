@@ -78,9 +78,5 @@ Singleton {
         function decrement(): void {
             root.step(-0.05);
         }
-
-        function set(percent: int): void {
-            root.set(percent / 100);
-        }
     }
 }

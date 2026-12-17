@@ -41,8 +41,8 @@
     };
 
     sansSerif = {
-      package = pkgs.inter;
-      name = "Inter";
+      package = pkgs.geist-font;
+      name = "Geist";
     };
 
     monospace = {

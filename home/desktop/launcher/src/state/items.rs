@@ -70,11 +70,9 @@ pub enum ItemAction {
         target: &'static str,
         func: &'static str,
         args: Vec<String>,
-        keep_open: bool,
     },
     System {
         action: SystemAction,
-        keep_open: bool,
     },
     SetTheme(String),
     CopyValue(String),
@@ -325,6 +323,12 @@ impl LauncherItem {
             && matches!(self.action, ItemAction::AudioToggleMicMute) {
             return self.name.to_lowercase().starts_with(q).then_some(-40.);
         }
+        // Keep the main destinations ahead of incidental app and window matches.
+        if matches!((self.key.as_str(), q), ("mode:@", "controls" | "connectors" | "commands")
+            | ("mode:dashboard", "dashboard" | "dash"))
+        {
+            return Some(-50.);
+        }
         // Connector prefixes beat app usage and open windows, but never an explicit alias.
         if q.len() >= 2 && matches!(self.action, ItemAction::EnterPrefix(_))
             && let Some(section) = self.connector()
@@ -332,7 +336,7 @@ impl LauncherItem {
                 || self.name.len() >= q.len()
                     && self.name.is_char_boundary(q.len())
                     && self.name[..q.len()].eq_ignore_ascii_case(q)
-                || self.badge.strip_prefix('@') == Some(q)
+                || self.destination().is_some_and(|dest| dest.alias == q)
                 || (section == "tms" && "tmux".starts_with(q)))
         {
             return Some(-50.);
@@ -647,7 +651,7 @@ mod tests {
     fn notification_switches_stay_standalone() {
         for (q, func) in [("quiet mode", "toggleDnd"), ("focus timer", "toggleFocus")] {
             let action = ItemAction::QsCall {
-                target: "notifications", func, args: vec![], keep_open: false,
+                target: "notifications", func, args: vec![],
             };
             let row = simple_setting("", "", "", "", false, action);
             assert_eq!(row.connector(), None);

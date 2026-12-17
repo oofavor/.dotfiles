@@ -231,6 +231,32 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         state.emojis.len()
     );
 
+    // Consumed prefixes must never reappear when navigating back to Search.
+    state.start("");
+    state.insert_text("@");
+    assert!(state.controls_root() && state.input.is_empty());
+    state.backspace();
+    assert!(state.active_prefix.is_empty() && state.input.is_empty() && state.cursor == 0);
+    state.insert_text("#");
+    assert!(state.dashboard());
+    state.insert_text("@");
+    state.backspace();
+    assert!(state.dashboard());
+    state.backspace();
+    assert!(state.active_prefix.is_empty() && state.input.is_empty() && state.cursor == 0);
+    state.insert_text("C");
+    state.insert_text("#");
+    assert_eq!(state.input, "C#");
+    state.clear_input();
+    state.start("@theme ");
+    let mut palettes = motion::Motion::default();
+    let at = Instant::now();
+    palettes.frame(at, &state, 0., false);
+    state.selected = 1;
+    let highlight = palettes.frame(at + Duration::from_millis(200), &state, 40., false);
+    assert_eq!(highlight.selection, 0., "theme highlight must match the new preview immediately");
+    state.start("");
+
     state.stats = crate::state::dashboard::Stats {
         time: "23:17".into(), date: "Wednesday, December 16".into(), cpu: "12%".into(),
         memory: "6.2 GiB".into(), temperature: "47°C".into(),
@@ -238,6 +264,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.shell_online = true;
     state.qs.toggles.night_light = true;
     state.start("dashboard");
+    state.nav_history.clear(); // Direct open without a parent search.
     for (i, section) in ["wifi", "bluetooth", "power", "audio", "display"].iter().enumerate() {
         state.activate(i, false);
         assert_eq!(&state.locked_section, section);
@@ -683,8 +710,8 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         let mut related = state.items.iter().filter(|row| row.connector() == Some(section));
         assert!(matches!(related.next().map(|row| &row.action), Some(ItemAction::EnterPrefix(_))));
         assert!(related.next().is_none(), "duplicate result for {query}");
-        state.toggle_actions();
-        assert_eq!(state.items[0].connector(), Some(section), "Tab: {query}");
+        crate::reliability::filter_controls(&mut state, query);
+        assert_eq!(state.items[0].connector(), Some(section), "Commands: {query}");
         assert_eq!(state.items.iter().filter(|r| r.connector() == Some(section)).count(), 1);
     }
     state.sys.wifi.label = label;
@@ -693,22 +720,28 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     for (query, key) in [("copy ip", "cmd:Wi-Fi"), ("wifi off", "cmd:Wi-Fi"),
                          ("airpods", "cmd:Bluetooth"), ("restart", "cmd:Power & display"),
                          ("refresh rate", "mode:@display"), ("mute microphone", "cmd:Audio")] {
-        state.start(query);
-        for _ in 0..2 {
+        for controls in [false, true] {
+            if controls {
+                crate::reliability::filter_controls(&mut state, query);
+            } else {
+                state.start(query);
+            }
             assert_eq!(state.items.iter().filter(|r| r.key == key).count(), 1, "{query}");
             assert!(!state.items.iter().any(|r| r.confirm ||
                 (r.connector().is_some() && r.destination().is_none())), "{query}");
-            state.toggle_actions();
         }
     }
     for (query, key) in [("night shift", "mode:@display"), ("sound settings", "cmd:Audio"),
         ("pair new device", "cmd:Bluetooth"), ("sign out", "cmd:Power & display"),
         ("local ip", "cmd:Wi-Fi"), ("dark mode", "mode:@theme")] {
-        state.start(query);
-        for _ in 0..2 {
+        for controls in [false, true] {
+            if controls {
+                crate::reliability::filter_controls(&mut state, query);
+            } else {
+                state.start(query);
+            }
             assert_eq!(state.items[0].key, key, "{query}");
             assert!(state.items[0].destination().is_some());
-            state.toggle_actions();
         }
     }
     state.start("@copy");
@@ -727,7 +760,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert_eq!((state.input.as_str(), state.cursor), ("copy ip", 2));
     assert_eq!(state.items[state.selected].key, "cmd:Wi-Fi");
     state.prefs = Default::default();
-    // Tab and Search learn the same stable IDs. Promotions are capped and never
+    // Commands and Search learn the same stable IDs. Promotions are capped and never
     // duplicated as favorites, learned while sharing, or shown in privacy mode.
     for key in ["cmd:Audio", "cmd:Bluetooth", "mode:@display", "cmd:Wi-Fi", "cmd:Wi-Fi"] {
         state.start("@");
@@ -765,6 +798,36 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.start("bri 40");
     assert_eq!(state.items[0].name, "Set brightness to 40%");
     assert!(state.items[0].key.is_empty());
+    // Applying a theme must leave the picker open with the same palette selected.
+    state.start("@theme ");
+    let palette = state.items.iter().position(|row| !row.active).unwrap();
+    state.activate(palette, false);
+    let Some(crate::state::AsyncRequest::Theme(ticket, _)) = state.pending_requests.pop() else {
+        panic!("expected theme change");
+    };
+    assert!(!state.effects.finish(ticket, true));
+    state.rebuild_items();
+    assert!(state.open && state.selected == palette && state.locked_section == "theme");
+    state.effects.interact();
+    // A successful toggle refreshes the current row rather than dismissing the sheet.
+    for (query, key) in [
+        ("keep awake", "cmd:toggles.caffeine"),
+        ("@a mute", "cmd:audio.toggleMute"),
+        ("@a mute", "cmd:audio.toggleMicMute"),
+        ("@a ", "cmd:audio.volume"),
+    ] {
+        state.start(query);
+        let idx = state.items.iter().position(|row| row.key == key).expect(key);
+        state.activate(idx, false);
+        let ticket = match state.pending_requests.pop() {
+            Some(crate::state::AsyncRequest::Shell { ticket, .. })
+            | Some(crate::state::AsyncRequest::ToggleMute { ticket, .. }) => ticket,
+            _ => panic!("expected a toggle for {key}"),
+        };
+        assert!(!state.effects.finish(ticket, true), "{key} requested close");
+        assert!(state.open && state.effects.status().is_some());
+    }
+    state.effects.interact();
     state.start("@a mute");
     assert!(state.items.iter().any(|row| row.key == "cmd:audio.toggleMute"));
     state.levels.volume_available = false;
@@ -873,25 +936,29 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         }
     }
 
-    // Tab, @ and the legacy actions binding share one list, not nested modes.
+    // Search, @ and the legacy actions binding share one directory.
     let keys = |s: &LauncherState| s.items.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
     let combined = keys(&state);
     assert!(combined.iter().any(|key| key == "mode:@theme"));
     assert!(combined.iter().any(|key| key == "mode:~"));
     assert!(!combined.iter().any(|key| key == "mode:@"));
-    state.toggle_actions();
-    assert_eq!(state.mode(), crate::state::Mode::Search);
-    state.insert_text("files");
-    state.cursor = 2;
-    state.toggle_actions();
-    assert!(state.controls_root());
-    assert!(state.items.iter().any(|row| row.key == "mode:~"));
-    state.toggle_actions();
-    assert_eq!(state.mode(), crate::state::Mode::Search);
-    assert_eq!((state.input.as_str(), state.cursor), ("files", 2));
-    state.clear_input();
-    state.toggle_actions();
-    assert_eq!(keys(&state), combined);
+    assert!(state.items.iter().filter(|row| row.destination().is_some()).all(|row| row.badge.is_empty()));
+    for (query, key) in [("controls", "mode:@"), ("connectors", "mode:@"), ("dashboard", "mode:dashboard")] {
+        state.start("");
+        state.insert_text(query);
+        assert_eq!(state.items[0].key, key, "{query}");
+        state.activate(0, false);
+        if key == "mode:@" {
+            assert!(state.controls_root());
+            assert_eq!(keys(&state), combined);
+        } else {
+            assert!(state.dashboard());
+        }
+        assert!(state.can_step_back());
+        state.step_back();
+        assert!(state.active_prefix.is_empty());
+        assert_eq!((state.input.as_str(), state.cursor), (query, query.len()));
+    }
     state.start("actions");
     assert_eq!(keys(&state), combined);
 
@@ -952,8 +1019,16 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.start("@");
     assert!(state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::ReadNotices(ids) if !ids.is_empty())));
     state.start("@notifications ");
-    state.open_notice_actions();
+    state.activate(state.selected, true);
     assert!(state.action_notice.is_some());
+    assert!(state.copy_selected_quick());
+    let Some(crate::state::AsyncRequest::CopyText(ticket, text)) = state.pending_requests.pop() else {
+        panic!("expected a notification copy");
+    };
+    assert!(!text.is_empty());
+    assert!(!state.effects.finish(ticket, true));
+    state.effects.interact();
+    assert!(state.open && state.action_notice.is_some());
     state.qs.notifications.items.swap(0, 1);
     state.rebuild_items();
     state.step_back();
@@ -1057,6 +1132,12 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.start(";");
     state.clip_entries = vec!["1\tFirst".into(), "2\tSecond".into()];
     state.rebuild_items();
+    state.activate(0, false);
+    let Some(crate::state::AsyncRequest::ClipAction { ticket, delete: false, .. }) = state.pending_requests.pop() else {
+        panic!("expected a clipboard copy");
+    };
+    assert!(!state.effects.finish(ticket, true));
+    state.effects.interact();
     // Shift-clicking a different row must start a fresh confirmation.
     // Never invoke the user's cliphist if this regression returns.
     let cliphist = std::mem::take(&mut state.cfg.cliphist_bin);
@@ -1138,7 +1219,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(state.pending_network.is_none() && state.password.is_empty());
     assert_eq!(state.password_cursor, 0);
     assert!(!state.items.is_empty());
-    for (query, key) in [(";", "Ctrl+Space"), ("?", "Alt+↑ / Alt+↓"), ("@n ", "Tab")] {
+    for (query, key) in [(";", "Ctrl+Space"), ("?", "Alt+↑ / Alt+↓"), ("@n ", "Shift+↵")] {
         state.start(query);
         assert_eq!(state.help_bindings()[0].1, key, "{query}");
     }

@@ -304,9 +304,16 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|w| w.wake)
             .is_some_and(|t| t <= Instant::now())
         {
-            if app.state.open && app.last_theme_check.elapsed() >= Duration::from_millis(500) {
+            // The palette file is published before the switcher finishes updating apps.
+            let theme_interval = if app.state.effects.busy(crate::state::effects::Lane::Theme) {
+                Duration::from_millis(50)
+            } else {
+                Duration::from_millis(500)
+            };
+            if app.state.open && app.last_theme_check.elapsed() >= theme_interval {
                 app.last_theme_check = Instant::now();
                 if app.state.theme.reload_if_changed(&app.state.cfg.theme_file) {
+                    app.rebuild_preserving_selected();
                     app.mark_content_dirty();
                 }
             }

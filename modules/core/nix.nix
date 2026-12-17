@@ -10,6 +10,10 @@
     # GC keeps the build inputs of live direnv shells, so they don't rebuild after `nh clean`.
     keep-outputs = true;
     keep-derivations = true;
+    extra-substituters = [ "https://rex-rune.cachix.org" ];
+    extra-trusted-public-keys = [
+      "rex-rune.cachix.org-1:a4YAUumUdnqntmKL5x1x7tg5v6JQ7Th2S8oBIZlO71E="
+    ];
   };
 
   # nh wraps nixos-rebuild with a package diff and replaces nix.gc for cleanup.

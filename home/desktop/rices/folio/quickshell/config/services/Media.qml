@@ -14,5 +14,4 @@ Singleton {
     readonly property bool playing: player?.isPlaying ?? false
     readonly property string title: player?.trackTitle || "Nothing playing"
     readonly property string artist: player?.trackArtist || player?.identity || ""
-    readonly property string artUrl: player?.trackArtUrl ?? ""
 }

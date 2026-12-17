@@ -252,6 +252,14 @@ fn late_answers(s: &mut LauncherState) {
 
 // Expected destinations are independent of the runtime intent registry. Check
 // both surfaces: aliases, favorites and device detail differ between them.
+// Compare directory filtering with Search without parsing multiword phrases as @ paths.
+pub fn filter_controls(state: &mut LauncherState, query: &str) {
+    state.start("@");
+    state.input = query.into();
+    state.cursor = query.len();
+    state.rebuild_items();
+}
+
 pub fn rankings(s: &mut LauncherState) {
     let mut seen = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
@@ -306,9 +314,9 @@ pub fn rankings(s: &mut LauncherState) {
                     continue;
                 }
                 s.start(&query);
-                for tab in [false, true] {
-                    if tab {
-                        s.toggle_actions();
+                for controls in [false, true] {
+                    if controls {
+                        filter_controls(s, &query);
                     }
                     if !s
                         .items
@@ -317,7 +325,7 @@ pub fn rankings(s: &mut LauncherState) {
                         || s.items.iter().filter(|r| r.key == key).count() != 1
                         || s.items.iter().any(|r| r.confirm)
                     {
-                        failures.push((query.clone(), tab, s.items.first().map(|r| r.key.clone())));
+                        failures.push((query.clone(), controls, s.items.first().map(|r| r.key.clone())));
                     }
                 }
                 s.pending_requests.clear();
@@ -326,11 +334,11 @@ pub fn rankings(s: &mut LauncherState) {
     }
     assert!(
         failures.is_empty(),
-        "ranking mismatches (query, Tab, first result): {failures:?}"
+        "ranking mismatches (query, Controls, first result): {failures:?}"
     );
     assert!(seen.len() >= 200);
     println!(
-        "Verified {} search phrases in Search and Commands",
+        "Verified {} search phrases in Search and Controls",
         seen.len()
     );
 }

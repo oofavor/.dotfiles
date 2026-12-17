@@ -196,16 +196,6 @@ impl Renderer {
                 ));
             } else if primary.is_empty() && state.can_step_back() {
                 buttons.push(("Back", "Esc", HitTarget::Back));
-            } else if !state.dashboard()
-                && (layout.sheet_w < 540 || !state.input.is_empty())
-                && (state.mode() == Mode::Search || state.controls_root())
-            {
-                let label = if state.controls_root() {
-                    "Search"
-                } else {
-                    "Commands"
-                };
-                buttons.push((label, "Tab", HitTarget::ToggleActions));
             }
         }
 

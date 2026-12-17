@@ -59,6 +59,7 @@ Item {
         }
 
         Tooltip {
+            hoverSource: btnMouse
             text: btn.modelData.tooltipTitle || btn.modelData.title
         }
 
@@ -124,6 +125,7 @@ Item {
 
         Rectangle {
             anchors.fill: parent
+            radius: Theme.radiusMd
             color: Theme.panelBg
             border.width: 1
             border.color: Theme.outline

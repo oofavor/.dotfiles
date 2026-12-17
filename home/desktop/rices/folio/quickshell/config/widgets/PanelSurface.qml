@@ -7,8 +7,6 @@ Item {
     id: root
 
     default property alias content: body.data
-    property alias radius: bg.radius
-    property alias color: bg.color
     property alias borderColor: bg.border.color
 
     RectangularShadow {

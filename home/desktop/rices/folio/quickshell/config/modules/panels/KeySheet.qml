@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import Quickshell
 import qs.common
 import qs.services
 import qs.widgets
@@ -55,10 +54,10 @@ Item {
                 ["CLICK A DESK", "Go there"],
                 ["CTRL-CLICK INDEX", "Toggle 25-minute focus"],
                 ["SCROLL BATTERY", "Adjust brightness"],
-                ["CLICK BATTERY", "Power mode & refresh rate"],
-                ["SUPER A / B / N", "Dashboard · Calendar · Inbox"],
-                ["CLICK THE TIME", "Dashboard · Shift-click calendar · right-click quiet"],
-                ["EMPTY DESK", "Orbit · Cosmos · Dial · Numeral · Plate · Words"]
+                ["CLICK BATTERY", "Power modes (@power) · right-click cycle"],
+                ["SUPER A / P", "Connectors · SUPER B calendar · SUPER N inbox"],
+                ["CLICK THE TIME", "Calendar · right-click quiet · middle-click Paper"],
+                ["EMPTY DESK", "Orbit · Words"]
             ]
         }
     ]

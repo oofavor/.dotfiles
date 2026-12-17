@@ -29,7 +29,7 @@ The default fallback palette ("Soft Graphite") is defined in `modules/desktop/st
 `Super+D` toggles the dashboard (`folio-launcher toggle dashboard`). It uses the
 same daemon and themes as Search. Type to search, or press `Ctrl+/` for help.
 
-- Navigate with arrows or `Tab` / `Shift+Tab`. `Enter` opens details or activates
+- Navigate with the arrow keys. `Enter` opens details or activates
   a switch. `Ctrl+H` returns to the selected tile. `Esc` closes Folio.
 - `Space` toggles Wi-Fi, Bluetooth or mute when the corresponding control is
   selected. On a slider, use left/right for 5% steps, or hold `Shift` for 1%.
@@ -40,25 +40,59 @@ same daemon and themes as Search. Type to search, or press `Ctrl+/` for help.
 
 ## Launcher keyboard navigation
 
-Open with `Super+Space` and type immediately. Use `Super+P` or `@` for connectors,
-`Super+N` for the inbox and `?` for files. Try `?flake` or `@wifi connect `.
+Open with `Super+Space` and type immediately. Search for `controls` or `connectors`
+to browse system controls, or `dashboard` for quick settings and media. You can
+also search directly for a control such as `themes`, `audio` or `notifications`.
+The optional shortcuts are `@` for Controls, `#` for Dashboard and `?` for files.
+Press `Super+N` for the inbox. Try `?flake` or `@wifi connect `.
 
 | Keys | Action |
 | --- | --- |
 | `Esc` or `Ctrl+C` | Close immediately, including from menus and prompts |
 | `Ctrl+H` | Back one level or cancel a prompt |
-| `Ctrl+O` | Jump back through navigation history |
+| `Ctrl+Shift+O` | Jump back through navigation history |
 | `Ctrl+J` / `Ctrl+K` or `Ctrl+N` / `Ctrl+P` | Next / previous result |
 | `Ctrl+D` / `Ctrl+U` | Half page down / up |
 | `Enter` or `Ctrl+L` | Open selection |
-| `Alt+Enter` | Toggle Actions |
+| `Backspace` | Return to Search after typing `@` or `#` |
+| `Ctrl+O` | Toggle Actions |
 | `Alt+P` | Toggle preview |
 | `Ctrl+Y` | Copy selection |
-| `Ctrl+/` | Toggle shortcut help |
+| `Ctrl+/` | Toggle shortcut help; type to filter, arrows or wheel to scroll |
+| `Ctrl+Z` | Undo the last hide in this launcher session |
+| `Alt+↑` / `Alt+↓` | Scroll a text or directory preview (or use the wheel over it) |
+| `Ctrl+Space` / `Ctrl+Y` | Mark clipboard text entries, then copy them together in marking order |
 | `Ctrl+R` | Recall a search |
 | `Alt+H` | Restore hidden results in search or reveal a password in its prompt |
 | `Ctrl+W` | Delete previous word |
 | `Ctrl+A` / `Ctrl+E` | Start / end of input |
+
+### Level controls and shortcuts
+
+Type `brih` or `vol` to select the corresponding slider, then press `Alt+←/→`
+to adjust it in 5-point steps (add Shift for 1 point). Type `brih 40`,
+`brightness +10`, or `vlo -5%` and press Enter to apply the displayed target.
+The launcher stays open after applying a level. Brightness stays within 1–100%, volume
+within 0–100%. `@d 60` still selects a refresh rate; `@d 60%` sets brightness.
+
+File search ranks the last eight directories opened this session first for an
+empty query. Clipboard marks are cleared on leaving the view. Screen sharing
+clears both lists. Ctrl+Y joins marked text with newlines; Enter copies only
+the current entry. The Wayland layer publishes accessible controls through
+AccessKit/AT-SPI without exposing Wi-Fi passwords.
+
+Optional Home Manager configuration (commands run as argv, not shell code):
+
+```nix
+ofavor.desktop.launcher = {
+  commands."Open logs" = [ "ghostty" "-e" "journalctl" "--user" ];
+  webSearches.docs = "https://docs.rs/releases/search?query={query}";
+  webSearches.github = "https://github.com/";
+};
+```
+
+Type `docs serde` or `github` and press Enter. Search terms are URL-encoded;
+typing alone makes no web requests.
 
 ### Finding a setting
 
@@ -66,23 +100,24 @@ From two characters onward, connector name prefixes outrank apps and open
 windows. Type `blue` for Bluetooth, `aud` for Audio or `disp` for Display.
 Type the longer app name to narrow the results. Exact personal aliases win.
 
-Type `120`, `120hz` or `refresh rate` in global search to see supported rates
-for the built-in screen. Enter applies the selected rate. Auto chooses the
-lowest rate on battery and the highest on AC. The footer suggests a connector
-for related actions. Try `@d ` or `@display ` for refresh rates and night light,
-and `@a ` or `@audio ` for audio output, volume mute and microphone mute.
+Search returns the control that owns a task. `copy ip` finds Wi-Fi, `restart`
+finds Power and `refresh rate` finds Display. Open the control to choose the
+action. `disconnect` can find both Wi-Fi and Bluetooth. A paired device name
+finds Bluetooth, not a disconnect button. `Ctrl+H` returns to the search.
 
-Search for a paired Bluetooth device by name to connect or disconnect it.
-Disconnect asks for confirmation. Device actions stay out of history and
-are hidden from global search during screen sharing.
+For precise shortcuts, `120` or `120hz` selects the matching refresh rate;
+`vol 50` targets 50% volume. Press Enter to apply. `@d ` opens Display,
+`@a ` opens Audio and `@w ` opens Wi-Fi. See the [search behavior and design
+notes](launcher/SEARCH.md) for exceptions, ranking and regression checks.
 
 ## Personalizing Folio
 
 Select an app, a command, a project in `@tms` or a host in `@ssh`. Open Actions
-with `Alt+Enter`. Choose **Pin to Favorites**, then use
+with `Ctrl+O`. Choose **Pin to Favorites**, then use
 **Move Favorite Up** or **Move Favorite Down** to reorder. Home shows
-Favorites, suggestions based on usage and recent open windows. Empty groups
-disappear. A running app can appear as its most recently focused window.
+Favorites, up to three frequent controls, recent open windows and suggestions.
+Opening a control in Search or Controls counts toward the same ranking. Pins do not
+repeat in Frequent controls. The Controls list keeps its fixed order. Empty groups disappear. A running app can appear as its most recently focused window.
 
 - **Edit Search Alias** assigns a shortcut such as `ff`. Press Enter to save,
   or clear the field and press Enter to remove the local alias. An exact alias
@@ -135,10 +170,20 @@ for architecture and checks.
 Folio uses the active palette and requests background blur inside the rounded
 launcher panel. Niri disables Xray for `folio-launcher` so the blur samples
 the windows beneath it. Without compositor blur, the panel becomes nearly opaque.
-Search keeps the same height as results change. The Wi-Fi password prompt
-uses a compact panel.
+Search keeps a fixed size as results change. Previews split the panel without widening it.
+Home and the connector list show section headings until you start typing.
+Files, themes, clipboard entries and notifications show previews by default when
+space permits. Use `Alt+P` to toggle them or `Ctrl+/` to find shortcuts.
 
-Type `@` for connectors. Exact aliases such as `@t` for Themes take priority
+Search for `controls` to browse controls and standalone commands. Enter opens a control;
+type there to filter its actions. Turning off Wi-Fi and disconnecting a
+Bluetooth device require a second Enter.
+Folio stays open for changes you make in place, including themes, audio outputs,
+refresh rates, power profiles, toggles, media controls, copies and quick notes.
+The footer shows progress and the result. In Audio, press Enter on Volume to
+mute or unmute the speakers. Opening an app, window, notification or separate
+panel dismisses Folio.
+`@` and `Super+P` open the same list. Exact aliases such as `@t` for Themes take priority
 over partial matches. Enter and Space open the same section. `Ctrl+H` or
 Backspace in an empty input returns to the parent with that row selected.
 
@@ -152,10 +197,9 @@ use mock control data and can include real open-window titles.
 
 ### Actions for the selected result
 
-Press `Alt+Enter` or click **Actions**. Type to filter, move with `Ctrl+J/K`
-and press Enter to choose. `Ctrl+H` returns one level. `Alt+Enter` closes the
-menu and preserves the query. Tab switches between search and commands or
-completes a connector path.
+Press `Ctrl+O` or click **Actions**. Type to filter, move with `Ctrl+J/K`
+and press Enter to choose. `Ctrl+H` returns one level. `Ctrl+O` closes the
+menu and preserves the query. Press `→` to accept a suggested completion.
 
 Apps can supply actions such as New Window. Windows support fullscreen and
 close. Closing a window and deleting a clipboard entry require confirmation.
@@ -166,8 +210,7 @@ Projects can open a terminal or file manager in their directory.
 | Keys            | Action                         |
 | --------------- | ------------------------------ |
 | `Mod+R` / `Mod+Space` | search apps, windows and actions |
-| `Mod+A`         | dashboard                      |
-| `Mod+P`         | launcher connectors            |
+| `Mod+A` / `Mod+P` | launcher controls and commands |
 | `Mod+N` / `Mod+B` | launcher inbox / calendar     |
 | `Mod+/`         | Folio shortcuts                |
 | `Mod+Shift+N`   | toggle Do Not Disturb          |
@@ -186,17 +229,25 @@ Projects can open a terminal or file manager in their directory.
 | `Mod+Ctrl+T`    | live theme switcher (`@theme`)      |
 | `Mod+Shift+/`   | all keybinds                   |
 
-On Folio, hover the app name to reveal the window title. Click a workspace tab to switch to it, or scroll over the tabs to cycle through workspaces.
-Network warnings open Wi-Fi or Throne.
+On Folio, hover the app name to reveal the window title and click it to open `folio-launcher`. Click a workspace tab to switch to it, or scroll over the tabs to cycle through workspaces.
+System tray icons live directly in the right rail and collapse to `TRAY` when crowded.
+Network warnings open `@wifi` in the launcher or Throne.
 Click the bracketed count, press `Super+N` or enter `@n ` to open the launcher
-inbox. Folio keeps notification history and the unread count. There are no
-popups, including for critical alerts. Leaving the inbox marks the loaded
+inbox. Up to three previews stack at the top right of the focused screen.
+Messages from the same app and conversation (or matching title if no thread
+hint is available) share a card showing the latest message and a count.
+Each card stays for 5 seconds (10 for urgent alerts). Hover to keep it visible.
+Click to run the latest message’s default action or open the inbox. Right-click or use × to hide the preview
+without marking it read. Do Not Disturb, focus mode, screen sharing, the lock
+screen and open shell panels suppress previews, including urgent ones.
+Leaving the inbox marks the loaded
 notifications read. Screen sharing hides notification content, window titles,
 lyrics and clipboard entries. Shared app windows remain visible.
 
 Search by sender or message with `@notifications `. Try `@n unread` to filter.
-Enter opens a notification, Tab lists actions, Delete dismisses and `Ctrl+Y`
-copies the text. `@n clear` asks for confirmation. `@n dnd` toggles Do Not
+Enter opens a notification, `Shift+Enter` lists actions, Delete dismisses and `Ctrl+Y`
+copies the text. Copying keeps the launcher open and shows **Copy complete**
+when the clipboard is updated. `@n clear` asks for confirmation. `@n dnd` toggles Do Not
 Disturb, indicated by a slash in the bar count.
 
 Try `@wifi c` to filter networks, `@bt pair` to discover devices,
@@ -204,25 +255,34 @@ Try `@wifi c` to filter networks, `@bt pair` to discover devices,
 
 Clipboard search shows local image thumbnails, hex swatches, link domains and code previews.
 
-Click the clock or battery for Curtain. Hover the battery for status and watts.
-Wi-Fi, Bluetooth, Hz and Audio open their launcher connectors. The Wi-Fi and
-Bluetooth connectors include shortcuts to the advanced settings apps.
-Press `Esc` to close the launcher. Toggle Awake beside VPN. The top bar shows AWAKE while it is on.
-In the dashboard, press `A` for audio outputs, `R` for refresh rate, `W` for Wi-Fi
-or `B` for Bluetooth. Press `N` to toggle night light. Press `P` to focus the
-current power profile and use left or right to change it.
-The directional shortcuts are `↑` brightness, `↓` power,
-`←` Wi-Fi and `→` Bluetooth. `Tab` moves between controls, `Space` activates
-one, and arrow keys adjust a focused slider. Click the speaker to mute. Open Audio
-to select an output, mute the microphone or launch the mixer. Type `@theme` in search to switch themes.
-`Ctrl+Tab` opens the inbox from Curtain. `Esc` closes the inbox. Shift-click the clock or click the date to open the
-calendar under the clock, then use `←` / `→` to change months and `Home` for today.
-`Esc` closes the calendar directly.
+Click the battery to open `@power` in the launcher (right-click cycles power profiles, middle-click toggles Awake, scroll adjusts brightness). Hover the battery for status and watts. The top bar shows `AWAKE` while idle sleep is inhibited.
+Click the clock to open the calendar under the clock (right-click toggles Do Not Disturb, middle-click toggles Paper/dark), then use `←` / `→` to change months and `Home` for today. `Esc` closes the calendar directly.
+Empty workspaces render either `Orbit` or `Words` (with live synced lyrics when media is playing).
 In search, Enter focuses a matching window. Shift+Enter launches its app
 when a desktop entry is available. Use `;` for clipboard, `:` for emoji,
 `@tms` for projects, `@ssh` for hosts, `=` for math, `+` for notes and `>` for shell commands.
 
-IPC from scripts: `quickshell ipc call panels toggle <launcher|control|dashboard|calendar|notices|power|wifi|bluetooth|audio|refresh>`,
-`quickshell ipc call panels launcher "<prefix>"` (launcher opened in a mode, e.g. `;` clipboard),
+## Notification overlay (`folio-notify`)
+
+Transient notification previews use Quickshell QML by default. To enable the optional
+Rust Obsidian glass overlay (`folio-notify`), set in Home Manager:
+
+```nix
+ofavor.desktop.notifications.rustOverlay.enable = true;
+```
+
+This installs `folio-notify`, starts `folio-notify.service` with `graphical-session.target`,
+and enables Folio's private Unix socket preview bridge (`$XDG_RUNTIME_DIR/folio-notify/bridge.sock`).
+Quickshell remains the sole `org.freedesktop.Notifications` daemon and inbox owner.
+Hovering a stacked card fans out up to two previous messages in the conversation so you can
+read or click them directly; right-clicking hides the deck locally without marking it read.
+
+**Disable / rollback:** run `systemctl --user stop folio-notify.service` to drop transient
+Rust decks and return future arrivals immediately to QML popups with no history replay,
+then set `ofavor.desktop.notifications.rustOverlay.enable = false;` (or remove the line)
+and rebuild.
+
+IPC from scripts: `quickshell ipc call panels toggle <calendar|power|keys|launcher|notices|wifi|bluetooth|audio|refresh|power_mode>`,
+`quickshell ipc call panels launcher "<prefix>"` (spawns `folio-launcher` in a mode, e.g. `;` clipboard),
 `quickshell ipc call notifications toggleDnd`, `quickshell ipc call toggles nightLight`,
 `quickshell ipc call recorder <started|stopped>` (sent by `screen-record`; drives the bar timer).

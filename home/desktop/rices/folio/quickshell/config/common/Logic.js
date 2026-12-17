@@ -12,23 +12,6 @@ function plain(text) {
         .trim();
 }
 
-function escaped(text) {
-    return String(text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function styled(text) {
-    return String(text || "")
-        .replace(/<br\s*\/?>/gi, " ")
-        .replace(/<(\/?)([biu])\s*>/gi, "\u0001$1$2\u0002")
-        .replace(/<\/?[a-zA-Z][a-zA-Z0-9]*(\s[^<>]*)?\/?>/g, "")
-        .replace(/</g, "&lt;").replace(/>/g, "&gt;")
-        .replace(/\u0001/g, "<").replace(/\u0002/g, ">")
-        .replace(/\s+/g, " ")
-        .trim();
-}
-
-function count(n) { return numbers[n] || String(n); }
-
 var prettyNames = {
     "com.t3tools.t3code": "T3 Code",
     "t3code": "T3 Code",
@@ -78,10 +61,6 @@ function inFocus(app, title) {
     return [name, showing];
 }
 
-function escape(text) {
-    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
 function spokenTime(date) {
     var minutes = Math.round((date.getHours() * 60 + date.getMinutes()) / 5) * 5;
     var hour = Math.floor(minutes / 60) % 24, past = minutes % 60;
@@ -101,21 +80,9 @@ function spokenTime(date) {
 }
 
 var weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-var months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 function headline(now) {
     return "It is " + spokenTime(now) + " on a " + weekdays[now.getDay()] + ".";
-}
-
-function list(items) {
-    if (items.length <= 1) return items.join("");
-    return items.slice(0, -1).join(", ") + " and " + items[items.length - 1];
-}
-
-function rest(query, name) {
-    var typed = String(query || "");
-    if (!typed) return "";
-    return String(name || "").toLowerCase().indexOf(typed.toLowerCase()) === 0 ? String(name).slice(typed.length) : "";
 }
 
 function sky(now, latitude) {
@@ -138,7 +105,7 @@ function sky(now, latitude) {
     if (half >= 12) { up = true; light = 1; progress = hour / 24; }
     if (half <= 0) { up = false; light = 0; progress = hour / 24; }
     var monthsElapsed = (now.getTime() - Date.UTC(2000, 0, 6, 18, 14)) / 86400000 / 29.530588853;
-    return { progress: Math.max(0, Math.min(1, progress)), light: light, phase: monthsElapsed - Math.floor(monthsElapsed), rise: rise, set: set };
+    return { progress: Math.max(0, Math.min(1, progress)), light: light, phase: monthsElapsed - Math.floor(monthsElapsed) };
 }
 
 function ago(ms) {
@@ -149,25 +116,9 @@ function ago(ms) {
     return Math.round(minutes / 1440) + " d";
 }
 
-function lasting(ms) {
-    var minutes = Math.max(0, Math.round(ms / 60000));
-    if (minutes < 60) return minutes + " min";
-    return Math.floor(minutes / 60) + " h" + (minutes % 60 ? " " + (minutes % 60) + " min" : "");
-}
-
-function hourMinute(when) {
-    var d = new Date(when);
-    return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
-}
-
 function dayKey(when) {
     var d = new Date(when);
     return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
-}
-
-function dayPart(when) {
-    var d = new Date(when);
-    return (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400;
 }
 
 function noteSpan(spans, now, desk, name) {
@@ -178,22 +129,6 @@ function noteSpan(spans, now, desk, name) {
     else
         next.push({ from: now, to: now, desk: desk, name: name });
     return next;
-}
-
-function dayStats(spans) {
-    var total = 0, tally = {}, longest = { ms: 0, from: 0 }, run = null;
-    (spans || []).forEach(function(s) {
-        var ms = Math.max(0, s.to - s.from);
-        total += ms;
-        var name = String(s.name || "").replace(/ \+\d+$/, "");
-        tally[name] = (tally[name] || 0) + ms;
-        if (run && s.from - run.to < 300000) run.to = s.to;
-        else run = { from: s.from, to: s.to };
-        if (run.to - run.from > longest.ms) longest = { ms: run.to - run.from, from: run.from };
-    });
-    var names = Object.keys(tally).map(function(name) { return { name: name, ms: tally[name] }; })
-        .sort(function(a, b) { return b.ms - a.ms; });
-    return { total: total, names: names, longest: longest };
 }
 
 function parseLyrics(text) {

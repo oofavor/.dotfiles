@@ -37,7 +37,6 @@ impl LauncherState {
                     target: "panels",
                     func: "open",
                     args: vec![panel.into()],
-                    keep_open: false,
                 },
             );
             item.verb = "Open".into();
@@ -110,7 +109,6 @@ impl LauncherState {
                     target: "theme",
                     func: "toggleColour",
                     args: vec![],
-                    keep_open: false,
                 },
             ),
             "colour color tint shaders pictures".into(),
@@ -136,7 +134,6 @@ impl LauncherState {
                     target: "notifications",
                     func: "toggleFocus",
                     args: vec![],
-                    keep_open: false,
                 },
             ),
             "pomodoro focus work timer".into(),
@@ -157,7 +154,6 @@ impl LauncherState {
                     target: "notifications",
                     func: "toggleDnd",
                     args: vec![],
-                    keep_open: false,
                 },
             ),
             "quiet dnd do not disturb mute notifications".into(),
@@ -174,7 +170,6 @@ impl LauncherState {
                     target: "toggles",
                     func: "nightLight",
                     args: vec![],
-                    keep_open: false,
                 },
             ),
             "night light warm redshift wlsunset".into(),
@@ -191,7 +186,6 @@ impl LauncherState {
                     target: "toggles",
                     func: "caffeine",
                     args: vec![],
-                    keep_open: false,
                 },
             ),
             "keep awake caffeine stay awake sleep idle".into(),
@@ -312,7 +306,6 @@ impl LauncherState {
                     target: "panels",
                     func: "open",
                     args: vec!["keys".into()],
-                    keep_open: false,
                 },
             ),
             "keys keybinds shortcuts help sheet".into(),
@@ -329,7 +322,6 @@ impl LauncherState {
                     target: "bar",
                     func: "toggle",
                     args: vec![],
-                    keep_open: false,
                 },
             ),
             "bar top rail hide show zen fullscreen".into(),
@@ -351,7 +343,6 @@ impl LauncherState {
                         target: "folio",
                         func: "setView",
                         args: vec![view_id.into()],
-                        keep_open: false,
                     },
                 ),
                 words.into(),
@@ -368,7 +359,6 @@ impl LauncherState {
                     false,
                     ItemAction::System {
                         action: SystemAction::PowerSet(m.key.clone()),
-                        keep_open: false,
                     },
                 );
                 item.active = m.active;
@@ -436,7 +426,6 @@ impl LauncherState {
                     false,
                     ItemAction::System {
                         action: SystemAction::MediaTogglePlaying,
-                        keep_open: false,
                     },
                 ),
                 "play pause music media track song".into(),
@@ -451,7 +440,6 @@ impl LauncherState {
                     false,
                     ItemAction::System {
                         action: SystemAction::MediaNext,
-                        keep_open: false,
                     },
                 ),
                 "next skip track song music".into(),
@@ -460,7 +448,8 @@ impl LauncherState {
 
         for (name, badge, icon, detail, prefix, words) in [
             ("Find files", "?", "description", "Search files & folders in ~ and ~/.dotfiles", "?", "file files find search path open folder nvim"),
-            ("Controls & commands", "@", "tune", "Browse system controls", "@", "controls settings connectors commands"),
+            ("Controls", "", "tune", "Browse system controls and commands", "@", "controls settings connectors commands"),
+            ("Dashboard", "", "dashboard", "Quick settings and media", "dashboard", "dashboard quick settings"),
             ("Clipboard history", ";", "content_paste", "Search & paste recent copies", ";", "clip clipboard history paste copy"),
             ("Symbols & emoji", ":", "mood", "Search Unicode symbols", ":", "emoji symbol unicode"),
             ("Calculator", "=", "calculate", "Math & unit conversions", "=", "calc calculator math convert currency"),

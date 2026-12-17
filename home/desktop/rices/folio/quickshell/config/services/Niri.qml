@@ -31,19 +31,7 @@ Singleton {
     signal configLoaded
     signal windowOpened(var window)
 
-    readonly property var focusedWindow: focusedWindowId !== null ? (windows[focusedWindowId] ?? null) : null
     readonly property string focusedOutput: workspaces.find(w => w.is_focused)?.output ?? ""
-    // niri's IPC has no fullscreen flag, so infer it: a tiled focused window
-    // that covers its whole output.
-    readonly property bool focusedFullscreen: {
-        const w = focusedWindow;
-        const size = w?.layout?.window_size;
-        if (!w || w.is_floating || !size)
-            return false;
-        const output = workspaces.find(ws => ws.id === w.workspace_id)?.output;
-        const screen = Quickshell.screens.find(s => s.name === output);
-        return !!screen && size[0] >= screen.width && size[1] >= screen.height;
-    }
     readonly property string keyboardLayout: shortLayout(keyboardLayouts[keyboardLayoutIdx] ?? "")
 
     function shortLayout(name) {
@@ -56,14 +44,6 @@ Singleton {
 
     function workspacesOn(output) {
         return workspaces.filter(w => w.output === output);
-    }
-
-    function windowCount(workspaceId) {
-        let n = 0;
-        for (const id in windows)
-            if (windows[id].workspace_id === workspaceId)
-                n++;
-        return n;
     }
 
     // Windows on a workspace ordered left-to-right by scrolling column, then row.
@@ -88,34 +68,70 @@ Singleton {
         return list;
     }
 
-    // Wayland app_ids whose .desktop / icon names differ from app_id.
+    // Wayland app_ids and notification app names whose .desktop / icon names differ.
     readonly property var appIconAliases: ({
         "com.t3tools.t3code": "t3code",
+        "t3 code": "t3code",
+        "t3 code (beta)": "t3code",
         "code": "vscode",
+        "visual studio code": "code",
+        "vs code": "code",
         "antigravity": "antigravity",
         "antigravity ide": "antigravity-ide",
         "md.obsidian.obsidian": "obsidian",
         "obsidian": "obsidian",
         "vesktop": "vesktop",
-        "throne": "Throne"
+        "discord": "vesktop",
+        "throne": "Throne",
+        "twilight": "zen-twilight",
+        "zen": "zen-twilight",
+        "zen twilight": "zen-twilight",
+        "zen browser": "zen-twilight",
+        "zen browser (twilight)": "zen-twilight",
+        "telegram": "org.telegram.desktop",
+        "telegram desktop": "org.telegram.desktop",
+        "telegramdesktop": "org.telegram.desktop",
+        "rex": "dev.shuv.rex-rune",
+        "rex rune": "dev.shuv.rex-rune",
+        "rex-rune": "dev.shuv.rex-rune",
+        "ghostty": "com.mitchellh.ghostty",
+        "chromium": "chromium-browser",
+        "google chrome": "chromium-browser",
+        "obs": "com.obsproject.Studio",
+        "obs studio": "com.obsproject.Studio",
+        "qbittorrent": "org.qbittorrent.qBittorrent"
     })
 
     function appEntry(appId) {
         if (!appId)
             return null;
-        const direct = DesktopEntries.heuristicLookup(appId);
+        const cleaned = String(appId).trim();
+        if (!cleaned)
+            return null;
+        const direct = DesktopEntries.heuristicLookup(cleaned);
         if (direct)
             return direct;
-        const alias = appIconAliases[appId.toLowerCase()];
+        const alias = appIconAliases[cleaned.toLowerCase()];
         return alias ? DesktopEntries.heuristicLookup(alias) : null;
     }
 
-    function appIcon(appId) {
-        if (!appId)
-            return Quickshell.iconPath("application-x-executable");
-        const entry = appEntry(appId);
-        const alias = appIconAliases[appId.toLowerCase()] ?? "";
-        return Quickshell.iconPath(entry?.icon || alias || appId, "application-x-executable");
+    function resolveDesktopEntry(query) {
+        if (!query)
+            return null;
+        const genericIcon = /^(dialog|notification|preferences|system|network|battery|audio|video|emblem|status)-/;
+        const rawIcon = String(query.appIcon ?? "").trim();
+        const iconName = rawIcon.startsWith("image://icon/") ? rawIcon.slice(13).trim() : rawIcon;
+        const safeIcon = iconName && !iconName.includes("/") && !iconName.includes("://") && !genericIcon.test(iconName.toLowerCase()) ? iconName : "";
+        const candidates = [query.desktopEntry, query.appName, safeIcon];
+        for (const raw of candidates) {
+            const s = String(raw ?? "").trim();
+            if (!s || s.includes("/") || s.includes("://"))
+                continue;
+            const entry = appEntry(s);
+            if (entry && !entry.noDisplay && !entry.runInTerminal && (entry.command?.length ?? 0) > 0)
+                return entry;
+        }
+        return null;
     }
 
     function _cleanId(s) {
@@ -148,7 +164,21 @@ Singleton {
         return "";
     }
 
-    // Match a notification's sender metadata ({ pid, desktopEntry, appName, appIcon })
+    function _titleAffinityBonus(w, query) {
+        const title = String(w?.title ?? "").trim().toLowerCase();
+        const summary = String(query?.summary ?? "").trim().toLowerCase();
+        if (!title || summary.length < 3)
+            return 0;
+        if (title.includes(summary))
+            return 5;
+        // Browser / editor window titles often look like "Tab Title — App Name" or "Project - App".
+        const head = title.split(/\s+[—–-]\s+/)[0]?.trim() ?? "";
+        if (head.length >= 4 && summary.includes(head))
+            return 5;
+        return 0;
+    }
+
+    // Match a notification's sender metadata ({ pid, desktopEntry, appName, appIcon, summary })
     // against an open niri window; higher score means stronger confidence.
     function scoreWindowMatch(w, query) {
         if (!w || !query)
@@ -156,7 +186,7 @@ Singleton {
 
         const pid = Number(query.pid ?? 0);
         if (pid > 0 && w.pid === pid)
-            return 100;
+            return 100 + _titleAffinityBonus(w, query);
 
         const wAppId = _cleanId(w.app_id);
         if (!wAppId)
@@ -172,15 +202,17 @@ Singleton {
         if (!nDesktop && !nApp && !nIcon)
             return 0;
 
+        const bonus = _titleAffinityBonus(w, query);
+
         if (nDesktop && wAppId === nDesktop)
-            return 90;
+            return 90 + bonus;
 
         const wAlias = _cleanId(appIconAliases[wAppId]);
         const wEntry = appEntry(w.app_id);
         const wAliasEntry = wAlias ? DesktopEntries.heuristicLookup(wAlias) : null;
         const wStem = _appIdStem(wAppId);
 
-        const nEntry = (nDesktop ? DesktopEntries.heuristicLookup(nDesktop) : null) || (nApp ? DesktopEntries.heuristicLookup(nApp) : null);
+        const nEntry = (nDesktop ? appEntry(nDesktop) : null) || (nApp ? appEntry(nApp) : null);
 
         const uniq = arr => arr.filter((v, i) => v && arr.indexOf(v) === i);
 
@@ -193,22 +225,24 @@ Singleton {
         const nIdNorms = uniq(nIds.map(_normId));
 
         if (nIds.some(id => wIds.includes(id)))
-            return 80;
+            return 80 + bonus;
         if (nIdNorms.some(id => wIdNorms.includes(id)))
-            return 70;
+            return 70 + bonus;
         if (nApp && (wIds.includes(nApp) || wNames.includes(nApp)))
-            return 60;
+            return 60 + bonus;
 
         const nAppNorm = _normId(nApp);
         if (nAppNorm && wAllNorms.includes(nAppNorm))
-            return 50;
+            return 50 + bonus;
 
         const nOtherNorms = uniq([_normId(nEntry?.name), _normId(nIcon)]);
         if (nOtherNorms.some(v => wAllNorms.includes(v)))
-            return 40;
+            return 40 + bonus;
 
-        // Word-prefix fallback for variants like "Zen" / "Zen Browser" vs "Zen Browser (Twilight)"
-        // or "Telegram Desktop" vs "Telegram", without false matches like "Code" vs "T3 Code".
+        // Word-prefix and distinctive-token fallback for variants like "Zen" / "Twilight" vs
+        // "Zen Browser (Twilight)" or "Telegram Desktop" vs "Telegram", without false matches
+        // like "Code" vs "T3 Code".
+        const genericWords = ["app", "desktop", "client", "browser", "beta", "code", "ide", "gui", "gtk", "qt", "main", "new", "window", "web", "the", "studio", "linux"];
         const nAppWords = _words(nApp);
         if (nAppWords.length > 0 && nAppNorm.length >= 3) {
             const wCandidates = uniq([wAppId, wAlias, _cleanId(wEntry?.name), _cleanId(wAliasEntry?.name)]);
@@ -217,7 +251,24 @@ Singleton {
                     continue;
                 const cw = _words(cand);
                 if (_wordPrefix(nAppWords, cw) || _wordPrefix(cw, nAppWords))
-                    return 30;
+                    return 35 + bonus;
+                const distinctive = nAppWords.filter(t => t.length >= 4 && !genericWords.includes(t));
+                if (distinctive.length > 0 && distinctive.every(t => cw.includes(t)))
+                    return 30 + bonus;
+            }
+        }
+
+        // Trailing window-title app suffix fallback (e.g. "Page Title — Zen Twilight").
+        const rawTitle = String(w.title ?? "").trim();
+        if (rawTitle && nAppNorm.length >= 4) {
+            const parts = rawTitle.split(/\s+[—–-]\s+/);
+            if (parts.length >= 2) {
+                const tail = _cleanId(parts[parts.length - 1]);
+                const tailNorm = _normId(tail);
+                const tailWords = _words(tail);
+                const distinctive = nAppWords.filter(t => t.length >= 4 && !genericWords.includes(t));
+                if (tailNorm === nAppNorm || (distinctive.length > 0 && distinctive.every(t => tailWords.includes(t))))
+                    return 25 + bonus;
             }
         }
 
@@ -263,17 +314,27 @@ Singleton {
     // Launch through niri so the process lives in its own scope instead of
     // quickshell.service's cgroup, which systemd kills when the shell restarts.
     function spawn(command) {
-        action("Spawn", {
-            "command": command
-        });
+        if (requests.connected) {
+            action("Spawn", {
+                "command": command
+            });
+        } else {
+            Quickshell.execDetached(command);
+        }
     }
 
     function focusWindow(id) {
-        if (overviewOpen)
-            action("CloseOverview");
-        action("FocusWindow", {
-            "id": id
-        });
+        if (requests.connected) {
+            if (overviewOpen)
+                action("CloseOverview");
+            action("FocusWindow", {
+                "id": id
+            });
+        } else {
+            if (overviewOpen)
+                Quickshell.execDetached(["niri", "msg", "action", "close-overview"]);
+            Quickshell.execDetached(["niri", "msg", "action", "focus-window", "--id", String(id)]);
+        }
     }
 
     function focusWorkspace(id) {
@@ -282,10 +343,6 @@ Singleton {
                 "Id": id
             }
         });
-    }
-
-    function focusWorkspaceRelative(delta) {
-        action(delta > 0 ? "FocusWorkspaceDown" : "FocusWorkspaceUp");
     }
 
     function moveWorkspaceToIndex(name, index) {
@@ -442,12 +499,6 @@ Singleton {
         action("ToggleOverview");
     }
 
-    function quit() {
-        action("Quit", {
-            "skip_confirmation": true
-        });
-    }
-
     function sortWorkspaces(list) {
         return list.slice().sort((a, b) => a.output === b.output ? a.idx - b.idx : a.output.localeCompare(b.output));
     }
@@ -496,7 +547,9 @@ Singleton {
             focusOrder = order;
         } else if (event.WindowOpenedOrChanged) {
             const w = event.WindowOpenedOrChanged.window;
-            const isNew = !(w.id in windows);
+            const prev = windows[w.id];
+            const isNew = !prev;
+            const gainedAppId = !isNew && !prev.app_id && !!w.app_id;
             const map = Object.assign({}, windows);
             map[w.id] = w;
             windows = map;
@@ -504,7 +557,7 @@ Singleton {
                 focusedWindowId = w.id;
                 focusOrder[w.id] = ++_focusSeq;
             }
-            if (isNew)
+            if (isNew || gainedAppId)
                 windowOpened(w);
         } else if (event.WindowClosed) {
             const map = Object.assign({}, windows);

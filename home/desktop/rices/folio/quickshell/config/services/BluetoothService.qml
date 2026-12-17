@@ -15,7 +15,6 @@ Singleton {
     readonly property var connected: devices.filter(d => d.connected)
 
     readonly property string icon: !enabled ? "bluetooth_disabled" : connected.length > 0 ? "bluetooth_connected" : "bluetooth"
-    readonly property string label: !available ? "Unavailable" : !enabled ? "Off" : connected.length === 1 ? deviceLabel(connected[0]) : connected.length > 1 ? connected.length + " devices" : "On"
 
     function deviceLabel(device) {
         const name = device.name || device.deviceName;

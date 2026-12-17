@@ -20,6 +20,8 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VisualMotionKey {
+    content_alpha_bits: u32,
+    selection_alpha_bits: u32,
     selection_100: i32,
     hover_100: i32,
     clear_100: i32,
@@ -342,6 +344,8 @@ impl DaemonApp {
                 win.opacity = frame.opacity;
 
                 let cur_visual = VisualMotionKey {
+                    content_alpha_bits: frame.content_alpha.to_bits(),
+                    selection_alpha_bits: frame.selection_alpha.to_bits(),
                     selection_100: (frame.selection * 100.0).round() as i32,
                     hover_100: (frame.hover * 100.0).round() as i32,
                     clear_100: (frame.clear * 100.0).round() as i32,

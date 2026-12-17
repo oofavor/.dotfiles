@@ -104,8 +104,8 @@ Item {
                         y: -3
                         text: tab.keyLabel
                         font.family: Theme.fontMono
-                        font.pixelSize: 8
-                        font.weight: Font.Normal
+                        font.pixelSize: 9
+                        font.weight: Font.Medium
                         font.features: ({ "tnum": 1 })
                         color: tab.urgent ? Theme.barAlert
                             : (tab.focused || tab.active) ? Theme.barFocus
@@ -122,8 +122,8 @@ Item {
                         font.family: Theme.fontMono
                         font.pixelSize: Theme.fontTechnical
                         font.capitalization: Font.AllUppercase
-                        font.weight: Font.Normal
-                        font.letterSpacing: 0.2
+                        font.weight: Font.Medium
+                        font.letterSpacing: 0.4
                         color: tab.urgent ? Theme.barAlert
                             : (tab.focused || tab.active) ? Theme.fg
                             : hover.containsMouse ? Theme.fg

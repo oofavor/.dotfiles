@@ -536,7 +536,6 @@ impl Renderer {
         frame: &crate::motion::Frame,
     ) -> f32 {
         let t = &state.theme;
-        let mono = self.mono_code_family.clone();
         // Right-aligned metadata/badge (laid out right-to-left from pill right - 10)
         let mut rx = pill_x + pill_w - 10.0 + frame.offset;
 
@@ -562,8 +561,7 @@ impl Renderer {
                     ItemKind::Command | ItemKind::Run => item.kind_label(),
                     ItemKind::Mode if state.mode() == Mode::Search && item.destination().is_some() => "Control",
                     ItemKind::Mode if state.mode() == Mode::Search => "Command",
-                    ItemKind::Mode if in_control_sub => "",
-                    ItemKind::Mode if item.badge.is_empty() => item.kind_label(),
+                    ItemKind::Mode if in_control_sub || item.badge.is_empty() => "",
                     ItemKind::Setting
                         if in_control_sub
                             && item.badge.len() <= 3
@@ -578,17 +576,7 @@ impl Renderer {
                     _ => "",
                 }
             };
-            let is_trigger = state.controls_root() && metadata.starts_with('@');
-            let metadata = if is_trigger && state.panel.is_some() {
-                ""
-            } else {
-                metadata
-            };
-            let (m_fam, m_sz) = if is_trigger {
-                (&mono, 12.0)
-            } else {
-                (&sans, 12.5)
-            };
+            let (m_fam, m_sz) = (&sans, 12.5);
             let (right_label, rw) = self.elide_text(
                 scale,
                 metadata,
@@ -603,8 +591,6 @@ impl Renderer {
                 let content_a = frame.content_alpha.clamp(0.0, 1.0);
                 let col = if is_selected {
                     t.dim.mix(t.fg, 0.36)
-                } else if is_trigger {
-                    t.dim.mix(t.fg, 0.22)
                 } else {
                     t.dim.mix(t.fg, 0.16)
                 };

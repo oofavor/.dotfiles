@@ -23,6 +23,9 @@ impl Slide {
     }
 
     fn sample_quad(&self, ms: f32, duration: f32) -> f32 {
+        if ms - self.start >= duration {
+            return self.to;
+        }
         self.from + (self.to - self.from) * ease_quad(ms - self.start, duration)
     }
 
@@ -57,7 +60,6 @@ pub struct Frame {
     pub selection: f32,
     pub selection_alpha: f32,
     pub content_alpha: f32,
-    pub mode_tab: f32,
     pub hover: f32,
     pub clear: f32,
     pub caret: f32,
@@ -80,7 +82,6 @@ impl Default for Frame {
             selection: 0.,
             selection_alpha: 1.,
             content_alpha: 1.,
-            mode_tab: -1.,
             hover: 1.,
             clear: 1.,
             caret: 1.,
@@ -105,7 +106,6 @@ pub struct Motion {
     selection: Slide,
     selection_fade: Slide,
     content_fade: Slide,
-    mode_tab: Slide,
     hover: Slide,
     clear: Slide,
     vol: Slide,
@@ -203,16 +203,6 @@ impl Motion {
         } else {
             self.content_fade.update_quad(ms, 1.0, 115., false)
         };
-        let mode_target = if state.dashboard() {
-            2.0
-        } else if state.controls_root() {
-            1.0
-        } else {
-            0.0
-        };
-        f.mode_tab = self
-            .mode_tab
-            .update_quad(ms, mode_target, 115., first || reduced);
         let open = if reduced { 1. } else { ease(ms, 110.) };
         f.opacity = 1. - 0.55 * (1. - open);
         if !reduced {
@@ -232,12 +222,15 @@ impl Motion {
             f.pulse = false;
         }
         let delta = (self.selection.to - position).abs();
-        let crossed_section = !first && !nav && !typing && !reduced && delta > 96. && delta <= 150.;
+        // The palette preview changes immediately; keep its highlight in sync.
+        let theme_row = state.items.get(state.selected).is_some_and(|row| row.swatch.is_some());
+        let crossed_section = !first && !nav && !typing && !reduced && !theme_row && delta > 96. && delta <= 150.;
         let snap = first
             || nav
             || typing
             || reduced
             || !state.armed.is_empty()
+            || theme_row
             || delta > 96.;
         f.selection = self.selection.update_quad(ms, position, 110., snap) - position;
         if crossed_section {
@@ -247,7 +240,7 @@ impl Motion {
                 start: ms,
             };
         }
-        f.selection_alpha = if first || reduced {
+        f.selection_alpha = if first || reduced || theme_row {
             self.selection_fade.update(ms, 1.0, 110., true)
         } else {
             self.selection_fade.update_quad(ms, 1.0, 110., false)
@@ -272,7 +265,6 @@ impl Motion {
         f.moving = open < 1.
             || f.offset != 0.
             || f.content_alpha < 0.999
-            || (f.mode_tab - mode_target).abs() > 0.005
             || f.panel_offset != 0.
             || f.panel_alpha < 0.999
             || f.help_offset != 0.

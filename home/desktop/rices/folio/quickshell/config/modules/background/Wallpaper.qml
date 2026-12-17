@@ -6,8 +6,8 @@ import qs.services
 import qs.widgets
 import "../../common/Logic.js" as Logic
 
-// Living Folio empty-desk canvas (Orbit / Dial / Numeral / Plate / Words) + clean matte overview backdrop.
-// Automatically pauses all shaders (0% GPU/CPU) whenever any tiled window occupies the active workspace.
+// Living Folio empty-desk canvas (Orbit / Words) + clean matte overview backdrop.
+// Automatically pauses shaders (0% GPU/CPU) whenever any tiled window occupies the active workspace.
 Scope {
     id: root
 
@@ -149,7 +149,7 @@ Scope {
                         const end = Math.min(lines.length, cur + 5);
                         const out = [];
                         for (let i = start; i < end; i++)
-                            out.push({ idx: i, text: lines[i].text || "·", at: lines[i].at, dist: Math.abs(i - cur), current: i === cur });
+                            out.push({ text: lines[i].text || "·", at: lines[i].at, dist: Math.abs(i - cur), current: i === cur });
                         return out;
                     }
 
@@ -183,46 +183,27 @@ Scope {
             }
         }
 
-        // ── Other 5 Interactive Canvas Views (ORBIT / COSMOS / DIAL / NUMERAL / PLATE) ──
+        // ── Orbit Canvas View ──
         Loader {
             anchors.fill: parent
-            active: page.bare && page.view !== "words"
-            sourceComponent: page.view === "orbit" ? orbitComp
-                : page.view === "cosmos" ? cosmosComp
-                : page.view === "dial" ? dialComp
-                : page.view === "numeral" ? numeralComp
-                : plateComp
+            active: page.bare && page.view === "orbit"
+            sourceComponent: orbitComp
 
             Component {
                 id: orbitComp
                 OrbitView { screen: root.modelData; here: page.here; live: page.bare && Panels.current === "" }
             }
-            Component {
-                id: cosmosComp
-                CosmosView { screen: root.modelData; here: page.here; live: page.bare && Panels.current === "" }
-            }
-            Component {
-                id: dialComp
-                DialView { screen: root.modelData; here: page.here; live: page.bare && Panels.current === "" }
-            }
-            Component {
-                id: numeralComp
-                NumeralView { screen: root.modelData; here: page.here; live: page.bare && Panels.current === "" }
-            }
-            Component {
-                id: plateComp
-                PlateView { screen: root.modelData; here: page.here; live: page.bare && Panels.current === "" }
-            }
         }
 
-        // ── Bottom-Center Matte View Switcher (ORBIT COSMOS DIAL NUMERAL PLATE WORDS) ──
+        // ── Bottom-Center Matte View Switcher (ORBIT WORDS) ──
         Rectangle {
             visible: turner.visible
             opacity: turner.opacity
             anchors.centerIn: turner
             width: turner.width + 26
             height: turner.height + 14
-            color: page.view === "cosmos" ? Theme.alpha(Theme.bg, Theme.paper ? 0.78 : 0.62) : Theme.bg
+            radius: Theme.radiusSm
+            color: Theme.bg
         }
 
         Row {

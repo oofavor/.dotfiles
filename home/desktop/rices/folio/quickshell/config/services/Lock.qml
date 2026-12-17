@@ -195,9 +195,5 @@ Singleton {
         function resume(): void {
             root.resume();
         }
-
-        function wake(): void {
-            root.wake();
-        }
     }
 }

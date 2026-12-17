@@ -102,6 +102,7 @@ Item {
                         anchors.centerIn: parent
                         width: 28
                         height: 24
+                        radius: Theme.radiusSm
                         color: Theme.accentMedium
                     }
 

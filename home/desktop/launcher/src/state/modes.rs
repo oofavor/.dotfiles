@@ -260,7 +260,6 @@ impl LauncherState {
                     target: "notifications",
                     func: "toggleDnd",
                     args: vec![],
-                    keep_open: true,
                 },
             )];
         }
@@ -382,7 +381,6 @@ impl LauncherState {
                     target: "notifications",
                     func: "clear",
                     args: vec![],
-                    keep_open: true,
                 },
             );
             item.verb = "Clear all".into();

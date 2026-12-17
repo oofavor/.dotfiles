@@ -102,7 +102,7 @@ be older. Inspect screenshots for private window titles before sharing.
 - Open Actions with Ctrl+O. Filter to zero results. Cancel a confirmation
   with Ctrl+H. Holding activation must never confirm by repeat. Verify Escape
   and Ctrl+C close immediately even in menus and password prompts.
-- Open Super+N, test Tab, Ctrl+Y and Delete. Check the unread count on exit
+- Open Super+N, test Shift+Enter, Ctrl+Y and Delete. Check the unread count on exit
   and ensure screen sharing prevents reading or acknowledging notifications.
 - Check `?flake` and existing `mode:~` favorites both open file search.
 - Pin and reorder two commands, assign an alias and try an alias conflict.

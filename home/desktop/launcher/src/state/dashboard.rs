@@ -215,7 +215,6 @@ impl LauncherState {
                     target,
                     func,
                     args: vec![],
-                    keep_open: true,
                 }
             } else {
                 ItemAction::None
@@ -238,7 +237,6 @@ impl LauncherState {
         if m.active && !self.qs.privacy {
             let media = |action| ItemAction::System {
                 action,
-                keep_open: true,
             };
             add(
                 "Previous track",
@@ -276,17 +274,17 @@ impl LauncherState {
     pub fn dashboard_step(&mut self, i: usize, delta: i32) {
         if let Some((kind, value)) = self.dashboard_level(i) {
             self.selected = i;
-            self.set_level(kind, value as i32 + delta, true);
+            self.set_level(kind, value as i32 + delta);
         }
     }
     pub fn dashboard_toggle(&mut self) {
         let action = match self.selected {
             0 if self.sys.wifi.available => SystemAction::WifiToggle,
             1 if self.sys.bluetooth.available => SystemAction::BtToggle,
-            VOLUME if self.levels.volume_available => return self.toggle_mute(false, true),
+            VOLUME if self.levels.volume_available => return self.toggle_mute(false),
             5.. => return self.activate(self.selected, false),
             _ => return,
         };
-        self.request_system_action(action, true);
+        self.request_system_action(action);
     }
 }

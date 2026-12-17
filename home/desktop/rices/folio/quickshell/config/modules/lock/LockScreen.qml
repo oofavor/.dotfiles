@@ -1,5 +1,4 @@
 import QtQuick
-import Quickshell
 import Quickshell.Wayland
 import qs.common
 import qs.services
@@ -78,6 +77,7 @@ WlSessionLock {
             StyledText {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: Time.format("HH:mm")
+                font.family: Theme.fontSerif
                 font.italic: true
                 font.weight: Font.Normal
                 font.pixelSize: Math.min(156, parent.width * 0.31, surface.height * 0.2)

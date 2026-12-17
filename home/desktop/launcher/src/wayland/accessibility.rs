@@ -168,11 +168,6 @@ impl Surface {
                         action = state.items.get(state.selected).map(|i| i.action.clone());
                         state.primary_action_label()
                     }
-                    HitTarget::ToggleActions => "Toggle commands".into(),
-                    HitTarget::SwitchMode("") => "Switch to Search".into(),
-                    HitTarget::SwitchMode("@") => "Switch to Commands".into(),
-                    HitTarget::SwitchMode("dashboard") => "Switch to Dashboard".into(),
-                    HitTarget::SwitchMode(mode) => format!("Switch to {mode}"),
                     HitTarget::PanelBody | HitTarget::HelpBody | HitTarget::LevelBar { .. } => {
                         continue;
                     }

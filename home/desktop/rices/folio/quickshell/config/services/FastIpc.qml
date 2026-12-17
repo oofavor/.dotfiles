@@ -56,9 +56,6 @@ Singleton {
         }));
         return {
             barHidden: FolioState.barHidden,
-            view: FolioState.view,
-            themeId: Theme.currentThemeId,
-            themeName: Theme.currentThemeName,
             colour: Theme.colour,
             privacy: Privacy.screen,
             battery: Battery.status,
@@ -75,7 +72,6 @@ Singleton {
                 available: BluetoothService.available,
                 enabled: BluetoothService.enabled,
                 starting: BluetoothService.starting,
-                label: BluetoothService.label,
                 icon: BluetoothService.icon,
                 powerError: BluetoothService.powerError,
                 devices: btDevices
@@ -132,28 +128,17 @@ Singleton {
             if (fn === "toggle") Panels.toggle(a0, a1);
             else if (fn === "open") Panels.open(a0, a1);
             else if (fn === "close") Panels.close();
-            else if (fn === "launcher") {
-                if (Panels.current === "launcher") Panels.launcherRequested(a0);
-                else { Panels.launcherPrefix = a0; Panels.open("launcher", ""); }
-            }
+            else if (fn === "launcher") Panels.openLauncher(a0);
             return "ok";
         case "bar":
             if (fn === "toggle") FolioState.setBarHidden(!FolioState.barHidden);
-            else if (fn === "show") FolioState.setBarHidden(false);
-            else if (fn === "hide") FolioState.setBarHidden(true);
             return "ok";
         case "folio":
-            if (fn === "nextView") FolioState.stepView(1);
-            else if (fn === "prevView") FolioState.stepView(-1);
-            else if (fn === "setView") FolioState.show(a0);
-            else if (fn === "togglePaper") Theme.togglePaper();
-            else if (fn === "toggleKeys") Panels.toggle("keys", "");
-            else if (fn === "toggleBar") FolioState.setBarHidden(!FolioState.barHidden);
+            if (fn === "setView") FolioState.show(a0);
             return "ok";
         case "brightness":
             if (fn === "increment") Brightness.step(0.05);
             else if (fn === "decrement") Brightness.step(-0.05);
-            else if (fn === "set") Brightness.set((parseFloat(a0) || 50) / 100);
             return "ok";
         case "notifications":
             if (fn === "toggleDnd") Notifs.toggleDnd();
@@ -185,14 +170,11 @@ Singleton {
                 if (k === "silent" || k === "power-saver" || k === "saver") PowerMode.set(PowerProfile.PowerSaver);
                 else if (k === "balanced" || k === "bal") PowerMode.set(PowerProfile.Balanced);
                 else if (k === "performance" || k === "perf") PowerMode.set(PowerProfile.Performance);
-            } else if (fn === "cycle") PowerMode.cycle();
-            else if (fn === "toggle") PowerMode.toggleSilentPerformance();
+            }
             return "ok";
         }
         case "theme":
-            if (fn === "reload") Theme.reload();
-            else if (fn === "toggle") Theme.togglePaper();
-            else if (fn === "set") Theme.setScheme(a0);
+            if (fn === "set") Theme.setScheme(a0);
             else if (fn === "toggleColour") Theme.colour = !Theme.colour;
             return "ok";
         case "audio":
@@ -237,16 +219,6 @@ Singleton {
                     else dev.connect();
                 }
             }
-            return "ok";
-        case "lock":
-            if (fn === "lock") Lock.lock();
-            else if (fn === "wake") Lock.wake();
-            return "ok";
-        case "recorder":
-            if (fn === "started") { Recorder.startedAt = Date.now(); Recorder.active = true; }
-            else if (fn === "stopped") Recorder.active = false;
-            else if (fn === "replayStarted") Recorder.replayActive = true;
-            else if (fn === "replayStopped") Recorder.replayActive = false;
             return "ok";
         default:
             return "err:unknown-target";

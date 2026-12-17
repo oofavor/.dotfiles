@@ -1,10 +1,9 @@
 import QtQuick
 import qs.common
 import qs.services
-import qs.widgets
 
-// Far-right editorial clock + unread/quiet links.
-// Left-click: dashboard · Shift-click: calendar · Right-click: toggle quiet (DND) · Middle-click: toggle Mono/Paper.
+// Far-right clock + unread/quiet links.
+// Left-click: calendar · Right-click: toggle quiet (DND) · Middle-click: toggle dark/Paper.
 Row {
     id: root
 
@@ -16,20 +15,18 @@ Row {
         anchors.verticalCenter: parent.verticalCenter
         link: true
         lit: true
-        active: Panels.inDashboard && Panels.output === root.screenName
+        active: Panels.isOpenOn("calendar", root.screenName)
         activeColor: Theme.barFocus
         text: Time.format("HH:mm")
-        tooltip: Time.format("dddd, d MMMM") + " · Shift-click calendar · Right-click quiet mode"
+        tooltip: Time.format("dddd, d MMMM") + "\nClick for calendar · Right-click for quiet mode"
         acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
         onPressed: mouse => {
             if (mouse.button === Qt.RightButton)
                 Notifs.toggleDnd();
             else if (mouse.button === Qt.MiddleButton)
                 Theme.togglePaper();
-            else if (mouse.modifiers & Qt.ShiftModifier)
-                Panels.toggle("calendar", root.screenName);
             else
-                active ? Panels.close() : Panels.open("dashboard", root.screenName);
+                Panels.toggle("calendar", root.screenName);
         }
     }
 
@@ -50,11 +47,10 @@ Row {
         readonly property int unread: Notifs.unread.length
         readonly property string count: unread ? String(unread).padStart(2, "0") : ""
         link: true
-        activeColor: Theme.barFocus
-        color: active || hovered || activeFocus ? Theme.barFocus : unread && !Notifs.dnd ? Theme.barActivity : Theme.dim
+        color: hovered || activeFocus ? Theme.barFocus : unread && !Notifs.dnd ? Theme.barActivity : Theme.dim
         text: "[" + (Notifs.dnd ? "/" + count : count || "–") + "]"
-        tooltip: "Notifications · " + unread + " unread" + (Notifs.dnd ? " · Do not disturb" : "")
-            + (Notifs.focusSeconds ? " · Focusing" : " · Ctrl-click for 25 min focus")
+        tooltip: unread + (unread === 1 ? " unread notification" : " unread notifications") + (Notifs.dnd ? " · Do not disturb" : "")
+            + (Notifs.focusSeconds ? "\nFocus active" : "\nCtrl-click to focus for 25 min")
         Accessible.name: tooltip
         onPressed: mouse => {
             if (mouse.modifiers & Qt.ControlModifier) Notifs.toggleFocus();

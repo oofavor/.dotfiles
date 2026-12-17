@@ -496,7 +496,6 @@ impl LauncherState {
                 rows.push(Choice::copy("Copy level", &format!("{value}%")));
             }
             ItemAction::SetLevel { value, .. } => {
-                rows.push(alternate("Apply and keep open", "check"));
                 rows.push(Choice::copy("Copy level", &format!("{value}%")));
             }
             ItemAction::QsCall { .. } | ItemAction::System { .. } if !item.prefix.is_empty() => {
@@ -693,15 +692,13 @@ impl LauncherState {
             Operation::Fullscreen(id) => {
                 self.niri
                     .send_request(serde_json::json!({"Action":{"FullscreenWindow":{"id":id}}}));
-                self.close();
             }
             Operation::Close(id) => {
                 self.niri
                     .send_request(serde_json::json!({"Action":{"CloseWindow":{"id":id}}}));
-                self.close();
             }
             Operation::SetLevel(kind, pct) => {
-                self.set_level(kind, pct as i32, true);
+                self.set_level(kind, pct as i32);
             }
         }
     }
