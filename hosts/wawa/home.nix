@@ -8,7 +8,6 @@
   ];
 
   ofavor.desktop.enable = true;
-  ofavor.desktop.notifications.rustOverlay.enable = true;
   ofavor.games.osu.enable = true;
   ofavor.games.prism.enable = true;
   ofavor.dev.android.enable = true;

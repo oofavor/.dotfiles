@@ -133,6 +133,8 @@ Singleton {
         case "bar":
             if (fn === "toggle") FolioState.setBarHidden(!FolioState.barHidden);
             return "ok";
+        case "timers":
+            return Timers.dispatch(fn, args) ? "ok" : "err:timer";
         case "folio":
             if (fn === "setView") FolioState.show(a0);
             return "ok";
@@ -151,7 +153,7 @@ Singleton {
                 const nid = parseInt(a0);
                 const n = Notifs.history.find(x => x.id === nid);
                 if (n && !Privacy.screen) {
-                    if (fn === "dismiss") n.dismiss();
+                    if (fn === "dismiss") Notifs.dismiss(n);
                     else if (fn === "open") Notifs.activate(n);
                     else if (fn === "invoke") {
                         const act = (n.actions ?? []).find(x => x.identifier === a1);

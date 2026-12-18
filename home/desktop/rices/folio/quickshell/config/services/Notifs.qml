@@ -16,8 +16,11 @@ Singleton {
     // QObjects can't take ad-hoc properties, so arrival times live here by id.
     property var receivedAt: ({})
 
-    readonly property var history: server.trackedNotifications.values.slice().reverse()
-    readonly property int count: server.trackedNotifications.values.length
+    property alias settings: storage
+    NotificationState { id: storage; owner: root }
+    onUnreadChanged: storage.schedule()
+    readonly property var history: server.trackedNotifications.values.slice().reverse().concat(storage.archive)
+    readonly property int count: history.length
     readonly property bool previewsSuppressed: dnd || focusSeconds > 0 || Privacy.screen
         || Lock.locked || Lock.sleeping || Panels.current !== ""
 
@@ -49,7 +52,13 @@ Singleton {
         dnd = !dnd;
     }
 
+    function dismiss(n) {
+        if (n.archived) storage.forget(n);
+        else n.dismiss();
+    }
+
     function clearAll() {
+        for (const n of storage.archive.slice()) storage.forget(n);
         for (const n of server.trackedNotifications.values.slice())
             n.dismiss();
     }
@@ -97,12 +106,12 @@ Singleton {
         const onClosed = () => {
             closed = true;
         };
-        n.closed.connect(onClosed);
+        if (!n.archived) n.closed.connect(onClosed);
 
         if (defaultAction)
             defaultAction.invoke();
 
-        if (!closed) {
+        if (!closed && !n.archived) {
             n.closed.disconnect(onClosed);
             n.dismiss();
         }
@@ -172,17 +181,24 @@ Singleton {
         bodyImagesSupported: false
         actionsSupported: true
         imageSupported: true
+        inlineReplySupported: true
 
         onNotification: n => {
             n.tracked = true;
+            const fresh = !(n.id in root.receivedAt);
             root.receivedAt[n.id] = Date.now();
             if (!root.unread.includes(n.id))
                 root.unread = [...root.unread, n.id];
-            if (!n.lastGeneration) root.arrived(n);
+            storage.schedule();
+            if (!n.lastGeneration && !storage.reminders[n.id] && storage.rule(n).preview) {
+                root.arrived(n);
+                if (fresh) storage.play(n);
+            }
             const noticeId = n.id;
             n.closed.connect(() => {
                 root.unread = root.unread.filter(id => id !== noticeId);
                 delete root.receivedAt[noticeId];
+                storage.cancel(noticeId);
             });
         }
     }
@@ -190,6 +206,16 @@ Singleton {
     IpcHandler {
         target: "notifications"
 
+        function muted(): string {
+            return Object.keys(storage.rules).filter(k => !storage.rules[k].preview).map(k => k.slice(4)).join("\n");
+        }
+        function unmuteAll(): void {
+            for (const key of Object.keys(storage.rules))
+                if (!storage.rules[key].preview) storage.configure(key.slice(4), "preview", true);
+        }
+        function configure(app: string, setting: string, value: int): void {
+            storage.configure(app, setting, value);
+        }
         function toggleDnd(): void {
             root.toggleDnd();
         }

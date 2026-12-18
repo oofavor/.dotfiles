@@ -28,8 +28,6 @@ let
         readonly property string internalOutput: "eDP-1"
         // Brightness ceiling on unplug (modules/power/BatteryBrightness.qml); ~0.04 W per percent.
         readonly property real batteryBrightnessCap: 0.35
-        // Optional Rust Obsidian glass notification overlay (services/NotifyBridge.qml).
-        readonly property bool rustNotifyOverlay: ${lib.boolToString config.ofavor.desktop.notifications.rustOverlay.enable}
     }
   '';
 in

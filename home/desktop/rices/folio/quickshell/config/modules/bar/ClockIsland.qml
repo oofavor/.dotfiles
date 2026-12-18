@@ -13,6 +13,14 @@ Row {
 
     BarText {
         anchors.verticalCenter: parent.verticalCenter
+        visible: Timers.remaining > 0
+        color: Theme.barActivity
+        text: "· " + Timers.countdown
+        Accessible.name: "Next timer: " + Timers.countdown
+    }
+
+    BarText {
+        anchors.verticalCenter: parent.verticalCenter
         link: true
         lit: true
         active: Panels.isOpenOn("calendar", root.screenName)

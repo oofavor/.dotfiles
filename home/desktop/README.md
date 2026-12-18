@@ -15,14 +15,31 @@ Use `Mod+Ctrl+T` to choose a palette. All palettes use a 1 px window border,
 
 Use `@tms` or `Mod+Ctrl+O` to search tmux sessions, `~/.dotfiles` and folders
 in `~/projects`. Enter focuses a matching Ghostty window when it can be
-identified, or opens a client on Code. Shift+Enter opens a client here.
-Use `@ssh` or `Mod+Ctrl+S` to search SSH hosts and Tailscale peers. Enter connects and Shift+Enter copies the host.
+identified, or opens a client on Code. Use `Ctrl+O` → Open on this workspace to open a client here.
+Use `@ssh` or `Mod+Ctrl+S` to search SSH hosts and Tailscale peers. Enter connects and `Ctrl+O` offers copy options.
 
 Ctrl-click the bracketed count or search for “focus mode” to hide the bar for 25 minutes. Search again to end early.
 `Mod+Ctrl+B` reveals the bar without stopping the timer. A manually hidden
 bar stays hidden when the timer ends.
 
 The default fallback palette ("Soft Graphite") is defined in `modules/desktop/stylix.nix`.
+
+## Timers and sessions
+
+In `Super+Space`, type `timer 15m tea` (seconds, minutes or hours, up to 24h)
+or `remind 17:00 meeting` (next local occurrence). The bar shows the next
+deadline without its label. `timer cancel` asks before removing the next item.
+Timers survive shell reloads in `$XDG_RUNTIME_DIR/folio-timers.json`, not reboots.
+Completion uses normal Folio notifications and respects Do Not Disturb.
+
+`session save work` saves a named preset after confirmation. `session work`
+opens missing apps, moves one window per supported app to its saved named
+workspace and restores focus. It doesn't close other apps or restore documents,
+terminal contents or exact window geometry. Names use letters, digits, `_` or `-`.
+Niri login restores the last nonempty snapshot automatically; first login opens
+Ghostty, Zen and Throne. Snapshots under `$XDG_STATE_HOME/folio-sessions`
+(default `~/.local/state/folio-sessions`) contain only app IDs, slots and focus.
+See `niri/session.py` for the supported apps and their launchers.
 
 ## Folio Dashboard
 
@@ -170,7 +187,8 @@ for architecture and checks.
 Folio uses the active palette and requests background blur inside the rounded
 launcher panel. Niri disables Xray for `folio-launcher` so the blur samples
 the windows beneath it. Without compositor blur, the panel becomes nearly opaque.
-Search keeps a fixed size as results change. Previews split the panel without widening it.
+Search keeps a fixed size as results change.
+Results fade near the footer when there’s more to scroll. Previews split the panel without widening it.
 Home and the connector list show section headings until you start typing.
 Files, themes, clipboard entries and notifications show previews by default when
 space permits. Use `Alt+P` to toggle them or `Ctrl+/` to find shortcuts.
@@ -236,16 +254,21 @@ Click the bracketed count, press `Super+N` or enter `@n ` to open the launcher
 inbox. Up to three previews stack at the top right of the focused screen.
 Messages from the same app and conversation (or matching title if no thread
 hint is available) share a card showing the latest message and a count.
-Each card stays for 5 seconds (10 for urgent alerts). Hover to keep it visible.
-Click to run the latest message’s default action or open the inbox. Right-click or use × to hide the preview
-without marking it read. Do Not Disturb, focus mode, screen sharing, the lock
+Each stack stays for 5 seconds (10 for urgent alerts). Hover to pause its timer,
+expand long messages and browse the conversation. The newest message stays
+pinned above scrollable, full-width older messages. The group grows up to 45%
+of the screen height, with a fade when more messages remain below.
+Click a message to open it, or use × or right-click to hide
+the stack without marking it read. Apps can update progress in place with a
+numeric `value` hint and a replacement ID. Previews respect reduced motion.
+Do Not Disturb, focus mode, screen sharing, the lock
 screen and open shell panels suppress previews, including urgent ones.
 Leaving the inbox marks the loaded
 notifications read. Screen sharing hides notification content, window titles,
 lyrics and clipboard entries. Shared app windows remain visible.
 
 Search by sender or message with `@notifications `. Try `@n unread` to filter.
-Enter opens a notification, `Shift+Enter` lists actions, Delete dismisses and `Ctrl+Y`
+Enter opens a notification, `Ctrl+O` lists actions, Delete dismisses and `Ctrl+Y`
 copies the text. Copying keeps the launcher open and shows **Copy complete**
 when the clipboard is updated. `@n clear` asks for confirmation. `@n dnd` toggles Do Not
 Disturb, indicated by a slash in the bar count.
@@ -257,30 +280,43 @@ Clipboard search shows local image thumbnails, hex swatches, link domains and co
 
 Click the battery to open `@power` in the launcher (right-click cycles power profiles, middle-click toggles Awake, scroll adjusts brightness). Hover the battery for status and watts. The top bar shows `AWAKE` while idle sleep is inhibited.
 Click the clock to open the calendar under the clock (right-click toggles Do Not Disturb, middle-click toggles Paper/dark), then use `←` / `→` to change months and `Home` for today. `Esc` closes the calendar directly.
-Empty workspaces render either `Orbit` or `Words` (with live synced lyrics when media is playing).
-In search, Enter focuses a matching window. Shift+Enter launches its app
+Empty workspaces default to `Contours`. Search for `Orbit view`, `Words view` (with synced lyrics), or `Contours view` to switch. Contours stay still on battery, on the lock screen and with reduced motion.
+In search, Enter focuses a matching window. Use `Ctrl+O` to launch another instance
 when a desktop entry is available. Use `;` for clipboard, `:` for emoji,
 `@tms` for projects, `@ssh` for hosts, `=` for math, `+` for notes and `>` for shell commands.
 
-## Notification overlay (`folio-notify`)
+## Notification previews
 
-Transient notification previews use Quickshell QML by default. To enable the optional
-Rust Obsidian glass overlay (`folio-notify`), set in Home Manager:
+Quickshell owns both the inbox and the previews. `services/Notifs.qml` tracks
+notifications; `modules/osd/NotificationPopup.qml` groups them and manages expiry;
+`NotificationCard.qml` draws each card. Niri applies blur to the card regions and
+excludes the `qs-notification` layer from screencasts. No separate daemon is needed.
 
-```nix
-ofavor.desktop.notifications.rustOverlay.enable = true;
+Cards lean toward the pointer and settle back on leave. Plain alerts have no
+hover toolbar. Only app-provided actions and inline replies add a button row.
+Drag right or right-click to hide without marking read. **Reply** appears for apps providing native inline replies; Enter
+sends and Escape cancels. App images and local player art can expand on hover.
+Folio does not download remote artwork. Sounds are off by default.
+
+The local inbox saves up to 100 text entries for seven days under Quickshell's
+private `notifications` state directory. Storage is plaintext, not encrypted.
+Transient alerts and those marked `x-folio-private` are skipped. Restored entries
+have no live actions, images or reply drafts. Use `@n clear` to erase history.
+Use `quickshell ipc call notifications configure APP_KEY SETTING VALUE` with the
+lowercase desktop entry or app name. `sound` accepts 0 (off), 1 (message), 2 (bell)
+or 3 (complete); `save` and `preview` accept 0 or 1.
+`quickshell ipc call notifications muted` lists muted app keys. To restore one,
+run `quickshell ipc call notifications configure APP_KEY preview 1` or use
+`quickshell ipc call notifications unmuteAll` to restore them all.
+
+To test the stack, close any open panels, turn off Do Not Disturb, then run:
+
+```sh
+notify-send -a Folio Alice 'First message'
+notify-send -a Folio Alice 'Second message'
+notify-send -a Folio Alice 'Third message'
+notify-send -a Folio Bob 'Separate conversation'
 ```
-
-This installs `folio-notify`, starts `folio-notify.service` with `graphical-session.target`,
-and enables Folio's private Unix socket preview bridge (`$XDG_RUNTIME_DIR/folio-notify/bridge.sock`).
-Quickshell remains the sole `org.freedesktop.Notifications` daemon and inbox owner.
-Hovering a stacked card fans out up to two previous messages in the conversation so you can
-read or click them directly; right-clicking hides the deck locally without marking it read.
-
-**Disable / rollback:** run `systemctl --user stop folio-notify.service` to drop transient
-Rust decks and return future arrivals immediately to QML popups with no history replay,
-then set `ofavor.desktop.notifications.rustOverlay.enable = false;` (or remove the line)
-and rebuild.
 
 IPC from scripts: `quickshell ipc call panels toggle <calendar|power|keys|launcher|notices|wifi|bluetooth|audio|refresh|power_mode>`,
 `quickshell ipc call panels launcher "<prefix>"` (spawns `folio-launcher` in a mode, e.g. `;` clipboard),
