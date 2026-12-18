@@ -4,7 +4,6 @@ import qs.common
 import qs.services
 import qs.widgets
 
-// Authentic Folio LockFace (exact seg6/dotfiles aesthetic + native PAM & fingerprint auth).
 WlSessionLock {
     id: root
 
@@ -16,23 +15,10 @@ WlSessionLock {
 
         color: Theme.bg
 
-        // Live dithered sky-time landscape at the bottom half (exact seg6 LockFace!).
-        Picture {
+        Contours {
             anchors.fill: parent
-            now: Time.now
-            live: root.locked
-        }
-
-        Rectangle {
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: Math.round(parent.height * 0.52)
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: Theme.bg }
-                GradientStop { position: 0.62; color: Theme.alpha(Theme.bg, 0.93) }
-                GradientStop { position: 1.0; color: "transparent" }
-            }
+            live: false
+            opacity: 0.7
         }
 
         MouseArea {
@@ -63,28 +49,26 @@ WlSessionLock {
         }
 
         Column {
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: Math.max(50, Math.round((parent.height - height) * 0.33))
-            width: Math.min(760, parent.width - 40)
-            spacing: 12
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            anchors.margins: Math.round(Math.min(surface.width, surface.height) * 0.08)
+            width: Math.min(540, surface.width * 0.84)
+            spacing: 6
 
             Small {
-                anchors.horizontalCenter: parent.horizontalCenter
                 text: Time.format("dddd, d MMMM")
                 color: Theme.accent
             }
 
             StyledText {
-                anchors.horizontalCenter: parent.horizontalCenter
                 text: Time.format("HH:mm")
-                font.family: Theme.fontSerif
-                font.italic: true
-                font.weight: Font.Normal
-                font.pixelSize: Math.min(156, parent.width * 0.31, surface.height * 0.2)
+                font.family: Theme.fontMono
+                font.weight: Font.Medium
+                font.pixelSize: Math.min(92, parent.width * 0.28, surface.height * 0.16)
             }
 
             Row {
-                anchors.horizontalCenter: parent.horizontalCenter
+                opacity: input.text.length > 0 || Lock.checking ? 1 : 0
                 height: 22
                 spacing: 6
 
@@ -128,19 +112,17 @@ WlSessionLock {
             }
 
             Text {
-                anchors.horizontalCenter: parent.horizontalCenter
                 width: parent.width
-                horizontalAlignment: Text.AlignHCenter
+                horizontalAlignment: Text.AlignLeft
                 wrapMode: Text.Wrap
-                text: Lock.checking ? "Checking."
+                textFormat: Text.PlainText
+                text: Lock.checking ? "Checking…"
                     : Lock.status !== "" ? Lock.status
-                    : Lock.fingerprint === "waiting" ? "Touch the sensor, or type your password."
                     : Lock.fingerprint === "retry" ? "Not recognized, try again."
-                    : "Type your password, then ↵."
+                    : input.text.length ? "Enter to unlock · Esc to clear" : " "
                 color: Lock.status !== "" || Lock.fingerprint === "retry" ? Theme.barAlert : Theme.dim
-                font.family: Theme.fontSerif
-                font.pixelSize: 19
-                font.italic: true
+                font.family: Theme.fontMono
+                font.pixelSize: Theme.fontTechnical
                 renderType: Text.NativeRendering
             }
         }

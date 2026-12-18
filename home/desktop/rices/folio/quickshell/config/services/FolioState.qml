@@ -11,8 +11,8 @@ import "../common/Logic.js" as Logic
 Singleton {
     id: root
 
-    readonly property var views: ["orbit", "words"]
-    property string view: "words"
+    readonly property var views: ["contours", "orbit", "words"]
+    property string view: "contours"
     property bool manuallyHidden: false
     property bool focusHidden: false
     readonly property bool barHidden: manuallyHidden || focusHidden

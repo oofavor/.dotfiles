@@ -6,7 +6,7 @@ import qs.services
 import qs.widgets
 import "../../common/Logic.js" as Logic
 
-// Living Folio empty-desk canvas (Orbit / Words) + clean matte overview backdrop.
+// Living Folio empty-desk canvas (Contours / Orbit / Words) + clean matte overview backdrop.
 // Automatically pauses shaders (0% GPU/CPU) whenever any tiled window occupies the active workspace.
 Scope {
     id: root
@@ -36,6 +36,14 @@ Scope {
         color: Theme.bg
         WlrLayershell.layer: WlrLayer.Background
         WlrLayershell.namespace: "qs-wallpaper"
+
+        Loader {
+            anchors.fill: parent
+            active: page.bare && page.view === "contours"
+            sourceComponent: Contours {
+                live: Panels.current === "" && !Lock.locked && !Niri.overviewOpen
+            }
+        }
 
         // ── WORDS view: undulating dithered waves + spoken headline / live synced lyrics ──
         Picture {
@@ -70,8 +78,8 @@ Scope {
         MouseArea {
             id: pointer
             anchors.fill: parent
-            enabled: page.worded
-            hoverEnabled: true
+            enabled: page.worded || page.view === "contours"
+            hoverEnabled: page.worded
             onPositionChanged: wind.disturb()
             onClicked: Panels.open("launcher", root.modelData.name)
         }
