@@ -1,9 +1,9 @@
 use super::DaemonApp;
-use crate::motion::Motion;
+use crate::motion::{ListScroll, Motion};
 use crate::qs_ipc;
 use crate::render::{
     CORNER_RADIUS, HitMap, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout, compute_layout,
-    copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888, max_rows, sheet_top,
+    copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888, layout_at, sheet_top,
 };
 use smithay_client_toolkit::compositor::Region;
 use smithay_client_toolkit::shell::WaylandSurface;
@@ -52,6 +52,7 @@ pub(super) struct ActiveWindow {
     pub(super) effect: Option<ExtBackgroundEffectSurfaceV1>,
     pub(super) blur_bounds: Option<(i32, i32, i32, i32)>,
     pub(super) motion: Motion,
+    pub(super) scroll: Option<ListScroll>,
     pub(super) closing: Option<Instant>,
     pub(super) pending_frame: bool,
     pub(super) wake: Option<Instant>,
@@ -138,6 +139,7 @@ impl DaemonApp {
         }
         if let Some(ref mut win) = self.window {
             win.opened_at = Some(opened_at);
+            win.scroll = None;
             win.content_dirty = true;
             self.dirty = true;
             if win.configured {
@@ -193,6 +195,7 @@ impl DaemonApp {
             effect,
             blur_bounds: None,
             motion: Motion::default(),
+            scroll: None,
             closing: None,
             pending_frame: false,
             wake: None,
@@ -282,7 +285,7 @@ impl DaemonApp {
         {
             return layout.max_rows;
         }
-        max_rows(&self.state, 800)
+        compute_layout(&self.state, 1280, 800).max_rows
     }
 
     pub(super) fn redraw(&mut self) {
@@ -319,9 +322,24 @@ impl DaemonApp {
                     None,
                 )
             } else {
-                self.state
-                    .ensure_selected_visible(max_rows(&self.state, full_h));
-                let layout = compute_layout(&self.state, win.width, full_h);
+                let (pixels, scrolling) = win.scroll.as_ref().map_or((None, false), |scroll| {
+                    let (y, moving) = scroll.sample(t_start);
+                    (Some(y), moving)
+                });
+                let layout = layout_at(&self.state, win.width, full_h, pixels);
+                if pixels.is_some() && win.last_layout.as_ref().is_none_or(|old| {
+                    old.scroll_y != layout.scroll_y || old.first_full != layout.first_full
+                        || old.visible_rows != layout.visible_rows
+                }) {
+                    self.state.follow_viewport(layout.first_full, layout.visible_rows);
+                    win.content_dirty = true;
+                }
+                if !self.state.show_help && !self.state.dashboard() && self.state.panel.is_none()
+                    && self.state.pending_network.is_none() && !self.state.items.is_empty()
+                {
+                    self.state.viewport_y = Some(layout.scroll_y);
+                    self.state.scroll_offset = layout.first_full;
+                }
                 if let Some(panel) = &mut self.state.panel {
                     panel.first_visible = panel.viewport_start(layout.panel_capacity());
                 }
@@ -337,9 +355,10 @@ impl DaemonApp {
                 let position = layout
                     .row_y(self.state.selected, self.state.active_row_height() as f32)
                     .unwrap_or_default();
-                let frame = win
+                let mut frame = win
                     .motion
                     .frame(t_start, &self.state, position, self.reduced);
+                if pixels.is_some() { frame.selection = 0.; }
                 win.lift = frame.lift;
                 win.opacity = frame.opacity;
 
@@ -390,7 +409,7 @@ impl DaemonApp {
 
                 (
                     layout,
-                    frame.moving,
+                    frame.moving || scrolling,
                     frame.pulse,
                     frame.opacity,
                     frame.lift,
@@ -549,5 +568,6 @@ impl DaemonApp {
                 );
             }
         }
+        self.flush_async_requests();
     }
 }

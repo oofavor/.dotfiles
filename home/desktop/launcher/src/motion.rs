@@ -10,6 +10,27 @@ fn ease_quad(elapsed: f32, duration: f32) -> f32 {
     1. - (1. - (elapsed / duration).clamp(0., 1.)).powi(2)
 }
 
+// Accumulate wheel ticks against the destination, but follow finger deltas
+// directly (including any kinetic scroll already supplied by the compositor).
+pub struct ListScroll {
+    from: f32,
+    target: f32,
+    start: Instant,
+}
+
+impl ListScroll {
+    pub fn retarget(previous: Option<&Self>, current: f32, delta: f32, limit: f32, smooth: bool, now: Instant) -> Self {
+        let base = previous.map_or(current, |s| s.target);
+        let target = (base + delta).clamp(0., limit);
+        Self { from: if smooth { current } else { target }, target, start: now }
+    }
+
+    pub fn sample(&self, now: Instant) -> (f32, bool) {
+        let t = ease(now.duration_since(self.start).as_secs_f32(), 0.145);
+        (self.from + (self.target - self.from) * t, t < 1. && self.from != self.target)
+    }
+}
+
 #[derive(Default)]
 struct Slide {
     from: f32,

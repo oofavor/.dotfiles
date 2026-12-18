@@ -1,6 +1,6 @@
 use super::Renderer;
 use super::layout::{
-    DisplayEntry, FIRST_HEADER_H, HitMap, HitTarget, INPUT_H, LIST_TOP_PAD, LogicalRect,
+    DisplayEntry, FIRST_HEADER_H, FOOTER_FADE, LIST_BOTTOM_PAD, HitMap, HitTarget, INPUT_H, LIST_TOP_PAD, LogicalRect,
     SHADOW_PAD_TOP, SHADOW_PAD_X, SUB_HEADER_H, SheetLayout,
 };
 use super::primitives::{
@@ -54,19 +54,45 @@ impl Renderer {
                     true,
                 );
             }
-        } else if layout.visible_rows > 0 {
+        } else if !layout.entries.is_empty() {
             y += LIST_TOP_PAD as f32;
             let body_start_y = y;
             let row_h = state.active_row_height() as f32;
             let is_answer = state.calculator_answer();
             let uniform_kind = state.items.iter().all(|row| row.kind == state.items[0].kind);
-            let has_scroll = state.items.len() > layout.max_rows;
+            let has_scroll = layout.scroll_limit > 0.;
+            let bottom = oy + (layout.footer_y - 1 - LIST_BOTTOM_PAD) as f32;
+            let list_h = bottom - body_start_y;
+            let first_hit = hits.targets.len();
+            // Rows draw directly into the sheet. Save just the edge strips so the
+            // clip and fade include icons, text and pills without tinting the glass.
+            let stride = pixmap.width() as usize * 4;
+            let row_top = body_start_y + layout.sticky_header.map_or(0., |(_, h)| h);
+            let top_px = (row_top * scale).round() as usize;
+            let end_px = (bottom * scale).round() as usize;
+            let fade_px = if layout.scroll_y < layout.scroll_limit {
+                (FOOTER_FADE.min(list_h) * scale).round() as usize
+            } else { 0 };
+            let fade_start = end_px.saturating_sub(fade_px);
+            let saved = has_scroll.then(|| (
+                pixmap.data()[..top_px * stride].to_vec(),
+                pixmap.data()[fade_start * stride..].to_vec(),
+            ));
+            y += layout.content_offset;
             let content_a = frame.content_alpha.clamp(0.0, 1.0);
             let sel_content_a = content_a;
             let panel_open = state.panel.is_some();
             // Keep selection pill right edge identical across scrolled and unscrolled views.
             let pill_x = ox + 8.0;
             let pill_w = list_w - 22.0;
+
+            let draw_heading = |renderer: &mut Self, pm: &mut Pixmap, title: &str, label_y: f32| {
+                renderer.draw_text(
+                    pm, scale, title, &sans, 12.0, Weight::SEMIBOLD, Style::Normal, None,
+                    t.dim.mix(t.fg, 0.36).alpha(content_a), ox + frame.offset + 18.,
+                    label_y, list_w - 36., true,
+                );
+            };
 
             // Paint below all labels so the moving highlight never covers adjacent text.
             if !panel_open
@@ -138,21 +164,7 @@ impl Renderer {
                             // Clear ~2:1 top/bottom proximity binds each heading to its own rows.
                             y + hh - 16.5
                         };
-                        self.draw_text(
-                            pixmap,
-                            scale,
-                            title,
-                            &sans,
-                            12.0,
-                            Weight::SEMIBOLD,
-                            Style::Normal,
-                            None,
-                            t.dim.mix(t.fg, 0.36).alpha(content_a),
-                            ox + 18.,
-                            label_y,
-                            list_w - 36.,
-                            true,
-                        );
+                        draw_heading(self, pixmap, title, label_y);
                         y += hh;
                     }
                     DisplayEntry::Row(item_idx) => {
@@ -226,7 +238,26 @@ impl Renderer {
                 }
             }
 
-            let list_h = y - body_start_y;
+            if let Some((above, below)) = saved {
+                let pixels = pixmap.data_mut();
+                pixels[..above.len()].copy_from_slice(&above);
+                pixels[end_px * stride..].copy_from_slice(&below[fade_px * stride..]);
+                for (line, row) in pixels[fade_start * stride..end_px * stride].chunks_exact_mut(stride).enumerate() {
+                    let t = (line + 1) as f32 / fade_px as f32;
+                    let weight = (t * t * (3. - 2. * t) * 256.).round() as u32;
+                    for (dst, &bg) in row.iter_mut().zip(&below[line * stride..]) {
+                        *dst = ((*dst as u32 * (256 - weight) + bg as u32 * weight) >> 8) as u8;
+                    }
+                }
+                if let Some((title, _)) = layout.sticky_header {
+                    draw_heading(self, pixmap, title, row_top - 17.);
+                }
+                for (rect, _) in &mut hits.targets[first_hit..] {
+                    let end = (rect.y + rect.h).min(bottom);
+                    rect.y = rect.y.max(row_top);
+                    rect.h = (end - rect.y).max(0.);
+                }
+            }
             hits.list_rect = Some(LogicalRect {
                 x: ox + 8.0,
                 y: body_start_y,
@@ -234,19 +265,11 @@ impl Renderer {
                 h: list_h,
             });
 
-            // Thin rounded scrollbar inside the list pane (hidden while Action Panel is open).
             if has_scroll && !panel_open {
-                let total = state.items.len() as f32;
-                let vis = layout.max_rows as f32;
                 let track_top = body_start_y + 6.0;
                 let track_h = (list_h - 6.0).max(24.0);
-                let thumb_h = (track_h * (vis / total)).max(22.0);
-                let max_off = (state.items.len() - layout.max_rows) as f32;
-                let frac = if max_off > 0.0 {
-                    (state.scroll_offset as f32) / max_off
-                } else {
-                    0.0
-                };
+                let thumb_h = (track_h * list_h / (list_h + layout.scroll_limit)).max(22.0);
+                let frac = layout.scroll_y / layout.scroll_limit;
                 let thumb_y = track_top + frac * (track_h - thumb_h);
                 let thumb_col = if t.is_light {
                     Rgba::new(0, 0, 0, 48)
@@ -810,7 +833,7 @@ impl Renderer {
 
             let subtitle = if is_danger {
                 if state.armed == "Delete" {
-                    "Press Shift+Enter again to delete".to_string()
+                    "Press Enter to confirm deletion".to_string()
                 } else {
                     "Press Enter again to confirm".to_string()
                 }

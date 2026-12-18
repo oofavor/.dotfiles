@@ -133,6 +133,8 @@ pub struct LauncherState {
     pub items: Vec<LauncherItem>,
     pub selected: usize,
     pub scroll_offset: usize,
+    // Last rendered position, including partial rows and section headings.
+    pub viewport_y: Option<f32>,
     pub hovered_row: Option<usize>,
     pub hovered_back: bool,
     pub hovered_clear: bool,
@@ -254,6 +256,7 @@ impl LauncherState {
             items: Vec::new(),
             selected: 0,
             scroll_offset: 0,
+            viewport_y: None,
             hovered_row: None,
             hovered_back: false,
             hovered_clear: false,
@@ -548,6 +551,7 @@ impl LauncherState {
         if self.items.is_empty() {
             self.selected = 0;
             self.scroll_offset = 0;
+            self.viewport_y = None;
         } else {
             self.selected = self.selected.min(self.items.len() - 1);
         }

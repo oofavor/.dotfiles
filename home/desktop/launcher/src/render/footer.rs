@@ -180,7 +180,7 @@ impl Renderer {
             }
         } else {
             if state.armed == "Delete" {
-                buttons.push(("Confirm delete", "Shift+↵", HitTarget::ConfirmDelete));
+                buttons.push(("Confirm delete", "↵", HitTarget::ConfirmDelete));
             } else if !primary_display.is_empty() {
                 buttons.push((primary_display, "↵", HitTarget::ActivateSelected));
             }

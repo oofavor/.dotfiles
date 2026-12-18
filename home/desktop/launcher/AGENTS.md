@@ -46,7 +46,7 @@ for the current shortcuts, Controls aliases and development commands.
   checks. Preserve privacy filtering for clipboard entries and notifications.
 - `src/render/` computes layout, paints the sheet and records hit targets:
   - `render/mod.rs`: `Renderer`, caches, chrome surface (`ensure_chrome`) and `render_frame` orchestration.
-  - `render/layout.rs`: constants, `LogicalRect`, `HitTarget`, `HitMap`, `DisplayEntry`, `SheetLayout`, `compute_layout`, `max_rows`, `sheet_top`.
+  - `render/layout.rs`: constants, `LogicalRect`, `HitTarget`, `HitMap`, `DisplayEntry`, `SheetLayout`, `compute_layout`, `layout_at`, `sheet_top`.
   - `render/header.rs`: search input, back navigation and nested control paths.
   - `render/rows.rs`: body list pane, selection/hover pills, section headers, row icons/meta/text, level bars and scrollbar.
   - `render/footer.rs`: compact utility icons, contextual hints and action labels.
@@ -102,7 +102,7 @@ be older. Inspect screenshots for private window titles before sharing.
 - Open Actions with Ctrl+O. Filter to zero results. Cancel a confirmation
   with Ctrl+H. Holding activation must never confirm by repeat. Verify Escape
   and Ctrl+C close immediately even in menus and password prompts.
-- Open Super+N, test Shift+Enter, Ctrl+Y and Delete. Check the unread count on exit
+- Open Super+N, test Ctrl+O, Ctrl+Y and Delete. Check the unread count on exit
   and ensure screen sharing prevents reading or acknowledging notifications.
 - Check `?flake` and existing `mode:~` favorites both open file search.
 - Pin and reorder two commands, assign an alias and try an alias conflict.
@@ -111,5 +111,4 @@ be older. Inspect screenshots for private window titles before sharing.
 - Check that password input treats `j`, `q`, spaces and slashes literally.
   Never log the password. Check light and dark desktop previews and reduced motion.
   The launcher keeps its own Obsidian surface across desktop palette changes.
-  Search and Dashboard share a 760 × 492 sheet when space allows. The Commands
-  directory reserves extra height for nine controls; do not resize per result.
+  Search, Commands and Dashboard share a 760 × 492 sheet when space allows.

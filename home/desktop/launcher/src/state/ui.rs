@@ -295,7 +295,7 @@ impl LauncherState {
             ItemAction::AdjustLevel { .. } => "Alt+←→  Adjust".into(),
             ItemAction::ClipEntry { .. } if item.clip_format.is_empty() => "Ctrl+Space  Mark".into(),
             ItemAction::NoticeOp { .. } if self.action_notice.is_none() => {
-                "Shift+↵  Notice actions · Del  Dismiss".into()
+                "Del  Dismiss".into()
             }
             ItemAction::OpenFile { path, .. }
                 if self.preview_visible()
@@ -351,7 +351,7 @@ impl LauncherState {
             Mode::Clip => "Clipboard history is empty.".into(),
             Mode::Files => "No files found in home directory.".into(),
             Mode::Run => {
-                "Type a command: ↵ runs in Ghostty, Shift+↵ runs in background.".into()
+                "Type a command. Enter runs it in Ghostty. Use Ctrl+O to run it in the background.".into()
             }
             Mode::Note => format!("Type a note to append to {}.", self.cfg.note_name()),
             Mode::Calc => "Try 240 * 1.15, sqrt(144), or 100 usd to eur.".into(),
@@ -485,8 +485,8 @@ impl LauncherState {
             ("Dashboard", "Space", "Toggle switch or mute"),
             ("Dashboard", "← / →", "Adjust focused slider"),
             ("Clipboard", "Ctrl+Space", "Mark clipboard text"),
-            ("Clipboard", "Shift+↵", "Delete clipboard entry"),
-            ("Notifications", "Shift+↵", "Open notice actions"),
+            ("Clipboard", super::shortcuts::ACTIONS, "Delete clipboard entry"),
+            ("Notifications", super::shortcuts::ACTIONS, "Open notice actions"),
             ("Notifications", "Del", "Dismiss notification"),
         ];
         let current = match self.mode() {

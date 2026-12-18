@@ -11,7 +11,7 @@ mod text;
 
 pub use layout::{
     CORNER_RADIUS, MIN_PREVIEW_WIDTH, DisplayEntry, HitMap, HitTarget, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X,
-    SheetLayout, compute_layout, max_rows, sheet_top,
+    SheetLayout, compute_layout, layout_at, sheet_top,
 };
 pub use primitives::{copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888, render_full_preview};
 

@@ -55,6 +55,7 @@ impl DaemonApp {
     }
 
     fn activate_at(&mut self, target: HitTarget, pointer_x: Option<f32>) {
+        if let Some(win) = &mut self.window { win.scroll = None; }
         match target {
             HitTarget::TogglePanel => {
                 self.cancel_repeat();
@@ -251,6 +252,30 @@ impl PointerHandler for DaemonApp {
                         },
                     ..
                 } if on_sheet => {
+                    let preview = self.state.mode() == Mode::Files && self.window.as_ref()
+                        .and_then(|w| w.last_layout.as_ref()).is_some_and(|l| l.preview_w > 0
+                            && ev.position.0 >= (crate::render::SHADOW_PAD_X + l.list_w()) as f64);
+                    if !self.state.show_help && !self.state.dashboard() && self.state.panel.is_none()
+                        && self.state.pending_network.is_none() && !preview
+                    {
+                        if let Some(win) = &mut self.window
+                            && let Some(layout) = &win.last_layout
+                            && layout.scroll_limit > 0.
+                            && (absolute != 0. || discrete != 0)
+                        {
+                            let wheel = discrete != 0;
+                            let delta = if wheel { discrete as f32 * 84. } else { absolute as f32 };
+                            win.scroll = Some(crate::motion::ListScroll::retarget(
+                                win.scroll.as_ref(), layout.scroll_y, delta, layout.scroll_limit,
+                                wheel && !self.reduced, std::time::Instant::now(),
+                            ));
+                            self.state.effects.interact();
+                            self.state.hovered_row = None;
+                            self.mark_content_dirty();
+                            self.redraw();
+                        }
+                        continue;
+                    }
                     let steps = if discrete != 0 {
                         discrete as isize
                     } else {
@@ -261,7 +286,6 @@ impl PointerHandler for DaemonApp {
                     };
                     if steps != 0 {
                         self.state.effects.interact();
-                        let max_rows = self.max_visible_rows();
                         if self.state.show_help {
                             self.state.scroll_help(steps);
                         } else if self.state.dashboard() && self.state.panel.is_none() {
@@ -273,12 +297,8 @@ impl PointerHandler for DaemonApp {
                             // Unlike arrow keys, a wheel stops at the list edges.
                             let next = panel.selected.saturating_add_signed(steps);
                             panel.select(next.min(panel.len().saturating_sub(1)));
-                        } else if self.state.mode() == Mode::Files && self.window.as_ref()
-                            .and_then(|w| w.last_layout.as_ref()).is_some_and(|l| l.preview_w > 0
-                                && ev.position.0 >= (crate::render::SHADOW_PAD_X + l.list_w()) as f64) {
+                        } else if preview {
                             self.scroll_preview(steps);
-                        } else {
-                            self.state.scroll_wheel(steps, max_rows);
                         }
                         self.flush_async_requests();
                         self.mark_content_dirty();

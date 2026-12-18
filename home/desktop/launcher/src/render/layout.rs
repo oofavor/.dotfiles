@@ -12,6 +12,7 @@ pub(super) const FOOTER_H: i32 = 48;
 pub(super) const FIRST_HEADER_H: i32 = 24;
 pub(super) const SUB_HEADER_H: i32 = 25;
 pub(super) const LIST_BOTTOM_PAD: i32 = 8;
+pub(super) const FOOTER_FADE: f32 = 26.;
 pub(super) const LIST_TOP_PAD: i32 = 6;
 
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +84,11 @@ pub struct SheetLayout {
     pub surface_h: i32,
     pub max_rows: usize,
     pub visible_rows: usize,
+    pub first_full: usize,
+    pub scroll_y: f32,
+    pub scroll_limit: f32,
+    pub(super) content_offset: f32,
+    pub(crate) sticky_header: Option<(&'static str, f32)>,
     pub entries: Vec<DisplayEntry>,
     pub footer_y: i32,
 }
@@ -105,7 +111,7 @@ impl SheetLayout {
     }
 
     pub fn row_y(&self, index: usize, row_h: f32) -> Option<f32> {
-        let mut y = (SHADOW_PAD_TOP + INPUT_H + 1 + LIST_TOP_PAD) as f32;
+        let mut y = (SHADOW_PAD_TOP + INPUT_H + 1 + LIST_TOP_PAD) as f32 + self.content_offset;
         for entry in &self.entries {
             y += match entry {
                 DisplayEntry::Header { is_first: true, .. } => FIRST_HEADER_H as f32,
@@ -143,28 +149,6 @@ fn grouped(state: &LauncherState) -> bool {
     state.arg().is_empty() && (state.mode() == Mode::Search || state.controls_root())
 }
 
-fn build_display_entries(state: &LauncherState, visible_rows: usize) -> Vec<DisplayEntry> {
-    if state.pending_network.is_some() || visible_rows == 0 {
-        return Vec::new();
-    }
-    let mut entries = Vec::with_capacity(visible_rows + 3);
-    let mut last_group = None;
-    for index in state.scroll_offset..state.scroll_offset + visible_rows {
-        if grouped(state) {
-            let group = group_title(state, &state.items[index]);
-            if last_group != Some(group) {
-                entries.push(DisplayEntry::Header {
-                    title: group.into(),
-                    is_first: last_group.is_none(),
-                });
-                last_group = Some(group);
-            }
-        }
-        entries.push(DisplayEntry::Row(index));
-    }
-    entries
-}
-
 pub fn sheet_top(state: &LauncherState, height: i32) -> i32 {
     if height <= 680 {
         return (state.bar_offset() + 12).max(((height - 492) / 2).max(20));
@@ -176,10 +160,7 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
     if state.pending_network.is_some() {
         return if state.wifi_error { 48 } else { 0 };
     }
-    // Keep Home, results and Dashboard stationary. Give the Help overlay comfortable
-    // vertical breathing room for full shortcut chords, and content-fit bounded sparse views
-    // (control submenus, short Notifications inbox, short Clipboard history) so they never
-    // leave a large empty void above the footer.
+    // Keep the sheet height stable as the query changes. Keep sparse submenus compact.
     let max_body = if state.show_help {
         480
     } else if state.inbox()
@@ -214,36 +195,16 @@ fn body_height(state: &LauncherState, screen_h: i32) -> i32 {
     (screen_h - sheet_top(state, screen_h) - INPUT_H - FOOTER_H - 2 - 20).clamp(140, max_body)
 }
 
-pub fn max_rows(state: &LauncherState, screen_h: i32) -> usize {
-    let row_h = state.active_row_height();
-    let avail = body_height(state, screen_h) - LIST_TOP_PAD - LIST_BOTTOM_PAD;
-    if !grouped(state) || state.items.is_empty() {
-        return (avail / row_h).max(1) as usize;
-    }
-    let start = state.scroll_offset.min(state.items.len().saturating_sub(1));
-    let mut used = 0;
-    let mut count = 0usize;
-    let mut last_group: Option<&'static str> = None;
-    for item in &state.items[start..] {
-        let g = group_title(state, item);
-        let hdr = if last_group == Some(g) {
-            0
-        } else if last_group.is_none() {
-            FIRST_HEADER_H
-        } else {
-            SUB_HEADER_H
-        };
-        if used + hdr + row_h > avail && count > 0 {
-            break;
-        }
-        used += hdr + row_h;
-        last_group = Some(g);
-        count += 1;
-    }
-    count.max(1)
+pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> SheetLayout {
+    layout_at(state, screen_w, screen_h, None)
 }
 
-pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> SheetLayout {
+pub fn layout_at(
+    state: &LauncherState,
+    screen_w: i32,
+    screen_h: i32,
+    pixels: Option<f32>,
+) -> SheetLayout {
     let preview = state.preview_visible() && !state.show_help;
     // A preview divides the existing sheet at one consistent 50/50 split; it never resizes the surface.
     let sheet_w = (screen_w - 32).clamp(320, 760);
@@ -252,15 +213,105 @@ pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> Sh
     } else {
         0
     };
-    let max_rows = max_rows(state, screen_h);
-    let visible_rows = state
-        .items
-        .len()
-        .saturating_sub(state.scroll_offset)
-        .min(max_rows);
-    let entries = build_display_entries(state, visible_rows);
-    // Keep the surface and cached chrome stable as the result count changes.
     let body_h = body_height(state, screen_h);
+    let avail = (body_h - LIST_TOP_PAD - LIST_BOTTOM_PAD).max(0) as f32;
+    let row_h = state.active_row_height() as f32;
+    let header_height = |i: usize| if i == 0 { FIRST_HEADER_H } else { SUB_HEADER_H } as f32;
+    // Keep headings in the document so their positions determine the handoff.
+    let mut headers = Vec::new();
+    let mut height = 0.;
+    let mut previous = None;
+    let grouped = grouped(state);
+    let mut tops = Vec::with_capacity(state.items.len());
+    for (i, item) in state.items.iter().enumerate() {
+        if grouped {
+            let group = group_title(state, item);
+            if previous != Some(group) {
+                headers.push((i, height, group));
+                height += header_height(i);
+                previous = Some(group);
+            }
+        }
+        tops.push(height);
+        height += row_h;
+    }
+    let scroll_limit = (height - avail).max(0.);
+    let sticky = grouped && state.mode() == Mode::Search && !state.dashboard();
+    let start = |i: usize| {
+        let top = tops.get(i).copied().unwrap_or_default();
+        match headers.iter().rev().find(|h| h.0 <= i) {
+            Some(&(index, _, _)) if sticky => top - header_height(index),
+            Some(&(index, y, _)) if index == i => y,
+            _ => top,
+        }
+    };
+    let scroll_y = pixels
+        .unwrap_or_else(|| {
+            let selected = tops.get(state.selected).copied().unwrap_or_default();
+            // Keep the viewport still until focus reaches a boundary. Rebuilding
+            // it from the first whole row loses partial rows and heading heights.
+            let current = state.viewport_y.unwrap_or_else(|| start(state.scroll_offset));
+            let upper = start(state.selected);
+            let lower = (selected + row_h + FOOTER_FADE - avail).min(scroll_limit);
+            current.max(lower).min(upper)
+        })
+        .clamp(0., scroll_limit)
+        .round();
+    // Hand off when the last row no longer shows a readable label. Keep the
+    // incoming heading at its natural position until it reaches the top, so
+    // neither the rows nor their hit targets jump during the transition.
+    let sticky_header = if sticky && scroll_y > 0. {
+        let next = headers.partition_point(|h| h.1 <= scroll_y);
+        let (index, _, title) = headers[next - 1];
+        let h = header_height(index);
+        match headers.get(next) {
+            Some(&(i, y, incoming)) if y - scroll_y <= h + row_h * 0.5 => {
+                Some((incoming, tops[i] - scroll_y))
+            }
+            _ => Some((title, h)),
+        }
+    } else {
+        None
+    };
+    let row_top = scroll_y + sticky_header.map_or(0., |(_, h)| h);
+    let bottom = scroll_y + avail;
+    let first = tops.partition_point(|&y| y + row_h <= row_top);
+    let first_full = tops
+        .partition_point(|&y| y < row_top)
+        .min(tops.len().saturating_sub(1));
+    let full_end = tops.partition_point(|&y| y + row_h <= bottom);
+    let visible_rows = full_end.saturating_sub(first_full);
+    let max_rows = if scroll_limit == 0. {
+        (avail / row_h) as usize
+    } else {
+        visible_rows
+    }
+    .max(1);
+    let mut entries = Vec::with_capacity(max_rows + 5);
+    let mut content_offset = 0.;
+    if state.pending_network.is_none() {
+        let mut headings = headers.iter().skip_while(|h| h.0 < first).peekable();
+        for (i, &y) in tops.iter().enumerate().skip(first) {
+            let heading = headings.next_if(|h| h.0 == i).filter(|_| y > row_top);
+            let top = heading.map_or(y, |h| h.1);
+            if top >= bottom {
+                break;
+            }
+            if i == first {
+                content_offset = top - scroll_y;
+            }
+            if let Some((_, _, title)) = heading {
+                entries.push(DisplayEntry::Header {
+                    title: (*title).into(),
+                    is_first: i == 0,
+                });
+            }
+            if y >= bottom {
+                break;
+            }
+            entries.push(DisplayEntry::Row(i));
+        }
+    }
     let footer_y = if body_h == 0 {
         INPUT_H
     } else {
@@ -276,6 +327,11 @@ pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> Sh
         surface_h: sheet_h + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM,
         max_rows,
         visible_rows,
+        first_full,
+        scroll_y,
+        scroll_limit,
+        content_offset,
+        sticky_header,
         entries,
         footer_y,
     }

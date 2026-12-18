@@ -198,8 +198,7 @@ impl Surface {
                     status = if state.panel.is_some() || state.armed.is_empty() {
                         control.label.clone()
                     } else {
-                        let key = if state.armed == "Delete" { "Shift+Enter" } else { "Enter" };
-                        format!("{}. {} with {key}. Esc to cancel.", control.label, state.primary_action_label())
+                        format!("{}. {} with Enter. Esc to cancel.", control.label, state.primary_action_label())
                     };
                     edit.set_active_descendant(id);
                 }

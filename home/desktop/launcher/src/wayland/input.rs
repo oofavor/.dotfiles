@@ -14,6 +14,10 @@ impl DaemonApp {
         let ctrl = self.modifiers.ctrl;
         let alt = self.modifiers.alt;
         let shift = self.modifiers.shift;
+        if shift && matches!(keysym, Keysym::Return | Keysym::KP_Enter) {
+            return;
+        }
+        if let Some(win) = &mut self.window { win.scroll = None; }
         if closes_launcher(keysym, ctrl, alt, shift) {
             let is_ctrl_c = ctrl && !alt && !shift && normalize_command_keysym(keysym) == Keysym::c;
             if !is_ctrl_c && keysym == Keysym::Escape {
@@ -218,9 +222,6 @@ impl DaemonApp {
         } else if let Some(panel) = &mut self.state.panel {
             match keysym {
                 Keysym::Return | Keysym::KP_Enter => {
-                    if shift && !panel.confirming {
-                        panel.select_alternate();
-                    }
                     self.state.run_panel_action();
                 }
                 Keysym::Up => panel.step(-1),
@@ -285,7 +286,7 @@ impl DaemonApp {
         match keysym {
             Keysym::Return | Keysym::KP_Enter => {
                 let idx = self.state.selected;
-                self.state.activate(idx, shift);
+                self.state.activate(idx, self.state.armed == "Delete");
             }
             Keysym::Up | Keysym::Down if alt && self.state.mode() == Mode::Files && self.state.preview_visible() => {
                 self.scroll_preview(if keysym == Keysym::Up { -1 } else { 1 });

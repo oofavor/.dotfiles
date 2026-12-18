@@ -157,6 +157,7 @@ impl LauncherState {
         }
         self.selected = 0;
         self.scroll_offset = 0;
+        self.viewport_y = None;
         self.trigger_probes();
         self.update_calc();
         self.rebuild_items();
@@ -376,6 +377,7 @@ impl LauncherState {
         }
         self.selected = 0;
         self.scroll_offset = 0;
+        self.viewport_y = None;
         self.update_calc();
         self.rebuild_items();
     }
@@ -549,20 +551,15 @@ impl LauncherState {
         self.scroll_offset = self.scroll_offset.min(max_off);
     }
 
-    pub fn scroll_wheel(&mut self, delta_rows: isize, max_visible: usize) {
-        if max_visible == 0 { return; }
-        let max_off = self.items.len().saturating_sub(max_visible) as isize;
-        let next = (self.scroll_offset as isize).saturating_add(delta_rows).clamp(0, max_off);
-        self.scroll_offset = next as usize;
-        if !self.items.is_empty() {
-            let last = (self.scroll_offset + max_visible.max(1)).min(self.items.len()) - 1;
-            let selected = self.selected.clamp(self.scroll_offset, last);
-            if self.selected != selected {
-                self.armed.clear();
-                self.selected = selected;
-            }
-            self.hovered_row = None;
+    pub fn follow_viewport(&mut self, first: usize, count: usize) {
+        if self.items.is_empty() || count == 0 { return; }
+        self.scroll_offset = first;
+        let selected = self.selected.clamp(first, first + count - 1);
+        if self.selected != selected {
+            self.armed.clear();
+            self.selected = selected;
             self.queue_selected_file_preview();
         }
+        self.hovered_row = None;
     }
 }

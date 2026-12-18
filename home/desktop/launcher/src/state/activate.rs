@@ -83,6 +83,7 @@ impl LauncherState {
             self.action_notice = Some(notice.clone());
             self.selected = 0;
             self.scroll_offset = 0;
+            self.viewport_y = None;
             self.rebuild_items();
         }
     }

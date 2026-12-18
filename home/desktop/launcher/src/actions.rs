@@ -119,16 +119,6 @@ impl ActionPanel {
         self.matches.get(index).map(|&i| &self.choices[i])
     }
 
-    pub fn select_alternate(&mut self) {
-        if let Some(i) = self
-            .matches
-            .iter()
-            .position(|&i| matches!(self.choices[i].op, Operation::Alternate))
-        {
-            self.select(i);
-        }
-    }
-
     pub fn editing_alias(&self) -> bool {
         matches!(
             self.choices.first().map(|c| &c.op),
@@ -260,7 +250,7 @@ impl LauncherState {
         primary.danger = item.confirm;
         let mut rows = vec![primary];
         let alternate = |label: &str, icon: &'static str| {
-            Choice::new(label, icon, Operation::Alternate).shortcut("Shift ↵")
+            Choice::new(label, icon, Operation::Alternate)
         };
         match &item.action {
             ItemAction::LaunchApp(app) => {

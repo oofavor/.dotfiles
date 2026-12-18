@@ -328,6 +328,7 @@ impl LauncherState {
         ));
 
         for (view_id, title, detail, icon, words) in [
+            ("contours", "Contours view", "Topographic lines", "terrain", "contours topographic wallpaper canvas"),
             ("orbit", "Orbit view", "Workspaces in orbit", "blur_circular", "orbit view planets desk"),
             ("words", "Words view", "Spoken time & live lyrics", "format_quote", "words view lyrics waves"),
         ] {

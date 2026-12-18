@@ -223,15 +223,14 @@ impl LauncherState {
             let (frequent, suggestions): (Vec<_>, Vec<_>) = results.into_iter()
                 .partition(|(_, item)| item.destination().is_some());
             out.extend(frequent.into_iter().take(3).map(|(_, item)| item));
-            let slots = 8usize.saturating_sub(out.len() + windows.len().min(3)).max(3);
-            out.extend(windows.into_iter().take(3).map(|(_, w)| w));
-            out.extend(suggestions.into_iter().take(slots).map(|(_, item)| item));
+            out.extend(windows.into_iter().map(|(_, w)| w));
+            out.extend(suggestions.into_iter().map(|(_, item)| item));
             return out;
         }
-        let mut top: Vec<_> = results.into_iter().take(32).map(|(_, item)| item).collect();
+        let mut top: Vec<_> = results.into_iter().map(|(_, item)| item).collect();
         let exact_alias = top.first().is_some_and(|item| alias == Some(&item.key));
 
-        if !exact_alias && let Some(dyn_item) = self.dynamic_level_item(q).or_else(|| self.web_shortcut()) {
+        if !exact_alias && let Some(dyn_item) = desk_command(self.arg()).or_else(|| self.dynamic_level_item(q)).or_else(|| self.web_shortcut()) {
             top.insert(0, dyn_item);
         }
 
@@ -287,5 +286,142 @@ impl LauncherState {
         }
 
         top
+    }
+}
+
+// Free-form commands deliberately have no preference key: never learn their text.
+fn desk_command(query: &str) -> Option<LauncherItem> {
+    use super::items::cmd_item;
+    let mut parts = query.split_whitespace();
+    let command = parts.next()?;
+    let arg = parts.next().unwrap_or("");
+    let hint =
+        |example: &str| cmd_item("", example, "Example", "", "help", false, ItemAction::None);
+    if command == "session" {
+        let save = arg == "save";
+        let name = if save {
+            parts.next().unwrap_or("")
+        } else {
+            arg
+        };
+        if name.is_empty()
+            || name == "save"
+            || name.len() > 40
+            || parts.next().is_some()
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        {
+            return Some(hint("session save work · session work"));
+        }
+        let op = if save { "save" } else { "restore" };
+        return Some(cmd_item(
+            if save { "Save" } else { "Restore" },
+            name,
+            "Session",
+            if save {
+                "Replace this preset if it exists"
+            } else {
+                "Open missing apps and restore workspaces"
+            },
+            "web_asset",
+            save,
+            ItemAction::ExecDetached(vec!["folio-session".into(), op.into(), name.into()]),
+        ));
+    }
+    let label = parts.collect::<Vec<_>>().join(" ");
+    let call = |func, args| ItemAction::QsCall {
+        target: "timers",
+        func,
+        args,
+    };
+    match command {
+        "timer" if arg == "cancel" && label.is_empty() => Some(cmd_item(
+            "Cancel",
+            "next timer or reminder",
+            "",
+            "",
+            "timer",
+            true,
+            call("cancel", vec![]),
+        )),
+        "timer" => {
+            let seconds =
+                [('s', 1), ('m', 60), ('h', 3600)]
+                    .into_iter()
+                    .find_map(|(unit, scale)| {
+                        arg.strip_suffix(unit)?
+                            .parse::<u32>()
+                            .ok()?
+                            .checked_mul(scale)
+                    });
+            let Some(secs @ 1..=86400) = seconds else {
+                return Some(hint("timer 15m · 1s to 24h"));
+            };
+            Some(cmd_item(
+                "Start",
+                &format!("{arg} timer"),
+                "",
+                &label,
+                "timer",
+                false,
+                call("start", vec![secs.to_string(), label.clone()]),
+            ))
+        }
+        "remind" => {
+            let time = arg.split_once(':').and_then(|(h, m)| {
+                if m.len() != 2 || h.len() > 2 {
+                    return None;
+                }
+                Some((h.parse::<u8>().ok()?, m.parse::<u8>().ok()?))
+            });
+            let Some((h @ 0..=23, m @ 0..=59)) = time else {
+                return Some(hint("remind 17:00 meeting"));
+            };
+            if label.is_empty() {
+                return Some(hint("remind 17:00 meeting"));
+            }
+            Some(cmd_item(
+                "Remind at",
+                arg,
+                "",
+                &label,
+                "timer",
+                false,
+                call("remind", vec![h.to_string(), m.to_string(), label.clone()]),
+            ))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod desk_tests {
+    use super::*;
+
+    #[test]
+    fn commands_are_explicit_and_untracked() {
+        for query in [
+            "timer 15m",
+            "remind 9:05 tea",
+            "session save work",
+            "session work",
+        ] {
+            let row = desk_command(query).unwrap();
+            assert!(row.key.is_empty());
+            assert!(!matches!(row.action, ItemAction::None));
+        }
+        for query in [
+            "timer 0s",
+            "timer 999999999h",
+            "remind 24:00 tea",
+            "session ../login",
+        ] {
+            assert!(matches!(
+                desk_command(query).unwrap().action,
+                ItemAction::None
+            ));
+        }
+        assert!(desk_command("focus timer").is_none());
     }
 }

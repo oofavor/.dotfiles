@@ -995,8 +995,70 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         render::DisplayEntry::Header { title, .. } => Some(title.as_str()),
         _ => None,
     }).collect();
-    assert_eq!(groups, ["Connectivity", "System", "Developer"]);
+    assert!(groups.starts_with(&["Connectivity", "System", "Developer"]));
     assert_eq!(controls.visible_rows, 9);
+    // Scroll through a heading into the first row. Both its paint and hit area
+    // must stop at the input, and the final row must clear the footer.
+    let small = compute_layout(&state, 1280, 360);
+    assert!(small.visible_rows < controls.visible_rows);
+    let partial = render::layout_at(&state, 1280, 360, Some(35.));
+    assert_eq!(partial.first_full, 1);
+    let y = partial.row_y(0, row_h).unwrap();
+    assert_eq!(small.row_y(0, row_h).unwrap() - y, 35.);
+    let (_, map) = renderer.render_sheet(&state, &partial, 1.);
+    let list = map.list_rect.unwrap();
+    assert_eq!(map.hit(100., list.y + 2.), Some(render::HitTarget::Row(0)));
+    assert!(!matches!(map.hit(100., list.y - 1.), Some(render::HitTarget::Row(_))));
+    assert!(!matches!(map.hit(100., list.y + list.h + 1.), Some(render::HitTarget::Row(_))));
+    let end = render::layout_at(&state, 1280, 360, Some(f32::MAX));
+    assert_eq!(end.scroll_y, end.scroll_limit);
+    assert_eq!(end.row_y(state.items.len() - 1, row_h).unwrap() + row_h, list.y + list.h);
+    // Only Home pins headings. Use two known control destinations as fixtures.
+    assert!(partial.sticky_header.is_none());
+    let destinations: Vec<_> = state.items.iter().filter(|i| i.destination().is_some()).cloned().collect();
+    state.start("");
+    let favorites = std::mem::replace(&mut state.prefs.favorites, vec![destinations[0].key.clone()]);
+    state.items = destinations;
+    let pinned = render::layout_at(&state, 1280, 360, Some(12.));
+    assert_eq!(pinned.sticky_header, Some(("Favorites", 24.)));
+    let (_, map) = renderer.render_sheet(&state, &pinned, 1.);
+    let top = map.list_rect.unwrap().y;
+    assert_eq!(map.hit(100., top + 18.), None);
+    assert_eq!(map.hit(100., top + 25.), Some(render::HitTarget::Row(0)));
+    let pushing = render::layout_at(&state, 1280, 360, Some(56.));
+    assert_eq!(pushing.sticky_header, Some(("Frequent controls", 35.)));
+    assert!(matches!(pushing.entries.first(), Some(render::DisplayEntry::Row(1))));
+    let (_, map) = renderer.render_sheet(&state, &pushing, 1.);
+    assert_eq!(map.hit(100., top + 8.), None);
+    assert_eq!(map.hit(100., top + 36.), Some(render::HitTarget::Row(1)));
+    let next = render::layout_at(&state, 1280, 360, Some(66.));
+    assert_eq!(next.sticky_header, Some(("Frequent controls", 25.)));
+    assert_eq!(pushing.row_y(1, 42.).unwrap() - next.row_y(1, 42.).unwrap(), 10.);
+    // A heading changes the distance scrolled, not the marker's resting position.
+    state.prefs.favorites = state.items[..5].iter().map(|row| row.key.clone()).collect();
+    let home_row = state.active_row_height() as f32;
+    state.selected = 4;
+    let before = compute_layout(&state, 1280, 430);
+    state.viewport_y = Some(before.scroll_y);
+    state.move_selection(1, before.max_rows);
+    let after = compute_layout(&state, 1280, 430);
+    assert_eq!(after.scroll_y - before.scroll_y, home_row + 25.);
+    assert_eq!(before.row_y(4, home_row), after.row_y(5, home_row));
+    state.viewport_y = Some(after.scroll_y);
+    state.move_selection(-1, after.max_rows);
+    assert_eq!(compute_layout(&state, 1280, 430).scroll_y, after.scroll_y);
+    // Crossing back at the top leaves the selection directly below Favorites.
+    state.viewport_y = Some(24. + 5. * home_row);
+    let back = compute_layout(&state, 1280, 430);
+    assert_eq!(back.row_y(4, home_row), Some(top + 24.));
+    state.prefs.favorites = favorites;
+    state.start("@");
+    let wheel = motion::ListScroll::retarget(None, 0., 84., 200., true, now);
+    let (mid, moving) = wheel.sample(now + Duration::from_millis(40));
+    assert!(moving && mid > 0. && mid < 84.);
+    assert_eq!(wheel.sample(now + Duration::from_millis(160)), (84., false));
+    let direct = motion::ListScroll::retarget(None, 0., 3.5, 200., false, now);
+    assert_eq!(direct.sample(now), (3.5, false));
     for (alias, key) in [("d", "display"), ("a", "audio"), ("t", "theme"), ("p", "power"), ("bt", "bluetooth"), ("n", "notifications")] {
         state.start(&format!("@{alias}"));
         assert_eq!(state.items[0].connector(), Some(key));
@@ -1219,7 +1281,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(state.pending_network.is_none() && state.password.is_empty());
     assert_eq!(state.password_cursor, 0);
     assert!(!state.items.is_empty());
-    for (query, key) in [(";", "Ctrl+Space"), ("?", "Alt+↑ / Alt+↓"), ("@n ", "Shift+↵")] {
+    for (query, key) in [(";", "Ctrl+Space"), ("?", "Alt+↑ / Alt+↓"), ("@n ", "Ctrl+O")] {
         state.start(query);
         assert_eq!(state.help_bindings()[0].1, key, "{query}");
     }
@@ -1259,7 +1321,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.delete_text(false);
     assert_eq!(state.calc_result, "4");
     state.start("@");
-    state.scroll_wheel(2, 2);
+    state.follow_viewport(2, 2);
     assert_eq!(state.selected, 2);
     state.toggle_help();
     state.help_query = "preview".into();
