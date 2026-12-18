@@ -40,38 +40,14 @@ let
     '';
   };
 
-  # Login layout: Ghostty on "code", Zen on "web", Throne on "misc". Window rules
-  # place each app on its slot; focus returns to Ghostty once Throne has opened.
-  startupApps = pkgs.writeShellApplication {
-    name = "niri-startup-apps";
+  session = pkgs.writeShellApplication {
+    name = "folio-session";
     runtimeInputs = [
       config.programs.niri.package
-      pkgs.coreutils
-      pkgs.jq
+      pkgs.libnotify
     ];
     text = ''
-      window_id() {
-        niri msg --json windows | jq -er --arg app "$1" 'first(.[] | select(.app_id == $app) | .id)'
-      }
-
-      wait_for() {
-        for _ in $(seq 100); do
-          window_id "$1" && return 0
-          sleep 0.1
-        done
-        return 1
-      }
-
-      ghostty &
-      zen-twilight &
-      Throne &
-
-      # Throne takes focus when it opens; hand it back to the terminal.
-      wait_for com.mitchellh.ghostty >/dev/null || true
-      wait_for Throne >/dev/null || true
-      if term=$(window_id com.mitchellh.ghostty); then
-        niri msg action focus-window --id "$term"
-      fi
+      exec ${lib.getExe pkgs.python3} ${./session.py} "$@"
     '';
   };
 
@@ -108,6 +84,7 @@ in
   config = lib.mkIf config.ofavor.desktop.enable {
 
     home.packages = with pkgs; [
+      session
       brightnessctl
       xwayland-satellite # niri starts it on demand for X11 apps
     ];
@@ -128,7 +105,7 @@ in
         }
 
         layer-rule {
-            match namespace="^folio-notify$"
+            match namespace="^qs-notification$"
             block-out-from "screencast"
             background-effect {
                 xray false
@@ -237,7 +214,7 @@ in
         };
       };
 
-      spawn-at-startup = [ { argv = [ (lib.getExe startupApps) ]; } ];
+      spawn-at-startup = [ { argv = [ (lib.getExe session) "login" ]; } ];
 
       prefer-no-csd = true;
       hotkey-overlay.skip-at-startup = true;
