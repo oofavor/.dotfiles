@@ -30,13 +30,21 @@ in
 
   # Drop legacy fish 4.3 frozen theme file if present so global vars don't shadow ours.
   home.activation.cleanFrozenFishTheme = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    rm -f "${config.xdg.configHome}/fish/conf.d/fish_frozen_theme.fish"
+    run rm -f "${config.xdg.configHome}/fish/conf.d/fish_frozen_theme.fish"
   '';
 
   programs.fish = {
     enable = true;
     interactiveShellInit = ''
       set fish_greeting # Disable greeting
+
+      ${lib.optionalString config.ofavor.desktop.enable ''
+        begin
+          set -l python ${lib.getExe pkgs.python3}
+          set -l notify_script ${./command-done.py}
+          source ${./command-done.fish}
+        end
+      ''}
 
       # Live Fish syntax & fzf colors live in universal vars (`theme-switch` updates
       # them across all open Fish sessions). Seed sensible defaults on first boot.
@@ -81,15 +89,7 @@ in
     ];
 
     # Rex can start before Niri. Resolve the desktop socket only for Freehand's clipboard.
-    functions.freehand = lib.mkIf config.ofavor.desktop.enable ''
-      if not set -q WAYLAND_DISPLAY[1]; and set -q XDG_RUNTIME_DIR[1]; and not set -q SSH_CONNECTION
-        set -l display (systemctl --user show-environment 2>/dev/null | string replace -rf '^WAYLAND_DISPLAY=' "")
-        if test -n "$display"; and test -S "$XDG_RUNTIME_DIR/$display"
-          set -fx WAYLAND_DISPLAY "$display"
-        end
-      end
-      command freehand $argv
-    '';
+    functions.freehand = lib.mkIf config.ofavor.desktop.enable (builtins.readFile ./freehand.fish);
 
     shellAliases = {
       cd = "z";

@@ -7,130 +7,90 @@
 let
   c = config.lib.stylix.colors.withHashtag;
 
-  # Name nested repos and bookmarks relative to their search_dir root
-  # (e.g. `mobile/koma` instead of flattening to `koma`).
+  projectIndex = import ./project-index.nix { inherit pkgs; };
+
+  # Accept named bookmarks without running TMS's second repository scanner.
   tmux-sessionizer = pkgs.tmux-sessionizer.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [ ./tms-relative-names.patch ];
   });
 
-  # `tms` wrapper: regenerates the config on every run so each directory in
-  # ~/projects shows up. Git repos come from search_dirs; anything that is
-  # not a repo gets bookmarked (bookmarking repos too would duplicate them).
   tms = pkgs.writeShellApplication {
     name = "tms";
     runtimeInputs = with pkgs; [
       coreutils
-      findutils
+      projectIndex
       jq
     ];
-    text = ''
-      config_file="''${XDG_RUNTIME_DIR:-/tmp}/tms.toml"
-      tmp_file="$config_file.$$"
-
-      theme_json="${config.xdg.configHome}/theme/current.json"
-      hl="${c.base06}"; hl_txt="${c.base00}"; bdr="${c.base03}"; info="${c.base04}"; prmpt="${c.base05}"
-      if [ -r "$theme_json" ]; then
-        hl="$(jq -r '.accent // empty' "$theme_json" 2>/dev/null || true)"; hl="''${hl:-${c.base06}}"
-        hl_txt="$(jq -r '.base00 // empty' "$theme_json" 2>/dev/null || true)"; hl_txt="''${hl_txt:-${c.base00}}"
-        bdr="$(jq -r '.base03 // empty' "$theme_json" 2>/dev/null || true)"; bdr="''${bdr:-${c.base03}}"
-        info="$(jq -r '.base04 // empty' "$theme_json" 2>/dev/null || true)"; info="''${info:-${c.base04}}"
-        prmpt="$(jq -r '.secondary // empty' "$theme_json" 2>/dev/null || true)"; prmpt="''${prmpt:-${c.base05}}"
-      fi
-
-      {
-        cat <<'TOML'
-      display_full_path = false
-      search_submodules = true
-      recursive_submodules = false
-      switch_filter_unknown = false
-      session_sort_order = "Alphabetical"
-      vcs_providers = ["git"]
-
-      bookmarks = [
-      TOML
-
-        if [ -d "$HOME/projects" ]; then
-          find "$HOME/projects" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -print \
-            | sort \
-            | while IFS= read -r project; do
-                [ -e "$project/.git" ] && continue
-                printf '  %s,\n' "$(printf '%s' "$project" | jq -R .)"
-              done
-        fi
-
-        printf ']\n'
-        cat <<TOML
-
-      [picker_colors]
-      highlight_color = "$hl"
-      highlight_text_color = "$hl_txt"
-      border_color = "$bdr"
-      info_color = "$info"
-      prompt_color = "$prmpt"
-
-      [[search_dirs]]
-      path = "~/obsidian"
-      depth = 10
-
-      [[search_dirs]]
-      path = "~/.dotfiles"
-      depth = 10
-
-      [[search_dirs]]
-      path = "~/projects"
-      depth = 10
-      TOML
-      } > "$tmp_file"
-
-      mv "$tmp_file" "$config_file"
-      TMS_CONFIG_FILE="$config_file" exec ${tmux-sessionizer}/bin/tms "$@"
-    '';
+    runtimeEnv = {
+      TMS_BIN = "${tmux-sessionizer}/bin/tms";
+      TMS_THEME = "${config.xdg.configHome}/theme/current.json";
+      BASE06 = c.base06;
+      BASE00 = c.base00;
+      BASE03 = c.base03;
+      BASE04 = c.base04;
+      BASE05 = c.base05;
+    };
+    text = builtins.readFile ./tms.sh;
   };
 in
 {
   home.packages = [
+    projectIndex
+    (pkgs.writeShellApplication {
+      name = "worktrees";
+      runtimeInputs = [
+        pkgs.git
+        pkgs.fzf
+        projectIndex
+      ];
+      text = ''
+        exec ${lib.getExe pkgs.python3} ${./worktrees.py} "$@"
+      '';
+    })
     tms
     pkgs.gitmux
   ];
 
-  home.file.".gitmux.conf".text = ''
-    tmux:
-      symbols:
-          branch: ' '
-          hashprefix: ':'
-          ahead: '^'
-          behind: 'v'
-          staged: '+'
-          conflict: '!'
-          modified: '*'
-          untracked: '?'
-          stashed: '$'
-          clean: ""
-          insertions: '+'
-          deletions: '-'
-      styles:
-          clear: '#[fg=${c.base04}]'
-          state: '#[fg=${c.base08}]'
-          branch: '#[fg=${c.base05}]'
-          remote: '#[fg=${c.base03}]'
-          divergence: '#[fg=${c.base04}]'
-          staged: '#[fg=${c.base06}]'
-          conflict: '#[fg=${c.base08}]'
-          modified: '#[fg=${c.base04}]'
-          untracked: '#[fg=${c.base04}]'
-          stashed: '#[fg=${c.base04}]'
-          clean: '#[fg=${c.base04}]'
-          insertions: '#[fg=${c.base06}]'
-          deletions: '#[fg=${c.base08}]'
-      layout: [branch, remote-branch, divergence, flags]
-      options:
-          branch_max_len: 0
-          branch_trim: right
-          ellipsis: …
-          hide_clean: true
-          swap_divergence: false
-          divergence_space: false
-  '';
+  home.file.".gitmux.conf" = lib.mkIf (!config.ofavor.desktop.enable) {
+    text = ''
+      tmux:
+        symbols:
+            branch: ' '
+            hashprefix: ':'
+            ahead: '^'
+            behind: 'v'
+            staged: '+'
+            conflict: '!'
+            modified: '*'
+            untracked: '?'
+            stashed: '$'
+            clean: ""
+            insertions: '+'
+            deletions: '-'
+        styles:
+            clear: '#[fg=${c.base04}]'
+            state: '#[fg=${c.base08}]'
+            branch: '#[fg=${c.base05}]'
+            remote: '#[fg=${c.base03}]'
+            divergence: '#[fg=${c.base04}]'
+            staged: '#[fg=${c.base06}]'
+            conflict: '#[fg=${c.base08}]'
+            modified: '#[fg=${c.base04}]'
+            untracked: '#[fg=${c.base04}]'
+            stashed: '#[fg=${c.base04}]'
+            clean: '#[fg=${c.base04}]'
+            insertions: '#[fg=${c.base06}]'
+            deletions: '#[fg=${c.base08}]'
+        layout: [branch, remote-branch, divergence, flags]
+        options:
+            branch_max_len: 0
+            branch_trim: right
+            ellipsis: …
+            hide_clean: true
+            swap_divergence: false
+            divergence_space: false
+    '';
+  };
 
   # Status bar is styled by hand below.
   stylix.targets.tmux.enable = false;
@@ -139,10 +99,11 @@ in
   # Check both XDG_RUNTIME_DIR (/run/user/<uid>) and /tmp since NixOS HM activation
   # runs without XDG_RUNTIME_DIR exported.
   home.activation.reloadTmux = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    uid="$(${pkgs.coreutils}/bin/id -u)"
+    uid="$(${lib.getExe' pkgs.coreutils "id"} -u)"
     for sock in "/run/user/$uid"/tmux-"$uid"/* "/tmp"/tmux-"$uid"/*; do
+      case "$sock" in */dasi-scratch) continue ;; esac
       if [ -S "$sock" ]; then
-        ${pkgs.tmux}/bin/tmux -S "$sock" source-file "${config.xdg.configHome}/tmux/tmux.conf" 2>/dev/null || true
+        run ${lib.getExe pkgs.tmux} -S "$sock" source-file "${config.xdg.configHome}/tmux/tmux.conf" 2>/dev/null || true
       fi
     done
   '';
@@ -151,7 +112,7 @@ in
     enable = true;
     baseIndex = 1;
     newSession = true;
-    clock24 = false;
+    clock24 = true;
     terminal = "tmux-256color";
 
     # Stop tmux+escape craziness.
