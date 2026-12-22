@@ -12,11 +12,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
-      - name: Check formatting
-        run: nix fmt -- --ci
-      - name: Lint
-        run: |
-          nix run nixpkgs#statix -- check .
-          nix run nixpkgs#deadnix -- --fail .
-      - name: Evaluate wawa config
-        run: nix eval .#nixosConfigurations.wawa.config.system.build.toplevel.outPath
+      - name: Run repository checks
+        run: nix develop --command just ci

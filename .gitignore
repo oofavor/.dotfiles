@@ -5,3 +5,5 @@ result-*
 .claude/settings.local.json
 __pycache__/
 .antigravitycli/
+.ruff_cache/
+cook/

@@ -1,17 +1,17 @@
 default:
-    @just --list
+    nh os switch . -H wawa
 
 # Rebuild and switch the current or given host (shows a package diff first)
 switch host=`hostname`:
     nh os switch . -H {{host}}
 
-# Incrementally build Folio and restart only its user service
+# Incrementally build Dasi and restart only its user service
 launcher:
     bash scripts/launcher-dev.sh
 
 # Switch back to the currently installed Home Manager launcher
 launcher-reset:
-    systemctl --user restart folio-launcher.service
+    systemctl --user restart dasi-launcher.service
 
 # Build and set as next boot without switching
 boot host=`hostname`:
@@ -47,10 +47,31 @@ check:
 fmt:
     nix fmt
 
-# Lint nix files for antipatterns and dead code
+# Same entry point as GitHub Actions: nix develop --command just ci
+ci: fmt-check lint test check
+
+fmt-check:
+    nix fmt -- --ci
+
+# Lint nix and python files for antipatterns and dead code
 lint:
-    nix run nixpkgs#statix -- check .
-    nix run nixpkgs#deadnix -- --fail .
+    statix check .
+    deadnix --fail .
+    ruff check .
+
+# Run all test suites
+test: test-python test-panels test-launcher
+
+test-python:
+    python3 -m unittest discover -s home/desktop/niri -p "test_*.py"
+    python3 -m unittest discover -s home/desktop/themes/switcher -p "test_*.py"
+    python3 -m unittest discover -s home/apps -p "test_*.py"
+
+test-panels:
+    node --test home/desktop/rices/dasi/quickshell/test-panels.mjs
+
+test-launcher:
+    nix develop ./flakes/dasi-launcher --command cargo test --profile fast --manifest-path flakes/dasi-launcher/Cargo.toml --locked
 
 # Delete old generations and store paths (keeps the last 5 and anything from the past week)
 gc:
