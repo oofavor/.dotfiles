@@ -10,7 +10,7 @@ in
       enable = true;
       createDirectories = true;
       setSessionVariables = true;
-      projects = "${config.home.homeDirectory}/projects";
+      projects = "${config.home.homeDirectory}/code";
       extraConfig = {
         SCREENSHOTS = "${config.home.homeDirectory}/Pictures/Screenshots";
         RECORDINGS = "${config.home.homeDirectory}/Videos/Recordings";

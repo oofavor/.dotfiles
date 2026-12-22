@@ -2,6 +2,7 @@
   config,
   lib,
   pkgs,
+  username,
   ...
 }:
 {
@@ -43,7 +44,9 @@
       Type = "oneshot";
       RemainAfterExit = true;
       ExecStartPre = "${lib.getExe config.services.tailscale.package} wait";
-      ExecStart = "${lib.getExe config.services.tailscale.package} serve --bg --https=7297 unix:/run/user/1000/rex/serve.sock";
+      ExecStart = "${lib.getExe config.services.tailscale.package} serve --bg --https=7297 unix:/run/user/${
+        toString config.users.users.${username}.uid
+      }/rex/serve.sock";
       ExecStop = "${lib.getExe config.services.tailscale.package} serve --https=7297 off";
       Restart = "on-failure";
       RestartSec = 5;
@@ -67,7 +70,7 @@
   boot.loader.grub.device = "nodev";
   boot.loader.efi.canTouchEfiVariables = true;
   boot.loader.grub.efiSupport = true;
-  boot.loader.grub.configurationLimit = 3;
+  boot.loader.grub.configurationLimit = 5;
 
   # Reduce NVMe writes/wakeups (DRAM-less Phison E19 stays in deeper APST states).
   fileSystems."/".options = [

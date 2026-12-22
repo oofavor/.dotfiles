@@ -1,21 +1,21 @@
-"""Folio presets and login restore. Only launch known applications, never saved argv."""
+"""Dasi presets and login restore. Only launch known applications, never saved argv."""
 import json
 import os
-from pathlib import Path
 import re
 import select
 import subprocess as sp
 import sys
 import tempfile
 import time
+from pathlib import Path
 
-ROOT = Path(os.getenv('XDG_STATE_HOME') or Path.home() / '.local/state') / 'folio-sessions'
+ROOT = Path(os.getenv('XDG_STATE_HOME') or Path.home() / '.local/state') / 'dasi-sessions'
 SLOTS = {'code', 'web', 'chat', 'notes', 'misc'}
 APPS = {
     'com.mitchellh.ghostty': 'ghostty', 'dev.shuv.rex-rune': 'rex-rune',
     'com.t3tools.T3Code': 't3code-desktop', 'zen-twilight': 'zen-twilight',
     'chromium': 'chromium', 'org.telegram.desktop': 'Telegram',
-    'vesktop': 'vesktop', 'obsidian': 'obsidian', 'Throne': 'Throne',
+    'obsidian': 'obsidian', 'Throne': 'Throne',
 }
 DEFAULT = {'apps': {'com.mitchellh.ghostty': 'code', 'zen-twilight': 'web', 'Throne': 'misc'},
            'focus': 'com.mitchellh.ghostty', 'slot': 'code'}
@@ -48,8 +48,13 @@ def save(path, data):
         return False
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode='w', dir=ROOT, delete=False) as f:
-        json.dump(data, f)
-    os.replace(f.name, path)
+        tmp = Path(f.name)
+    try:
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     return True
 
 
@@ -83,6 +88,7 @@ def restore(data):
         if not pending or time.monotonic() >= deadline:
             break
         time.sleep(0.25)
+        slots = {s['id']: s['name'] for s in json.loads(niri('workspaces'))}
         current = windows()
     focus = current.get(data['focus'])
     if focus and data['focus'] in data['apps']:
@@ -125,7 +131,7 @@ def run(args):
         watch(path)
         return
     if len(args) != 2 or args[0] not in ('save', 'restore') or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', args[1]):
-        raise SystemExit('folio-session save|restore NAME')
+        raise SystemExit('dasi-session save|restore NAME')
     op, name = args
     path = ROOT / f'preset-{name}.json'
     if op == 'save':
@@ -138,9 +144,10 @@ def run(args):
 
 
 if __name__ == '__main__':
+    args = sys.argv[1:]
     try:
-        message = run(sys.argv[1:])
+        message = run(args)
     except (OSError, sp.SubprocessError):
-        message = 'Could not access Niri or session storage. Try again after login.'
+        message = None if args == ['login'] else 'Could not access Niri or session storage. Try again after login.'
     if message:
-        sp.run(['notify-send', '-a', 'Folio', 'Workspaces', message])
+        sp.run(['notify-send', '-a', 'Dasi', 'Workspaces', message], check=False)

@@ -1,4 +1,9 @@
-{ lib, config, pkgs, ... }:
+{
+  lib,
+  config,
+  pkgs,
+  ...
+}:
 let
   batteryAlerts = pkgs.writeShellScript "battery-alerts" ''
     battery=/sys/class/power_supply/BAT0
@@ -7,10 +12,10 @@ let
       current=$(<"$battery/capacity")
       if [[ $(<"$battery/status") == Discharging ]] &&
          (( (previous > 35 && current <= 35) || (previous > 20 && current <= 20) )); then
-        ${pkgs.libnotify}/bin/notify-send -a Battery "Battery at $current%"
+        ${lib.getExe' pkgs.libnotify "notify-send"} -a Battery "Battery at $current%"
       fi
       previous=$current
-      ${pkgs.coreutils}/bin/sleep 30
+      ${lib.getExe' pkgs.coreutils "sleep"} 30
     done
   '';
 in

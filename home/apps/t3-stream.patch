@@ -1,0 +1,55 @@
+--- a/apps/web/src/state/entities.ts
++++ b/apps/web/src/state/entities.ts
+@@ -1,5 +1,6 @@
+ import type * as DateTime from "effect/DateTime";
+-import { useAtomValue } from "@effect/atom-react";
++import { useCallback, useContext, useSyncExternalStore } from "react";
++import { RegistryContext, useAtomValue } from "@effect/atom-react";
+ import type {
+   EnvironmentProject,
+   EnvironmentThread,
+@@ -248,11 +249,39 @@
+   ref: ScopedThreadRef | null,
+   itemId: string | undefined,
+ ): string | null {
+-  return useAtomValue(
+-    ref === null || itemId === undefined
+-      ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
+-      : environmentThreadDetails.assistantMessageTextAtom(ref, itemId),
+-  );
++  const registry = useContext(RegistryContext);
++  const atom = ref === null || itemId === undefined
++    ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
++    : environmentThreadDetails.assistantMessageTextAtom(ref, itemId);
++
++  // Coalesce only live Markdown repaints. The transcript and final row stay synchronous.
++  const subscribe = useCallback((notify: () => void) => {
++    if (atom === EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM) return () => {};
++    let timer: number | undefined;
++    const cancel = () => {
++      window.clearTimeout(timer);
++      timer = undefined;
++    };
++    const flush = () => {
++      cancel();
++      if (!document.hidden) notify();
++    };
++    const unsubscribe = registry.subscribe(atom, () => {
++      if (!document.hidden && timer === undefined) {
++        timer = window.setTimeout(flush, document.hasFocus() ? 50 : 250);
++      }
++    });
++    document.addEventListener("visibilitychange", flush);
++    window.addEventListener("focus", flush);
++    return () => {
++      unsubscribe();
++      cancel();
++      document.removeEventListener("visibilitychange", flush);
++      window.removeEventListener("focus", flush);
++    };
++  }, [registry, atom]);
++  const snapshot = () => registry.get(atom);
++  return useSyncExternalStore(subscribe, snapshot, snapshot);
+ }
+
+ /** Visible turn items without their streamed text; see ThreadStructure. */

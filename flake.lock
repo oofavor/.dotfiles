@@ -28,16 +28,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797545523,
-        "narHash": "sha256-tE7Hbg+eJ8hMyh5Mf9TKK+0ttZoUWqHlGpWrAR7ADHU=",
-        "owner": "Yucklys",
-        "repo": "ardia-flake",
-        "rev": "a15d27ae7a71edfba049c6588c06da64573a8735",
+        "lastModified": 1797743659,
+        "narHash": "sha256-9+A0K8xLfintTm6whPaGcoaieULnMqHX3iSm5FvkMlM=",
+        "owner": "ardia-browser",
+        "repo": "ardia",
+        "rev": "8fb26669cf2cd9abd351c85343f6b220971803eb",
         "type": "github"
       },
       "original": {
-        "owner": "Yucklys",
-        "repo": "ardia-flake",
+        "owner": "ardia-browser",
+        "repo": "ardia",
         "type": "github"
       }
     },
@@ -153,11 +153,11 @@
     },
     "crane": {
       "locked": {
-        "lastModified": 1797383977,
-        "narHash": "sha256-u1XjFo2JhkMnUTMTEdR1GiI5LOnFJf24fobt1D9U9OQ=",
+        "lastModified": 1797626930,
+        "narHash": "sha256-nyuiKlVSUR0uSPxoChkjRiOyr9zib9OAqIDFeCLYntU=",
         "owner": "ipetkov",
         "repo": "crane",
-        "rev": "d998cece3aa3e1b6bbb405f361af53b7e3682406",
+        "rev": "d34be037e76a38deabf3b0e5605781e667f806f0",
         "type": "github"
       },
       "original": {
@@ -165,6 +165,23 @@
         "repo": "crane",
         "type": "github"
       }
+    },
+    "dasi-launcher": {
+      "inputs": {
+        "crane": "crane",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "path": "./flakes/dasi-launcher",
+        "type": "path"
+      },
+      "original": {
+        "path": "./flakes/dasi-launcher",
+        "type": "path"
+      },
+      "parent": []
     },
     "firefox-gnome-theme": {
       "flake": false,
@@ -586,7 +603,7 @@
         "ardia": "ardia",
         "claude-code": "claude-code",
         "codex": "codex",
-        "crane": "crane",
+        "dasi-launcher": "dasi-launcher",
         "home-manager": "home-manager",
         "minimal-tmux": "minimal-tmux",
         "niri": "niri",

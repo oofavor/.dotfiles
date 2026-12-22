@@ -13,8 +13,8 @@
     # Reload single-instance Ghostty when config/Stylix theme changes on switch.
     # On NixOS the wrapped binary's comm is truncated to `.ghostty-wrappe`.
     home.activation.reloadGhostty = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      ${pkgs.procps}/bin/pkill -USR2 -x .ghostty-wrappe 2>/dev/null || true
-      ${pkgs.procps}/bin/pkill -USR2 -x ghostty 2>/dev/null || true
+      run ${pkgs.procps}/bin/pkill -USR2 -x .ghostty-wrappe 2>/dev/null || true
+      run ${pkgs.procps}/bin/pkill -USR2 -x ghostty 2>/dev/null || true
     '';
 
     programs.ghostty = {

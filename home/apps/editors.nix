@@ -8,13 +8,14 @@
 {
   config = lib.mkIf config.ofavor.desktop.enable {
     home.packages = with pkgs; [
-      inputs.antigravity-nix.packages.x86_64-linux.default
-      inputs.antigravity-nix.packages.x86_64-linux.google-antigravity-ide
-      inputs.antigravity-nix.packages.x86_64-linux.google-antigravity-cli
+      inputs.antigravity-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
+      inputs.antigravity-nix.packages.${pkgs.stdenv.hostPlatform.system}.google-antigravity-ide
+      inputs.antigravity-nix.packages.${pkgs.stdenv.hostPlatform.system}.google-antigravity-cli
       (
         (t3code.override {
           enableOpencode = true;
           t3code-unwrapped = t3code.unwrapped.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ [ ./t3-stream.patch ];
             postPatch = old.postPatch + ''
               cp .env.example .env
             '';

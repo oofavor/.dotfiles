@@ -15,7 +15,7 @@ in
     '';
 
     services.tlp.settings = {
-      WIFI_PWR_ON_BAT = lib.mkForce "off";
+      WIFI_PWR_ON_BAT = "off";
       RUNTIME_PM_DENYLIST = "01:00.0";
     };
   };

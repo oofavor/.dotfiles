@@ -1,24 +1,51 @@
 # A place for Desktop Environment config
 
-- `launcher/` — standalone Rust Wayland launcher daemon and fast Quickshell socket IPC bridge.
+- `launcher.nix` — wires the `flakes/dasi-launcher` flake (Rust Wayland launcher daemon and fast Quickshell socket IPC bridge).
 - `niri/` — compositor layout, window rules, keybinds, idle/lock.
-- `rices/folio/` contains the Quickshell desktop and its palette catalog.
+- `rices/dasi/` contains the Quickshell desktop and its palette catalog.
   Home Manager generates `common/Generated.qml`.
 - `themes/` generates live colors for Quickshell, Niri, Ghostty, tmux, Fish,
   Starship, Neovim, GTK, btop and Zathura.
 
-## Folio
+## Dasi
 
 Middle-click the clock to toggle between Paper and the last dark palette.
-Use `Mod+Ctrl+T` to choose a palette. All palettes use a 1 px window border,
-12 px corners and a soft shadow.
+Use `Mod+Ctrl+T` to choose a palette. Mono uses a 1 px border, 6 px corners
+and no window shadows.
 
-Use `@tms` or `Mod+Ctrl+O` to search tmux sessions, `~/.dotfiles` and folders
-in `~/projects`. Enter focuses a matching Ghostty window when it can be
+### Mono and the keyboard panels
+
+Use `theme-switch mono` for the dark palette. Select **Words** at the bottom of
+an empty workspace if a different view is saved. Its waves slow down on battery
+and stop for reduced motion. The desktop hides media details while sharing.
+
+- **Mod+/**: search by task, key or alias (`worktree`, `ocr`, `ssh`). Tab and
+  Shift+Tab filter groups. Use arrows, Ctrl+J/K or Page Up/Down to navigate.
+  Enter opens only rows marked ↵. Escape clears filters, then closes.
+- **Mod+B**: select a date with arrows. Page Up/Down change month, Home returns
+  to today, Enter copies `YYYY-MM-DD`. The left column shows ISO week numbers.
+- **Mod+Esc**: select a session action with 1–5, J/K or arrows. Enter reviews
+  logout, restart or shutdown; press Enter again to confirm or Escape to cancel.
+
+Run `node --test home/desktop/rices/dasi/quickshell/test-panels.mjs` to check
+calendar math and shortcut lookup without a running compositor.
+
+### Development
+
+`Mod+grave` toggles a floating scratch terminal. Hiding it detaches its private
+tmux client without stopping your shell. Fish notifies you about unfocused
+commands after 15 seconds, without sending command arguments.
+
+Use `@tmux` or `Mod+Ctrl+O` to search tmux sessions and Git checkouts under
+`~/code`, plus `~/.dotfiles` and `~/obsidian`. TMS and Dasi share `project-index`;
+run `project-index --refresh` to bypass the 30-second cache. Choose a repo and
+press `Ctrl+O` → Manage Git worktrees to create or remove a checkout. Switch
+between checkouts from the same project list. New trees live under `~/code/.worktrees`.
+Enter focuses a matching Ghostty window when it can be
 identified, or opens a client on Code. Use `Ctrl+O` → Open on this workspace to open a client here.
 Use `@ssh` or `Mod+Ctrl+S` to search SSH hosts and Tailscale peers. Enter connects and `Ctrl+O` offers copy options.
 
-Ctrl-click the bracketed count or search for “focus mode” to hide the bar for 25 minutes. Search again to end early.
+Ctrl-click the notification indicator or search for “focus mode” to hide the bar for 25 minutes. Search again to end early.
 `Mod+Ctrl+B` reveals the bar without stopping the timer. A manually hidden
 bar stays hidden when the timer ends.
 
@@ -29,30 +56,30 @@ The default fallback palette ("Soft Graphite") is defined in `modules/desktop/st
 In `Super+Space`, type `timer 15m tea` (seconds, minutes or hours, up to 24h)
 or `remind 17:00 meeting` (next local occurrence). The bar shows the next
 deadline without its label. `timer cancel` asks before removing the next item.
-Timers survive shell reloads in `$XDG_RUNTIME_DIR/folio-timers.json`, not reboots.
-Completion uses normal Folio notifications and respects Do Not Disturb.
+Timers survive shell reloads in `$XDG_RUNTIME_DIR/dasi-timers.json`, not reboots.
+Completion uses normal Dasi notifications and respects Do Not Disturb.
 
 `session save work` saves a named preset after confirmation. `session work`
 opens missing apps, moves one window per supported app to its saved named
 workspace and restores focus. It doesn't close other apps or restore documents,
 terminal contents or exact window geometry. Names use letters, digits, `_` or `-`.
 Niri login restores the last nonempty snapshot automatically; first login opens
-Ghostty, Zen and Throne. Snapshots under `$XDG_STATE_HOME/folio-sessions`
-(default `~/.local/state/folio-sessions`) contain only app IDs, slots and focus.
+Ghostty, Zen and Throne. Snapshots under `$XDG_STATE_HOME/dasi-sessions`
+(default `~/.local/state/dasi-sessions`) contain only app IDs, slots and focus.
 See `niri/session.py` for the supported apps and their launchers.
 
-## Folio Dashboard
+## Dasi Dashboard
 
-`Super+D` toggles the dashboard (`folio-launcher toggle dashboard`). It uses the
+`Super+D` toggles the dashboard (`dasi-launcher toggle dashboard`). It uses the
 same daemon and themes as Search. Type to search, or press `Ctrl+/` for help.
 
 - Navigate with the arrow keys. `Enter` opens details or activates
-  a switch. `Ctrl+H` returns to the selected tile. `Esc` closes Folio.
+  a switch. `Ctrl+H` returns to the selected tile. `Esc` closes Dasi.
 - `Space` toggles Wi-Fi, Bluetooth or mute when the corresponding control is
   selected. On a slider, use left/right for 5% steps, or hold `Shift` for 1%.
   You can also drag the slider or scroll over its row.
 - The player appears only when active. Screen-sharing privacy hides playback
-  details, the network name and device names. A dash on a switch means Folio
+  details, the network name and device names. A dash on a switch means Dasi
   cannot reach the shell. Dashboard polling stops when the view is hidden.
 
 ## Launcher keyboard navigation
@@ -98,10 +125,16 @@ clears both lists. Ctrl+Y joins marked text with newlines; Enter copies only
 the current entry. The Wayland layer publishes accessible controls through
 AccessKit/AT-SPI without exposing Wi-Fi passwords.
 
+In regular search, select **Search the web** below local matches. Enter opens
+Google in the existing Zen window, starting Zen if needed. Ctrl+O picks an
+engine for this search only.
+The first entry in `programs.dasi-launcher.webEngines` is the default; an
+empty list disables the row. `?` still searches files.
+
 Optional Home Manager configuration (commands run as argv, not shell code):
 
 ```nix
-ofavor.desktop.launcher = {
+programs.dasi-launcher = {
   commands."Open logs" = [ "ghostty" "-e" "journalctl" "--user" ];
   webSearches.docs = "https://docs.rs/releases/search?query={query}";
   webSearches.github = "https://github.com/";
@@ -125,11 +158,11 @@ finds Bluetooth, not a disconnect button. `Ctrl+H` returns to the search.
 For precise shortcuts, `120` or `120hz` selects the matching refresh rate;
 `vol 50` targets 50% volume. Press Enter to apply. `@d ` opens Display,
 `@a ` opens Audio and `@w ` opens Wi-Fi. See the [search behavior and design
-notes](launcher/SEARCH.md) for exceptions, ranking and regression checks.
+notes](../../flakes/dasi-launcher/SEARCH.md) for exceptions, ranking and regression checks.
 
-## Personalizing Folio
+## Personalizing Dasi
 
-Select an app, a command, a project in `@tms` or a host in `@ssh`. Open Actions
+Select an app, a command, a project in `@tmux` or a host in `@ssh`. Open Actions
 with `Ctrl+O`. Choose **Pin to Favorites**, then use
 **Move Favorite Up** or **Move Favorite Down** to reorder. Home shows
 Favorites, up to three frequent controls, recent open windows and suggestions.
@@ -145,8 +178,8 @@ repeat in Frequent controls. The Controls list keeps its fixed order. Empty grou
 - `Ctrl+R` in global search recalls a recent query without launching anything.
   **Reset Ranking** clears a result’s learned weight and history after confirmation.
 
-Folio keeps the last 128 eligible selections in
-`$XDG_STATE_HOME/folio-launcher/preferences.json` (normally under
+Dasi keeps the last 128 eligible selections in
+`$XDG_STATE_HOME/dasi-launcher/preferences.json` (normally under
 `~/.local/state`). Weight halves every 14 days. Only short searches matching
 a result name or alias appear in history. Shell input, passwords, clipboard
 contents, file searches and SSH connections are excluded. Explicit SSH pins
@@ -157,7 +190,7 @@ Use **Copy Result ID** in Actions to get the exact ID for Home Manager.
 For example, the following pins Connectors and Files and assigns a shortcut.
 
 ```nix
-ofavor.desktop.launcher = {
+programs.dasi-launcher = {
   favorites = [ "mode:@" "mode:~" ];
   aliases.ff = "mode:~";
 };
@@ -172,20 +205,26 @@ File search keeps the ID `mode:~` for existing favorites and aliases. Type `?` t
 ## Launcher development
 
 From the repository root, `just launcher` builds the incremental Cargo `fast`
-profile at low priority and restarts only Folio. It defaults to four jobs.
+profile at low priority and restarts only Dasi. It defaults to four jobs.
 Use `CARGO_BUILD_JOBS=2 just launcher` for a lighter build. The first run
-still compiles dependencies. Further runs reuse `launcher/target/fast`.
+can take longer while Cargo compiles dependencies. `just launcher` and
+`just test-launcher` share the `flakes/dasi-launcher/target/fast` cache.
+The launcher uses light optimization for quick edits, while dependencies
+stay optimized. To measure a rebuild including restart, run `time just launcher`
+after a source edit.
 
 The development binary runs until the next service restart. Use
 `just launcher-reset` to return to the installed package immediately.
-The Nix release build caches dependencies separately with Crane and keeps
-the release optimizations. See [the launcher guide](launcher/AGENTS.md)
+Nix caches release dependencies separately with Crane. It keeps optimization
+level 3 and tests, but uses 16 codegen units and skips link-time optimization
+for faster switches. A standalone `cargo build --release` still uses ThinLTO.
+See [the launcher guide](../../flakes/dasi-launcher/AGENTS.md)
 for architecture and checks.
 
 ## Launcher appearance
 
-Folio uses the active palette and requests background blur inside the rounded
-launcher panel. Niri disables Xray for `folio-launcher` so the blur samples
+Dasi uses the active palette and requests background blur inside the rounded
+launcher panel. Niri disables Xray for `dasi-launcher` so the blur samples
 the windows beneath it. Without compositor blur, the panel becomes nearly opaque.
 Search keeps a fixed size as results change.
 Results fade near the footer when there’s more to scroll. Previews split the panel without widening it.
@@ -196,20 +235,20 @@ space permits. Use `Alt+P` to toggle them or `Ctrl+/` to find shortcuts.
 Search for `controls` to browse controls and standalone commands. Enter opens a control;
 type there to filter its actions. Turning off Wi-Fi and disconnecting a
 Bluetooth device require a second Enter.
-Folio stays open for changes you make in place, including themes, audio outputs,
+Dasi stays open for changes you make in place, including themes, audio outputs,
 refresh rates, power profiles, toggles, media controls, copies and quick notes.
 The footer shows progress and the result. In Audio, press Enter on Volume to
 mute or unmute the speakers. Opening an app, window, notification or separate
-panel dismisses Folio.
-`@` and `Super+P` open the same list. Exact aliases such as `@t` for Themes take priority
+panel dismisses Dasi.
+`@` and `Super+A` open the same list. Exact aliases such as `@t` for Themes take priority
 over partial matches. Enter and Space open the same section. `Ctrl+H` or
 Backspace in an empty input returns to the parent with that row selected.
 
-Set `FOLIO_REDUCED_MOTION=1` in the launcher service environment to keep
+Set `DASI_REDUCED_MOTION=1` in the launcher service environment to keep
 fades while disabling movement and the caret pulse. The default caret
 stops pulsing after five idle seconds.
 
-Run `folio-launcher render-test /tmp/folio-previews` to check layout and
+Run `dasi-launcher render-test /tmp/dasi-previews` to check layout and
 motion, render sample screens and benchmark the renderer. The sample screens
 use mock control data and can include real open-window titles.
 
@@ -223,14 +262,20 @@ Apps can supply actions such as New Window. Windows support fullscreen and
 close. Closing a window and deleting a clipboard entry require confirmation.
 Projects can open a terminal or file manager in their directory.
 
-## Folio keybinds
+## Dasi keybinds
+
+Edit `niri/keys.json` to remap the shortcuts shown in Dasi. Niri and the
+shortcut sheet read the same key combinations; actions stay in `niri/bindings.nix`
+and `screen-tools.nix`. `niri/slots.nix` defines the ordered workspace names and
+app matches. The host assigns the numbered slots to physical displays.
+
 
 | Keys            | Action                         |
 | --------------- | ------------------------------ |
 | `Mod+R` / `Mod+Space` | search apps, windows and actions |
-| `Mod+A` / `Mod+P` | launcher controls and commands |
+| `Mod+A` | launcher controls and commands |
 | `Mod+N` / `Mod+B` | launcher inbox / calendar     |
-| `Mod+/`         | Folio shortcuts                |
+| `Mod+/`         | Dasi shortcuts                |
 | `Mod+Shift+N`   | toggle Do Not Disturb          |
 | `Mod+Escape`    | power menu                     |
 | `Mod+Alt+L`     | lock                           |
@@ -247,7 +292,7 @@ Projects can open a terminal or file manager in their directory.
 | `Mod+Ctrl+T`    | live theme switcher (`@theme`)      |
 | `Mod+Shift+/`   | all keybinds                   |
 
-On Folio, hover the app name to reveal the window title and click it to open `folio-launcher`. Click a workspace tab to switch to it, or scroll over the tabs to cycle through workspaces.
+On Dasi, hover the app name to reveal the window title and click it to open `dasi-launcher`. Click a workspace tab to switch to it, or scroll over the tabs to cycle through workspaces.
 System tray icons live directly in the right rail and collapse to `TRAY` when crowded.
 Network warnings open `@wifi` in the launcher or Throne.
 Click the bracketed count, press `Super+N` or enter `@n ` to open the launcher
@@ -280,10 +325,10 @@ Clipboard search shows local image thumbnails, hex swatches, link domains and co
 
 Click the battery to open `@power` in the launcher (right-click cycles power profiles, middle-click toggles Awake, scroll adjusts brightness). Hover the battery for status and watts. The top bar shows `AWAKE` while idle sleep is inhibited.
 Click the clock to open the calendar under the clock (right-click toggles Do Not Disturb, middle-click toggles Paper/dark), then use `←` / `→` to change months and `Home` for today. `Esc` closes the calendar directly.
-Empty workspaces default to `Contours`. Search for `Orbit view`, `Words view` (with synced lyrics), or `Contours view` to switch. Contours stay still on battery, on the lock screen and with reduced motion.
+Empty workspaces show a continuous dithered wind field with pointer ripples and synced lyrics. Gusts change its speed and shape, and playback increases the flow. It pauses under tiled windows, panels, overview, lock and reduced motion. After editing `Wind.frag`, rebuild its `.qsb` with the command in the shader header.
 In search, Enter focuses a matching window. Use `Ctrl+O` to launch another instance
 when a desktop entry is available. Use `;` for clipboard, `:` for emoji,
-`@tms` for projects, `@ssh` for hosts, `=` for math, `+` for notes and `>` for shell commands.
+`@tmux` for tmux sessions, `@rex` for Rex sessions, `@ssh` for hosts, `=` for math, `+` for notes and `>` for shell commands.
 
 ## Notification previews
 
@@ -296,11 +341,11 @@ Cards lean toward the pointer and settle back on leave. Plain alerts have no
 hover toolbar. Only app-provided actions and inline replies add a button row.
 Drag right or right-click to hide without marking read. **Reply** appears for apps providing native inline replies; Enter
 sends and Escape cancels. App images and local player art can expand on hover.
-Folio does not download remote artwork. Sounds are off by default.
+Dasi does not download remote artwork. Sounds are off by default.
 
 The local inbox saves up to 100 text entries for seven days under Quickshell's
 private `notifications` state directory. Storage is plaintext, not encrypted.
-Transient alerts and those marked `x-folio-private` are skipped. Restored entries
+Transient alerts and those marked `x-dasi-private` are skipped. Restored entries
 have no live actions, images or reply drafts. Use `@n clear` to erase history.
 Use `quickshell ipc call notifications configure APP_KEY SETTING VALUE` with the
 lowercase desktop entry or app name. `sound` accepts 0 (off), 1 (message), 2 (bell)
@@ -312,13 +357,13 @@ run `quickshell ipc call notifications configure APP_KEY preview 1` or use
 To test the stack, close any open panels, turn off Do Not Disturb, then run:
 
 ```sh
-notify-send -a Folio Alice 'First message'
-notify-send -a Folio Alice 'Second message'
-notify-send -a Folio Alice 'Third message'
-notify-send -a Folio Bob 'Separate conversation'
+notify-send -a Dasi Alice 'First message'
+notify-send -a Dasi Alice 'Second message'
+notify-send -a Dasi Alice 'Third message'
+notify-send -a Dasi Bob 'Separate conversation'
 ```
 
 IPC from scripts: `quickshell ipc call panels toggle <calendar|power|keys|launcher|notices|wifi|bluetooth|audio|refresh|power_mode>`,
-`quickshell ipc call panels launcher "<prefix>"` (spawns `folio-launcher` in a mode, e.g. `;` clipboard),
+`quickshell ipc call panels launcher "<prefix>"` (spawns `dasi-launcher` in a mode, e.g. `;` clipboard),
 `quickshell ipc call notifications toggleDnd`, `quickshell ipc call toggles nightLight`,
 `quickshell ipc call recorder <started|stopped>` (sent by `screen-record`; drives the bar timer).

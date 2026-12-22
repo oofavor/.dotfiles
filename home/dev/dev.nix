@@ -21,40 +21,25 @@ let
       "i686-linux-android"
     ];
   };
-in
-{
-  # Per-project dev shells: `echo "use flake" > .envrc && direnv allow`.
-  programs.direnv = {
-    enable = true;
-    nix-direnv.enable = true;
-    config.global.hide_env_diff = true;
-  };
-
-  home.packages =
-    with pkgs;
-    [
-      gcc
-      codex
-      opencode
-    ]
-    ++ lib.optionals (builtins.elem "zig" config.ofavor.dev.langs) [ zig ]
-    ++ lib.optionals (builtins.elem "rust" config.ofavor.dev.langs) [ rust ]
-    ++ lib.optionals (builtins.elem "node" config.ofavor.dev.langs) [
+  languages = with pkgs; {
+    zig = [ zig ];
+    rust = [ rust ];
+    node = [
       nodejs
       typescript
       bun
       pnpm
       biome
-    ]
-    ++ lib.optionals (builtins.elem "go" config.ofavor.dev.langs) [
+    ];
+    go = [
       go
       air # live reload
       delve # debugger
       golangci-lint
       gotools # goimports, godoc, gorename, etc.
-    ]
-    ++ lib.optionals (builtins.elem "prolog" config.ofavor.dev.langs) [ swi-prolog ]
-    ++ lib.optionals (builtins.elem "python" config.ofavor.dev.langs) [
+    ];
+    prolog = [ swi-prolog ];
+    python = [
       (python3.withPackages (ps: [
         ps.playwright # headless screenshots (huashu-design verify/polish scripts)
         ps.pillow
@@ -63,10 +48,36 @@ in
       ruff
       pyright
     ];
+  };
+  supported = builtins.attrNames languages;
+in
+{
+  options.ofavor.dev.langs = lib.mkOption {
+    type = lib.types.listOf (lib.types.enum supported);
+    default = supported;
+    description = "Development languages to install";
+  };
+  config = {
+    # Per-project dev shells: `echo "use flake" > .envrc && direnv allow`.
+    programs.direnv = {
+      enable = true;
+      nix-direnv.enable = true;
+      config.global.hide_env_diff = true;
+    };
 
-  # Playwright's own browser downloads don't run on NixOS; point it at the nixpkgs build.
-  home.sessionVariables = lib.mkIf (builtins.elem "python" config.ofavor.dev.langs) {
-    PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
-    PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+    home.packages =
+      with pkgs;
+      [
+        gcc
+        codex
+        opencode
+      ]
+      ++ lib.concatMap (lang: languages.${lang}) (lib.unique config.ofavor.dev.langs);
+
+    # Playwright's own browser downloads don't run on NixOS; point it at the nixpkgs build.
+    home.sessionVariables = lib.mkIf (builtins.elem "python" config.ofavor.dev.langs) {
+      PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+      PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+    };
   };
 }

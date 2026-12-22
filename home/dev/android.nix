@@ -29,6 +29,8 @@ let
   ndk = "${sdk}/ndk/${ndkVersion}";
 in
 {
+  options.ofavor.dev.android.enable = lib.mkEnableOption "Android SDK, NDK, emulator and JDK";
+
   config = lib.mkIf config.ofavor.dev.android.enable {
     home.packages = [
       android.androidsdk # adb, emulator, sdkmanager, avdmanager

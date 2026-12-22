@@ -73,9 +73,9 @@ in
         ]
         // {
           "inode/directory" = "io.github.lgse.Strata.desktop";
+          "x-scheme-handler/discord" = "discord.desktop";
           "x-scheme-handler/tg" = "org.telegram.desktop.desktop";
           "x-scheme-handler/tonsite" = "org.telegram.desktop.desktop";
-          "x-scheme-handler/discord" = "vesktop.desktop";
           "x-scheme-handler/antigravity" = "antigravity.desktop";
           "x-scheme-handler/claude-cli" = "claude-code-url-handler.desktop";
           "x-scheme-handler/rex" = "dev.shuv.rex-rune.desktop";

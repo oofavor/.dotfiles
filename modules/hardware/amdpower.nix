@@ -1,4 +1,4 @@
-{ ... }:
+{ lib, ... }:
 {
   boot.kernelParams = [
     "amd_pstate=active" # AMD P-State EPP driver (best frequency scaling)
@@ -9,7 +9,12 @@
   ];
 
   # AMD hardware watchdog timer; unused with nowatchdog and causes periodic wakeups.
-  boot.blacklistedKernelModules = [ "sp5100_tco" ];
+  # bitland_mifs_wmi lacks the TM2107 profile quirk on Linux 7.3.x (mis-maps 0=performance
+  # as balanced and mis-parses return codes); redmi_wmi still handles Fn keys separately.
+  boot.blacklistedKernelModules = [
+    "sp5100_tco"
+    "bitland_mifs_wmi"
+  ];
 
   # Reduce how often dirty pages are flushed to disk (default 500 = 5s, 1500 = 15s)
   boot.kernel.sysctl."vm.dirty_writeback_centisecs" = 1500;
@@ -52,12 +57,10 @@
       TLP_PROFILE_BAT = "SAV";
       TLP_AUTO_SWITCH = 1;
 
-      # ── Native ACPI platform profile (EC/PMF firmware TDP + fan curve) ──
-      # Replaces raw /dev/mem ryzenadj writes, which raced with amdgpu/ACPI
-      # and deadlocked the Rembrandt SMU mailbox on profile transitions.
-      PLATFORM_PROFILE_ON_AC = "performance";
-      PLATFORM_PROFILE_ON_BAT = "balanced";
-      PLATFORM_PROFILE_ON_SAV = "low-power";
+      # ── Native ACPI platform profile ───────────────────────────────
+      # Disabled while bitland_mifs_wmi is blacklisted (see blacklistedKernelModules):
+      # re-enable AC=performance / BAT=balanced / SAV=low-power once the upstream
+      # TM2107 quirk lands in linuxPackages_latest.
 
       # ── CPU ────────────────────────────────────────────────────────
       # _ON_AC = Performance, _ON_BAT = Balanced, _ON_SAV = Silent (power-saver)
@@ -118,7 +121,7 @@
 
       # ── WiFi (power save on battery, see rtw89.nix) ────────────────
       WIFI_PWR_ON_AC = "off";
-      WIFI_PWR_ON_BAT = "on";
+      WIFI_PWR_ON_BAT = lib.mkDefault "on";
 
       # ── Radios ─────────────────────────────────────────────────────
       DEVICES_TO_DISABLE_ON_BAT_NOT_IN_USE = "bluetooth";

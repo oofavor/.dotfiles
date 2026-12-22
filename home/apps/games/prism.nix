@@ -5,6 +5,8 @@
   ...
 }:
 {
+  options.ofavor.games.prism.enable = lib.mkEnableOption "Prism Launcher";
+
   config = lib.mkIf (config.ofavor.games.enable || config.ofavor.games.prism.enable) {
     home.packages = with pkgs; [
       (prismlauncher.override {

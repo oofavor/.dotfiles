@@ -14,7 +14,11 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    crane.url = "github:ipetkov/crane";
+
+    dasi-launcher = {
+      url = "path:./flakes/dasi-launcher";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     home-manager = {
       url = "github:nix-community/home-manager";
@@ -24,7 +28,7 @@
     nixos-hardware.url = "github:NixOS/nixos-hardware";
 
     ardia = {
-      url = "github:Yucklys/ardia-flake";
+      url = "github:ardia-browser/ardia";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -106,10 +110,11 @@
         {
           hostname,
           username ? "ofavor",
+          system ? "x86_64-linux",
           extraModules ? [ ],
         }:
         nixpkgs.lib.nixosSystem {
-          system = "x86_64-linux";
+          inherit system;
           specialArgs = {
             inherit inputs username;
           };
@@ -140,17 +145,22 @@
     {
       formatter.x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.nixfmt-tree;
 
-      devShells.x86_64-linux.launcher =
+      devShells.x86_64-linux =
         let
           pkgs = nixpkgs.legacyPackages.x86_64-linux;
         in
-        pkgs.mkShell {
-          nativeBuildInputs = with pkgs; [
-            cargo
-            rustc
-            pkg-config
-          ];
-          buildInputs = [ pkgs.libxkbcommon ];
+        {
+          default = pkgs.mkShell {
+            packages = with pkgs; [
+              just
+              nodejs
+              statix
+              deadnix
+              ruff
+              nixfmt
+              python3
+            ];
+          };
         };
 
       nixosConfigurations = {

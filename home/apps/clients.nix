@@ -41,9 +41,9 @@
             # Block audio/video autoplay so background pages don't wake decoders.
             "media.autoplay.default" = 5;
             "media.autoplay.blocking_policy" = 2;
-            # Unload idle tabs after 5m and throttle background JS timers to 10s.
+            # Unload idle tabs after 3m and throttle background JS timers to 10s.
             "zen.tab-unloader.enabled" = true;
-            "zen.tab-unloader.timeout-minutes" = 5;
+            "zen.tab-unloader.timeout-minutes" = 3;
             "browser.tabs.unloadOnLowMemory" = true;
             "dom.timeout.enable_budget_timer_throttling" = true;
             "dom.min_background_timeout_value" = 10000;
@@ -52,8 +52,8 @@
     };
 
     home.packages = with pkgs; [
-      inputs.ardia.packages.x86_64-linux.default
-      vesktop
+      inputs.ardia.packages.${pkgs.stdenv.hostPlatform.system}.default
+      discord
       obsidian
       qbittorrent
       telegram-desktop
