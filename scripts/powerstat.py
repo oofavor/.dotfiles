@@ -17,15 +17,18 @@ def read_procs():
     procs = {}
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
-            stat = open(f"/proc/{pid}/stat").read()
+            with open(f"/proc/{pid}/stat") as f:
+                stat = f.read()
             fields = stat[stat.rindex(")") + 2 :].split()
             cpu = int(fields[11]) + int(fields[12])  # utime + stime, in jiffies
             ctx = 0
             for tid in os.listdir(f"/proc/{pid}/task"):
-                for line in open(f"/proc/{pid}/task/{tid}/status"):
-                    if "ctxt_switches" in line:
-                        ctx += int(line.split()[1])
-            cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ")
+                with open(f"/proc/{pid}/task/{tid}/status") as f:
+                    for line in f:
+                        if "ctxt_switches" in line:
+                            ctx += int(line.split()[1])
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ")
             name = cmd.decode(errors="replace")[:80] or f"[{stat[stat.index('(') + 1 : stat.rindex(')')]}]"
             procs[pid] = (ctx, cpu, name)
         except (OSError, ValueError, IndexError):
@@ -35,7 +38,9 @@ def read_procs():
 
 def read_irqs():
     irqs = {}
-    for line in open("/proc/interrupts").readlines()[1:]:
+    with open("/proc/interrupts") as f:
+        lines = f.readlines()[1:]
+    for line in lines:
         parts = line.split()
         count, i = 0, 1
         while i < len(parts) and parts[i].isdigit():
@@ -47,21 +52,25 @@ def read_irqs():
 
 def main():
     seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 30
-    if open(f"{BAT}/status").read().strip() != "Discharging":
-        print("note: not on battery, power_now is not meaningful\n")
+    with open(f"{BAT}/status") as f:
+        if f.read().strip() != "Discharging":
+            print("note: not on battery, power_now is not meaningful\n")
 
     print(f"measuring for {seconds:.0f}s…", flush=True)
     procs0, irqs0, start = read_procs(), read_irqs(), time.time()
     watts = []
     while time.time() - start < seconds:
         time.sleep(2)
-        watts.append(int(open(f"{BAT}/power_now").read()) / 1e6)
+        with open(f"{BAT}/power_now") as f:
+            watts.append(int(f.read()) / 1e6)
     procs1, irqs1, elapsed = read_procs(), read_irqs(), time.time() - start
 
     print(f"power: {sum(watts) / len(watts):.2f} W avg ({min(watts):.2f}–{max(watts):.2f}) over {elapsed:.0f}s")
     for light in os.scandir("/sys/class/backlight"):
-        level = int(open(f"{light.path}/brightness").read())
-        peak = int(open(f"{light.path}/max_brightness").read())
+        with open(f"{light.path}/brightness") as f:
+            level = int(f.read())
+        with open(f"{light.path}/max_brightness") as f:
+            peak = int(f.read())
         print(f"brightness: {100 * level // peak}%")
     print()
 

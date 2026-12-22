@@ -11,6 +11,7 @@ let
       pkgs.python3
       config.programs.niri.package
     ];
+    runtimeEnv.POWERLOG_INTERNAL_OUTPUT = config.ofavor.desktop.outputs.internal;
     text = ''
       exec python3 ${../../scripts/powerlog.py} "$@"
     '';
