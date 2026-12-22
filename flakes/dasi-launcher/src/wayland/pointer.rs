@@ -1,5 +1,5 @@
 use super::DaemonApp;
-use crate::render::HitTarget;
+use crate::layout::HitTarget;
 use crate::state::Mode;
 use smithay_client_toolkit::delegate_pointer;
 use smithay_client_toolkit::seat::pointer::{
@@ -13,6 +13,7 @@ impl DaemonApp {
         let Some(ref win) = self.window else {
             return;
         };
+        if win.hit_map.revision != self.state.revision { return; }
         let target = win.hit_map.hit(x, y);
         if self.state.show_help
             && !matches!(&target, Some(HitTarget::HelpBody | HitTarget::ToggleHelp))
@@ -55,35 +56,12 @@ impl DaemonApp {
     }
 
     fn activate_at(&mut self, target: HitTarget, pointer_x: Option<f32>) {
-        if let Some(win) = &mut self.window { win.scroll = None; }
+        let Some(win) = &mut self.window else { return };
+        let revision = win.hit_map.revision;
+        if revision != self.state.revision { return; }
+        win.scroll = None;
         match target {
-            HitTarget::TogglePanel => {
-                self.cancel_repeat();
-                self.state.toggle_panel();
-            }
-            HitTarget::ToggleHelp => {
-                self.cancel_repeat();
-                self.state.toggle_help();
-            }
-            HitTarget::TogglePreview => {
-                self.cancel_repeat();
-                self.state.toggle_preview();
-            }
-            HitTarget::HelpBody => return,
-            HitTarget::PanelBack => self.state.panel_back(),
-            HitTarget::PanelBody => return,
-            HitTarget::PanelRow(index) => {
-                if let Some(panel) = &mut self.state.panel {
-                    panel.select(index);
-                    self.state.run_panel_action();
-                }
-            }
-            HitTarget::Back => self.state.step_back(),
-            HitTarget::ClearInput => self.state.clear_input(),
-            HitTarget::TogglePasswordVis => {
-                self.state.show_password = !self.state.show_password;
-            }
-            HitTarget::Row(idx) => self.state.activate(idx, self.modifiers.shift),
+            HitTarget::PanelBody | HitTarget::HelpBody => return,
             HitTarget::LevelBar {
                 row,
                 kind,
@@ -97,18 +75,11 @@ impl DaemonApp {
                 self.state.set_level(kind, pct);
                 self.dragging_level = Some((kind, bar_x, bar_w));
             }
-            HitTarget::ConfirmDelete => {
-                if self.state.armed == "Delete" {
-                    self.state.activate(self.state.selected, true);
+            other => {
+                if matches!(other, HitTarget::TogglePanel | HitTarget::ToggleHelp | HitTarget::TogglePreview) {
+                    self.cancel_repeat();
                 }
-            }
-            HitTarget::ActivateSelected => {
-                if self.state.pending_network.is_some() {
-                    self.state.submit_password();
-                } else {
-                    let sel = self.state.selected;
-                    self.state.activate(sel, self.modifiers.shift);
-                }
+                crate::controller::dispatch(&mut self.state, other, self.modifiers.shift, Some(revision));
             }
         }
         self.flush_async_requests();
@@ -124,6 +95,7 @@ impl DaemonApp {
         let Some(ref win) = self.window else {
             return;
         };
+        if win.hit_map.revision != self.state.revision { return; }
         let target = win.hit_map.hit(x, y);
         if let Some(panel) = &mut self.state.panel {
             if let Some(HitTarget::PanelRow(index)) = target
@@ -254,7 +226,7 @@ impl PointerHandler for DaemonApp {
                 } if on_sheet => {
                     let preview = self.state.mode() == Mode::Files && self.window.as_ref()
                         .and_then(|w| w.last_layout.as_ref()).is_some_and(|l| l.preview_w > 0
-                            && ev.position.0 >= (crate::render::SHADOW_PAD_X + l.list_w()) as f64);
+                            && ev.position.0 >= (crate::layout::SHADOW_PAD_X + l.list_w()) as f64);
                     if !self.state.show_help && !self.state.dashboard() && self.state.panel.is_none()
                         && self.state.pending_network.is_none() && !preview
                     {

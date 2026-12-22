@@ -1,7 +1,9 @@
+use crate::presentation::LauncherView;
 mod accessibility;
 mod input;
 mod pointer;
 mod protocol;
+mod shortcuts;
 mod window;
 mod worker;
 
@@ -9,7 +11,8 @@ use crate::apps::AppStore;
 use crate::config::AppConfig;
 use crate::levels::LevelKind;
 use crate::niri::NiriClient;
-use crate::render::{Renderer, compute_layout};
+use crate::render::Renderer;
+use crate::layout::compute_layout;
 use crate::sources;
 use crate::state::{AsyncRequest, LauncherState};
 
@@ -155,8 +158,9 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
 
     // Pre-warm glyph cache with a single offscreen render so the VERY FIRST hotkey press is ~1ms!
     {
-        let layout = compute_layout(&state, 1280, 800);
-        let _ = renderer.render_sheet(&state, &layout, 2.0);
+        let view = LauncherView::new(&state);
+        let layout = compute_layout(&view.sheet, 1280, 800);
+        let _ = renderer.render_sheet(&view, &layout, 2.0);
     }
 
     // Pre-allocate SHM pools (8 MiB for HiDPI sheet double-buffering, 4 KiB for 1x1 scrim).

@@ -1,10 +1,9 @@
+use crate::presentation::{LauncherView, SheetView};
 use super::DaemonApp;
 use crate::motion::{ListScroll, Motion};
 use crate::qs_ipc;
-use crate::render::{
-    CORNER_RADIUS, HitMap, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout, compute_layout,
-    copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888, layout_at, sheet_top,
-};
+use crate::layout::{CORNER_RADIUS, HitMap, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout, compute_layout, sheet_top};
+use crate::render::{TextMetrics, copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888};
 use smithay_client_toolkit::compositor::Region;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -285,7 +284,7 @@ impl DaemonApp {
         {
             return layout.max_rows;
         }
-        compute_layout(&self.state, 1280, 800).max_rows
+        compute_layout(&SheetView::new(&self.state), 1280, 800).max_rows
     }
 
     pub(super) fn redraw(&mut self) {
@@ -326,32 +325,10 @@ impl DaemonApp {
                     let (y, moving) = scroll.sample(t_start);
                     (Some(y), moving)
                 });
-                let layout = layout_at(&self.state, win.width, full_h, pixels);
-                if pixels.is_some() && win.last_layout.as_ref().is_none_or(|old| {
-                    old.scroll_y != layout.scroll_y || old.first_full != layout.first_full
-                        || old.visible_rows != layout.visible_rows
-                }) {
-                    self.state.follow_viewport(layout.first_full, layout.visible_rows);
-                    win.content_dirty = true;
-                }
-                if !self.state.show_help && !self.state.dashboard() && self.state.panel.is_none()
-                    && self.state.pending_network.is_none() && !self.state.items.is_empty()
-                {
-                    self.state.viewport_y = Some(layout.scroll_y);
-                    self.state.scroll_offset = layout.first_full;
-                }
-                if let Some(panel) = &mut self.state.panel {
-                    panel.first_visible = panel.viewport_start(layout.panel_capacity());
-                }
-                if self.state.show_help {
-                    let (rows, columns) = layout.help_grid();
-                    self.state.help_offset = self.state.help_offset.min(
-                        self.state
-                            .help_bindings()
-                            .len()
-                            .saturating_sub(rows * columns),
-                    );
-                }
+                let (layout, changed) = crate::controller::resolve_viewport(
+                    &mut self.state, win.width, full_h, pixels, win.last_layout.as_ref(),
+                );
+                win.content_dirty |= changed || win.hit_map.revision != self.state.revision;
                 let position = layout
                     .row_y(self.state.selected, self.state.active_row_height() as f32)
                     .unwrap_or_default();
@@ -394,14 +371,15 @@ impl DaemonApp {
                     let dmg = if same_opacity { caret_dmg } else { None };
                     (need_blit, dmg)
                 } else {
-                    let was_content_dirty = win.content_dirty;
-                    let (_pm, hits) = self
-                        .renderer
-                        .render_frame(&self.state, &layout, scale as f32, &frame);
-                    if was_content_dirty {
+                    let view = LauncherView::new(&self.state);
+                    let (hits, footer) = layout.interactions(
+                        &view, &frame, &mut TextMetrics(&mut self.renderer, scale as f32),
+                    );
+                    if win.content_dirty || win.hit_map != hits {
                         self.access.update(&self.state, &hits);
                     }
                     win.hit_map = hits;
+                    self.renderer.paint(&view, &layout, scale as f32, &frame, footer);
                     win.content_dirty = false;
                     win.last_visual = Some(cur_visual);
                     (true, None)
@@ -463,7 +441,7 @@ impl DaemonApp {
                 }
             }
 
-            let top_y = sheet_top(&self.state, full_h);
+            let top_y = sheet_top(self.state.bar_offset(), full_h);
             let sub_x = (win.width - layout.surface_w) / 2;
             let sub_y = (top_y - win.bar_offset - SHADOW_PAD_TOP + lift).max(0);
             let bounds = (

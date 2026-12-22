@@ -1,7 +1,6 @@
 mod dashboard;
 mod footer;
 mod header;
-mod layout;
 mod overlays;
 mod preview;
 mod preview_file;
@@ -9,14 +8,14 @@ mod primitives;
 mod rows;
 mod text;
 
-pub use layout::{
-    CORNER_RADIUS, MIN_PREVIEW_WIDTH, DisplayEntry, HitMap, HitTarget, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X,
-    SheetLayout, compute_layout, layout_at, sheet_top,
-};
-pub use primitives::{copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888, render_full_preview};
+use crate::layout;
+use layout::{CORNER_RADIUS, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout};
+#[cfg(feature = "render-test")]
+pub use primitives::render_full_preview;
+pub use primitives::{copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888};
 
 use crate::config::{AppConfig, Rgba};
-use crate::state::LauncherState;
+use crate::presentation::LauncherView;
 use cosmic_text::{CacheKey, FontSystem, SwashCache};
 use layout::INPUT_H;
 use primitives::{
@@ -354,19 +353,14 @@ impl Renderer {
         }
     }
 
-    pub fn prewarm_chrome(&mut self, state: &LauncherState, layout: &SheetLayout, scale: f32) {
+    pub fn prewarm_chrome(&mut self, state: &LauncherView, layout: &SheetLayout, scale: f32) {
         let _ = self.ensure_chrome(state, layout, scale);
     }
 
-    fn ensure_chrome(
-        &mut self,
-        state: &LauncherState,
-        layout: &SheetLayout,
-        scale: f32,
-    ) -> &Pixmap {
+    fn ensure_chrome(&mut self, state: &LauncherView, layout: &SheetLayout, scale: f32) -> &Pixmap {
         let pw = ((layout.surface_w as f32) * scale).round().max(1.0) as u32;
         let ph = ((layout.surface_h as f32) * scale).round().max(1.0) as u32;
-        let t = &state.theme;
+        let t = state.theme;
 
         let key = ChromeKey {
             pw,
@@ -397,7 +391,17 @@ impl Renderer {
 
         if t.id == "mono" {
             fill_rounded_rect(&mut pm, scale, ox, oy, sw, sh, 6.0, t.panel_bg);
-            stroke_rounded_rect(&mut pm, scale, ox + 0.5, oy + 0.5, sw - 1.0, sh - 1.0, 5.5, 1.0, t.outline);
+            stroke_rounded_rect(
+                &mut pm,
+                scale,
+                ox + 0.5,
+                oy + 0.5,
+                sw - 1.0,
+                sh - 1.0,
+                5.5,
+                1.0,
+                t.outline,
+            );
         } else {
             // 1. Multi-layer smooth rounded macOS window drop shadow (single-pass analytic SDF + 1D edges).
             let cut_inset = CORNER_RADIUS + 2.0;
@@ -447,11 +451,7 @@ impl Renderer {
             );
 
             // Replace the shadow inside the panel so it cannot darken the glass.
-            let opacity = if self.glass {
-                0.94
-            } else {
-                0.99
-            };
+            let opacity = if self.glass { 0.94 } else { 0.99 };
             let top = t.panel_bg.alpha(opacity);
             let bottom = t.panel_bg.mix(t.bg, 0.55).alpha(opacity + 0.03);
             fill_rounded_rect_vgrad_source(
@@ -479,7 +479,15 @@ impl Renderer {
             );
 
             // A narrow top reflection catches the rim without outlining every edge.
-            fill_rect(&mut pm, scale, ox + CORNER_RADIUS, oy, sw - CORNER_RADIUS * 2., 1., t.fg.alpha(0.075));
+            fill_rect(
+                &mut pm,
+                scale,
+                ox + CORNER_RADIUS,
+                oy,
+                sw - CORNER_RADIUS * 2.,
+                1.,
+                t.fg.alpha(0.075),
+            );
         }
 
         if self.chrome_cache.len() >= 4 {
@@ -561,10 +569,10 @@ impl Renderer {
 
     pub fn render_sheet(
         &mut self,
-        state: &LauncherState,
+        state: &LauncherView,
         layout: &SheetLayout,
         scale: f32,
-    ) -> (&Pixmap, HitMap) {
+    ) -> &Pixmap {
         self.render_frame(state, layout, scale, &Default::default())
     }
 
@@ -574,11 +582,23 @@ impl Renderer {
 
     pub fn render_frame(
         &mut self,
-        state: &LauncherState,
+        state: &LauncherView,
         layout: &SheetLayout,
         scale: f32,
         frame: &crate::motion::Frame,
-    ) -> (&Pixmap, HitMap) {
+    ) -> &Pixmap {
+        let footer = layout::footer(state, layout, frame, &mut TextMetrics(self, scale));
+        self.paint(state, layout, scale, frame, footer)
+    }
+
+    pub fn paint(
+        &mut self,
+        state: &LauncherView,
+        layout: &SheetLayout,
+        scale: f32,
+        frame: &crate::motion::Frame,
+        footer: layout::Footer,
+    ) -> &Pixmap {
         let pw = ((layout.surface_w as f32) * scale).round().max(1.0) as u32;
         let ph = ((layout.surface_h as f32) * scale).round().max(1.0) as u32;
         self.caret_backup = None;
@@ -598,8 +618,7 @@ impl Renderer {
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
         let sw = layout.sheet_w as f32;
-        let sh = layout.sheet_h as f32;
-        let t = &state.theme;
+        let t = state.theme;
         if layout.preview_w > 0 {
             let fy = oy + layout.footer_y as f32;
             let split_x = ox + layout.list_w() as f32;
@@ -620,16 +639,16 @@ impl Renderer {
                 body_h,
                 recess,
             );
-            fill_rect(&mut pixmap, scale, split_x, body_top, 1.0, body_h, input_div);
+            fill_rect(
+                &mut pixmap,
+                scale,
+                split_x,
+                body_top,
+                1.0,
+                body_h,
+                input_div,
+            );
         }
-        let mut hits = HitMap::default();
-        hits.sheet_rect = Some(LogicalRect {
-            x: ox,
-            y: oy,
-            w: sw,
-            h: sh,
-        });
-
         // Consistent 1px hairline anchor separating the search/header bar from body content.
         fill_rect(
             &mut pixmap,
@@ -641,15 +660,61 @@ impl Renderer {
             t.fg.alpha(if t.is_light { 0.08 } else { 0.07 }),
         );
 
-        self.draw_input_bar(&mut pixmap, &mut hits, state, layout, scale, frame);
-        if state.dashboard() && !state.show_help {
-            self.draw_dashboard(&mut pixmap, &mut hits, state, layout, scale, frame);
+        self.draw_input_bar(&mut pixmap, state, layout, scale, frame);
+        if state.sheet.dashboard && !state.sheet.show_help {
+            self.draw_dashboard(&mut pixmap, state, layout, scale, frame);
         } else {
-            self.draw_body(&mut pixmap, &mut hits, state, layout, scale, frame);
+            self.draw_body(&mut pixmap, state, layout, scale, frame);
         }
-        self.draw_footer(&mut pixmap, &mut hits, state, layout, scale, frame);
+        self.draw_footer(&mut pixmap, state, layout, scale, frame, footer);
 
-        let pm_ref = self.scratch.insert(pixmap);
-        (pm_ref, hits)
+        self.scratch.insert(pixmap)
+    }
+}
+
+pub struct TextMetrics<'a>(pub &'a mut Renderer, pub f32);
+impl layout::Metrics for TextMetrics<'_> {
+    fn label(&mut self, text: &str, primary: bool) -> f32 {
+        let family = self.0.sans_family.clone();
+        self.0.measure_text(
+            self.1,
+            text,
+            &family,
+            12.,
+            if primary {
+                cosmic_text::Weight::MEDIUM
+            } else {
+                cosmic_text::Weight::NORMAL
+            },
+            None,
+        )
+    }
+    fn key(&mut self, text: &str) -> f32 {
+        let family = self.0.mono_code_family.clone();
+        self.0.measure_text(
+            self.1,
+            text,
+            &family,
+            10.5,
+            cosmic_text::Weight::MEDIUM,
+            None,
+        )
+    }
+    fn metadata(&mut self, text: &str, max: f32) -> (String, f32) {
+        let family = self.0.sans_family.clone();
+        self.0.elide_text(
+            self.1,
+            text,
+            &family,
+            12.5,
+            cosmic_text::Weight::NORMAL,
+            max,
+        )
+    }
+}
+
+impl Rgba {
+    fn to_skia(self) -> tiny_skia::Color {
+        tiny_skia::Color::from_rgba8(self.r, self.g, self.b, self.a)
     }
 }

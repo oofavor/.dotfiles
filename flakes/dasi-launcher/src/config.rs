@@ -46,10 +46,6 @@ impl Rgba {
         Self::new(blend(self.r, other.r), blend(self.g, other.g), blend(self.b, other.b), blend(self.a, other.a))
     }
 
-    pub fn to_skia(self) -> tiny_skia::Color {
-        tiny_skia::Color::from_rgba8(self.r, self.g, self.b, self.a)
-    }
-
     /// Premultiplied ARGB8888 little-endian bytes [B, G, R, A] for wl_shm.
     pub fn to_wl_argb8888(self) -> [u8; 4] {
         let a = self.a as u16;
@@ -264,6 +260,7 @@ impl Theme {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(Default))]
 pub struct AppConfig {
     pub launcher_sock: PathBuf,
     pub qs_sock: PathBuf,
@@ -289,6 +286,15 @@ pub struct AppConfig {
     pub rex_rune_bin: String,
     pub internal_output: String,
     pub bar_total: i32,
+}
+
+// The approved theme picker predates the silver Mono accent. Pin its inputs,
+// including order, independently of the installed desktop theme catalog.
+#[cfg(feature = "render-test")]
+pub fn install_visual_catalog() {
+    let mut fixtures = DEFAULT_THEME_SWATCHES.to_vec();
+    fixtures.iter_mut().find(|s| s.id == "mono").unwrap().accent = Rgba::new(255, 96, 72, 255);
+    LOADED_SWATCHES.set(fixtures).expect("install fixture before loading config");
 }
 
 impl AppConfig {

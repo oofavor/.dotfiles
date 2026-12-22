@@ -1,12 +1,20 @@
 mod actions;
+#[cfg(test)]
+mod architecture;
+#[cfg(test)]
+mod traces;
 mod apps;
+mod assets;
 mod config;
+mod controller;
 mod fuzzy;
 mod levels;
+mod layout;
 mod math;
 mod motion;
 mod niri;
 mod preferences;
+mod presentation;
 mod qs_ipc;
 mod render;
 #[cfg(feature = "render-test")]

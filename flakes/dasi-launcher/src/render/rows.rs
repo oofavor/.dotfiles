@@ -1,6 +1,6 @@
 use super::Renderer;
 use super::layout::{
-    DisplayEntry, FIRST_HEADER_H, FOOTER_FADE, LIST_BOTTOM_PAD, HitMap, HitTarget, INPUT_H, LIST_TOP_PAD, LogicalRect,
+    DisplayEntry, FIRST_HEADER_H, FOOTER_FADE, LIST_BOTTOM_PAD, INPUT_H, LIST_TOP_PAD,
     SHADOW_PAD_TOP, SHADOW_PAD_X, SUB_HEADER_H, SheetLayout,
 };
 use super::primitives::{
@@ -8,7 +8,7 @@ use super::primitives::{
     stroke_rounded_rect,
 };
 use crate::config::Rgba;
-use crate::state::{ItemAction, ItemKind, LauncherItem, LauncherState, Mode};
+use crate::presentation::{ItemKind, RowView, LauncherView, Mode};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
@@ -16,8 +16,7 @@ impl Renderer {
     pub(super) fn draw_body(
         &mut self,
         pixmap: &mut Pixmap,
-        hits: &mut HitMap,
-        state: &LauncherState,
+        state: &LauncherView,
         layout: &SheetLayout,
         scale: f32,
         frame: &crate::motion::Frame,
@@ -25,7 +24,7 @@ impl Renderer {
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
         let sw = layout.sheet_w as f32;
-        let t = &state.theme;
+        let t = state.theme;
         let armed = !state.armed.is_empty();
         let sans = self.sans_family.clone();
 
@@ -33,10 +32,10 @@ impl Renderer {
         let mut y = oy + (INPUT_H + 1) as f32;
         let list_w = layout.list_w() as f32;
 
-        if state.show_help {
-            self.draw_help_overlay(pixmap, hits, state, layout, scale, frame);
+        if state.sheet.show_help {
+            self.draw_help_overlay(pixmap, state, layout, scale, frame);
         } else if state.pending_network.is_some() {
-            if state.wifi_error {
+            if state.sheet.wifi_error {
                 let info_h = 48.0;
                 self.draw_text(
                     pixmap,
@@ -57,13 +56,12 @@ impl Renderer {
         } else if !layout.entries.is_empty() {
             y += LIST_TOP_PAD as f32;
             let body_start_y = y;
-            let row_h = state.active_row_height() as f32;
-            let is_answer = state.calculator_answer();
-            let uniform_kind = state.items.iter().all(|row| row.kind == state.items[0].kind);
+            let row_h = state.sheet.active_row_height as f32;
+            let is_answer = state.calculator_answer;
+            let uniform_kind = state.sheet.items.uniform();
             let has_scroll = layout.scroll_limit > 0.;
             let bottom = oy + (layout.footer_y - 1 - LIST_BOTTOM_PAD) as f32;
             let list_h = bottom - body_start_y;
-            let first_hit = hits.targets.len();
             // Rows draw directly into the sheet. Save just the edge strips so the
             // clip and fade include icons, text and pills without tinting the glass.
             let stride = pixmap.width() as usize * 4;
@@ -97,7 +95,7 @@ impl Renderer {
             // Paint below all labels so the moving highlight never covers adjacent text.
             if !panel_open
                 && let Some(i) = state.hovered_row
-                && i != state.selected
+                && i != state.sheet.selected
                 && let Some(hy) = layout.row_y(i, row_h)
             {
                 fill_rounded_rect(
@@ -111,11 +109,11 @@ impl Renderer {
                     t.fg.alpha(0.05 * frame.hover * content_a),
                 );
             }
-            if state
+            if state.sheet
                 .items
-                .get(state.selected)
+                .get(state.sheet.selected)
                 .is_some_and(|it| it.kind != ItemKind::Hint)
-                && let Some(sy) = layout.row_y(state.selected, row_h)
+                && let Some(sy) = layout.row_y(state.sheet.selected, row_h)
             {
                 let sy = sy + frame.selection;
                 {
@@ -169,26 +167,14 @@ impl Renderer {
                     }
                     DisplayEntry::Row(item_idx) => {
                         let item_idx = *item_idx;
-                        let Some(item) = state.items.get(item_idx) else {
+                        let Some(ref item) = state.sheet.items.get(item_idx) else {
                             continue;
                         };
                         let ry = y;
                         let is_selected =
-                            !panel_open && item_idx == state.selected && item.kind != ItemKind::Hint;
+                            !panel_open && item_idx == state.sheet.selected && item.kind != ItemKind::Hint;
                         let is_danger = is_selected && armed;
                         let row_alpha = if is_selected { sel_content_a } else { content_a };
-                        if item.kind != ItemKind::Hint {
-                            hits.targets.push((
-                                LogicalRect {
-                                    x: pill_x,
-                                    y: ry,
-                                    w: pill_w,
-                                    h: row_h,
-                                },
-                                HitTarget::Row(item_idx),
-                            ));
-                        }
-
                         if is_answer {
                             self.draw_calculator_answer(
                                 pixmap, state, item, scale, ox + 26.0, ry, pill_w - 36.0,
@@ -202,10 +188,8 @@ impl Renderer {
                         );
                         let rx = self.draw_row_right_meta(
                             pixmap,
-                            hits,
                             state,
                             item,
-                            item_idx,
                             uniform_kind,
                             pill_x,
                             pill_w,
@@ -252,19 +236,7 @@ impl Renderer {
                 if let Some((title, _)) = layout.sticky_header {
                     draw_heading(self, pixmap, title, row_top - 17.);
                 }
-                for (rect, _) in &mut hits.targets[first_hit..] {
-                    let end = (rect.y + rect.h).min(bottom);
-                    rect.y = rect.y.max(row_top);
-                    rect.h = (end - rect.y).max(0.);
-                }
             }
-            hits.list_rect = Some(LogicalRect {
-                x: ox + 8.0,
-                y: body_start_y,
-                w: list_w - 16.0,
-                h: list_h,
-            });
-
             if has_scroll && !panel_open {
                 let track_top = body_start_y + 6.0;
                 let track_h = (list_h - 6.0).max(24.0);
@@ -293,7 +265,7 @@ impl Renderer {
                 self.draw_preview_pane(pixmap, state, layout, scale);
             }
         } else {
-            let msg = state.empty_message();
+            let msg = &state.empty_message;
             let mid = (y + oy + layout.footer_y as f32) * 0.5;
             let mw = self.measure_text(scale, &msg, &sans, 13.0, Weight::NORMAL, None);
             if mw > sw - 40.0 {
@@ -325,20 +297,20 @@ impl Renderer {
     fn draw_calculator_answer(
         &mut self,
         pixmap: &mut Pixmap,
-        state: &LauncherState,
-        item: &LauncherItem,
+        state: &LauncherView,
+        item: &RowView,
         scale: f32,
         x: f32,
         y: f32,
         width: f32,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let mono = self.mono_code_family.clone();
         // The expression is already in the input. Keep the full row as one Copy target.
         self.draw_text(
             pixmap,
             scale,
-            &item.badge,
+            item.badge,
             &self.sans_family.clone(),
             13.0,
             Weight::MEDIUM,
@@ -393,8 +365,8 @@ impl Renderer {
     fn draw_row_leading_icon(
         &mut self,
         pixmap: &mut Pixmap,
-        state: &LauncherState,
-        item: &LauncherItem,
+        state: &LauncherView,
+        item: &RowView,
         ox: f32,
         ry: f32,
         row_h: f32,
@@ -403,15 +375,15 @@ impl Renderer {
         content_a: f32,
         scale: f32,
     ) -> f32 {
-        let t = &state.theme;
+        let t = state.theme;
         let icon_x = ox + 18.0;
         let icon_slot = 24.0;
-        let icon_sz = if state.controls_root() { 22.0 } else { 24.0 };
+        let icon_sz = if state.sheet.controls_root { 22.0 } else { 24.0 };
         let icon_y = ry + (row_h - icon_sz) * 0.5;
         let icon_cx = icon_x + icon_slot * 0.5;
         let icon_cy = ry + row_h * 0.5;
         let mut lx = icon_x + icon_slot + 13.0;
-        let is_thumb = !item.clip_format.is_empty() && !state.qs.privacy;
+        let is_thumb = !item.clip_format.is_empty() && !state.privacy;
 
         if let Some(sw_data) = item.swatch {
             // Miniature palette swatch
@@ -447,7 +419,7 @@ impl Renderer {
         } else if let Some(col) = item.color_clip {
             draw_icon_tile(pixmap, scale, icon_x, icon_y, icon_sz, col, Some(t.outline));
         } else if is_thumb {
-            if let Some(img) = state.clip_thumbs.get(&item.clip_id) {
+            if let Some(img) = state.clip_thumbs.and_then(|m| m.get(item.clip_id)) {
                 draw_preview_image(pixmap, scale, img, icon_x, icon_y, icon_sz, icon_sz, true);
             } else {
                 self.draw_icon_centered(
@@ -464,7 +436,7 @@ impl Renderer {
             self.draw_text(
                 pixmap,
                 scale,
-                &item.emoji,
+                item.emoji,
                 &self.emoji_family.clone(),
                 16.0,
                 Weight::NORMAL,
@@ -476,7 +448,7 @@ impl Renderer {
                 22.0,
                 false,
             );
-        } else if let Some(img) = state.apps.get_icon(&item.app_icon) {
+        } else if let Some(img) = state.icon(item.app_icon) {
             blit_image_fit(pixmap, scale, &img, icon_x, icon_y, icon_sz, icon_sz);
         } else {
             let icon_col = if is_danger {
@@ -532,10 +504,8 @@ impl Renderer {
     fn draw_row_right_meta(
         &mut self,
         pixmap: &mut Pixmap,
-        hits: &mut HitMap,
-        state: &LauncherState,
-        item: &LauncherItem,
-        item_idx: usize,
+        state: &LauncherView,
+        item: &RowView,
         uniform_kind: bool,
         pill_x: f32,
         pill_w: f32,
@@ -547,7 +517,7 @@ impl Renderer {
         scale: f32,
         frame: &crate::motion::Frame,
     ) -> f32 {
-        let t = &state.theme;
+        let t = state.theme;
         // Right-aligned metadata/badge (laid out right-to-left from pill right - 10)
         let mut rx = pill_x + pill_w - 10.0 + frame.offset;
 
@@ -562,36 +532,7 @@ impl Renderer {
                 fill_circle(pixmap, scale, rx - 4.0, ry + row_h * 0.5, 2.8, t.accent);
                 rx -= 14.0;
             }
-            let in_control_sub = state.mode() == Mode::Controls && !state.controls_root();
-            let metadata: &str = if is_notice_unread {
-                ""
-            } else {
-                match item.kind {
-                    // Never repeat "Application" down the right column.
-                    ItemKind::App => "",
-                    ItemKind::Command if uniform_kind || in_control_sub => "",
-                    ItemKind::Command | ItemKind::Run => item.kind_label(),
-                    ItemKind::Mode if state.mode() == Mode::Search && item.destination().is_some() => "Control",
-                    ItemKind::Mode if state.mode() == Mode::Search => "Command",
-                    ItemKind::Mode if in_control_sub || item.badge.is_empty() => "",
-                    ItemKind::Setting
-                        if in_control_sub
-                            && item.badge.len() <= 3
-                            && item.badge.chars().all(|c| c.is_ascii_lowercase()) =>
-                    {
-                        ""
-                    }
-                    ItemKind::Window
-                    | ItemKind::Setting
-                    | ItemKind::Notice
-                    | ItemKind::RexHost
-                    | ItemKind::Tailnet => &item.badge,
-                    ItemKind::Clip if item.badge.starts_with('✓') => &item.badge,
-                    ItemKind::Scheme if item.active => &item.badge,
-                    ItemKind::Mode => &item.badge,
-                    _ => "",
-                }
-            };
+            let metadata = crate::presentation::row_metadata(state, item, uniform_kind, is_notice_unread);
             let (m_fam, m_sz) = (&sans, 12.5);
             let (right_label, rw) = self.elide_text(
                 scale,
@@ -627,7 +568,7 @@ impl Renderer {
                 );
                 rx = rl_x - 12.;
             }
-            if let Some((kind, value, dimmed)) = item.level_bar()
+            if let Some((_, value, dimmed)) = item.level_bar()
                 && rx - lx > 150.0
             {
                 let bar_w = 88.0;
@@ -644,22 +585,6 @@ impl Renderer {
                     dimmed,
                     is_selected,
                 );
-                if matches!(item.action, ItemAction::AdjustLevel { .. }) {
-                    hits.targets.push((
-                        LogicalRect {
-                            x: bar_x - 6.0,
-                            y: ry,
-                            w: bar_w + 12.0,
-                            h: row_h,
-                        },
-                        HitTarget::LevelBar {
-                            row: item_idx,
-                            kind,
-                            x: bar_x,
-                            w: bar_w,
-                        },
-                    ));
-                }
                 rx = bar_x - 12.0;
             }
         }
@@ -670,8 +595,8 @@ impl Renderer {
     fn draw_row_text(
         &mut self,
         pixmap: &mut Pixmap,
-        state: &LauncherState,
-        item: &LauncherItem,
+        state: &LauncherView,
+        item: &RowView,
         ox: f32,
         list_w: f32,
         ry: f32,
@@ -683,18 +608,18 @@ impl Renderer {
         content_a: f32,
         scale: f32,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let sans = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         // A shared status column aligns every row in Commands root cleanly on one scan line.
-        let status_x = (state.controls_root() && list_w >= 460.0)
+        let status_x = (state.sheet.controls_root && list_w >= 460.0)
             .then_some(ox + (list_w * 0.36).clamp(184.0, 240.0));
         let text_max_w = (status_x.map_or(rx, |x| x - 20.0) - lx).max(52.0);
         if item.kind == ItemKind::Notice && !item.body.is_empty() {
-            let preview_open = state.preview_visible();
+            let preview_open = state.sheet.preview_visible;
             let title_sz = if preview_open { 13.5 } else { 13.0 };
             let (t1, t1_w) =
-                self.elide_text(scale, &item.name, &sans, title_sz, Weight::MEDIUM, text_max_w);
+                self.elide_text(scale, item.name, &sans, title_sz, Weight::MEDIUM, text_max_w);
             self.draw_text(
                 pixmap,
                 scale,
@@ -716,7 +641,7 @@ impl Renderer {
                 if !item.detail.is_empty() {
                     let (sub_elided, _) = self.elide_text(
                         scale,
-                        &item.detail,
+                        item.detail,
                         &sans,
                         12.0,
                         Weight::NORMAL,
@@ -742,7 +667,7 @@ impl Renderer {
                 if !item.detail.is_empty() && lx + t1_w + 16.0 < rx {
                     let sub_max = rx - (lx + t1_w + 8.0);
                     let (sub_elided, _) =
-                        self.elide_text(scale, &item.detail, &mono, 11.0, Weight::NORMAL, sub_max);
+                        self.elide_text(scale, item.detail, &mono, 11.0, Weight::NORMAL, sub_max);
                     self.draw_text(
                         pixmap,
                         scale,
@@ -760,7 +685,7 @@ impl Renderer {
                     );
                 }
                 let (t2, _) =
-                    self.elide_text(scale, &item.body, &sans, 12.0, Weight::NORMAL, text_max_w);
+                    self.elide_text(scale, item.body, &sans, 12.0, Weight::NORMAL, text_max_w);
                 self.draw_text(
                     pixmap,
                     scale,
@@ -792,7 +717,7 @@ impl Renderer {
                         | ItemKind::RexHost
                         | ItemKind::Ssh
                         | ItemKind::Tailnet
-                ) && !matches!(item.action, ItemAction::RexStartNew { .. }))
+                ) && !item.new_session())
             {
                 (&mono, 12.5, Weight::MEDIUM)
             } else {
@@ -845,12 +770,12 @@ impl Renderer {
                 format!("= {}", item.detail)
             } else if item.kind == ItemKind::Window {
                 item.detail
-                    .strip_suffix(&item.badge)
-                    .unwrap_or(&item.detail)
+                    .strip_suffix(item.badge)
+                    .unwrap_or(item.detail)
                     .trim_end_matches(" · ")
                     .to_string()
-            } else if state.mode() == Mode::Controls
-                && !state.controls_root()
+            } else if state.sheet.mode == Mode::Controls
+                && !state.sheet.controls_root
                 && item.kind == ItemKind::Command
                 && item.detail.len() <= 3
                 && item.detail.chars().all(|c| c.is_ascii_lowercase())
@@ -950,10 +875,10 @@ impl Renderer {
             if is_selected
                 && item.kind == ItemKind::Mode
                 && !item.badge.is_empty()
-                && state.mode() == Mode::Search
+                && state.sheet.mode == Mode::Search
             {
                 let width =
-                    self.measure_text(scale, &item.badge, &mono, 11., Weight::MEDIUM, None) + 14.;
+                    self.measure_text(scale, item.badge, &mono, 11., Weight::MEDIUM, None) + 14.;
                 if badge_x + width <= rx {
                     self.draw_keycap_mono(
                         pixmap,
@@ -965,7 +890,7 @@ impl Renderer {
                         6.,
                         t.fg.alpha(0.08),
                         t.fg.alpha(0.13),
-                        &item.badge,
+                        item.badge,
                         11.,
                         t.dim,
                     );

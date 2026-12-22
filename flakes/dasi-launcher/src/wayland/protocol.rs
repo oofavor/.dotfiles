@@ -1,3 +1,4 @@
+use crate::presentation::LauncherView;
 use super::DaemonApp;
 use super::input::{is_repeatable, normalize_command_keysym};
 use smithay_client_toolkit::compositor::CompositorHandler;
@@ -361,9 +362,10 @@ impl Dispatch<ExtBackgroundEffectManagerV1, ()> for DaemonApp {
                     app.redraw();
                 }
             } else if changed {
-                let layout = crate::render::compute_layout(&app.state, 1280, 800);
+                let view = LauncherView::new(&app.state);
+                let layout = crate::layout::compute_layout(&view.sheet, 1280, 800);
                 app.renderer
-                    .prewarm_chrome(&app.state, &layout, app.scale.max(1) as f32);
+                    .prewarm_chrome(&view, &layout, app.scale.max(1) as f32);
             }
         }
     }

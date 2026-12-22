@@ -1,4 +1,5 @@
 //! End-of-render-test checks. Requests are inspected as data, never dispatched.
+use crate::presentation::SheetView;
 use crate::qs_ipc::QsNotice;
 use crate::state::{AsyncRequest, LauncherState, Mode};
 
@@ -95,9 +96,9 @@ fn clipboard_privacy(s: &mut LauncherState) {
         1
     );
     assert_eq!(s.items[1].name, "Image (2×2)");
-    let wide = crate::render::compute_layout(s, 1280, 900);
+    let wide = crate::layout::compute_layout(&SheetView::new(s), 1280, 900);
     assert!(wide.preview_w > wide.list_w());
-    assert_eq!(crate::render::compute_layout(s, 560, 900).preview_w, 0);
+    assert_eq!(crate::layout::compute_layout(&SheetView::new(s), 560, 900).preview_w, 0);
     s.selected = 1;
     s.pending_requests.clear();
     s.toggle_preview();
@@ -332,6 +333,14 @@ pub fn rankings(s: &mut LauncherState) {
                 }
                 s.start(&query);
                 for controls in [false, true] {
+                    // Explicit session presets take precedence over fuzzy intent in Search.
+                    if !controls && matches!(query.as_str(), "session end" | "session lock" | "session switch") {
+                        let name = query.strip_prefix("session ").unwrap();
+                        assert!(matches!(s.items.first().map(|r| &r.action),
+                            Some(crate::state::ItemAction::ExecDetached(argv))
+                                if argv == &["dasi-session", "restore", name]));
+                        continue;
+                    }
                     if controls {
                         filter_controls(s, &query);
                     }

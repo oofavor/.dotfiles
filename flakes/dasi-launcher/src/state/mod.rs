@@ -14,7 +14,8 @@ pub mod shortcuts;
 
 pub use items::{ItemAction, ItemKind, LauncherItem, Mode, NoticeOp};
 
-use crate::apps::{AppStore, DecodedImage};
+use crate::apps::AppStore;
+use crate::assets::DecodedImage;
 use crate::config::{AppConfig, Theme, ThemeSwatch, swatch_for};
 use crate::levels::{self, LevelKind, SystemLevels};
 use crate::math;
@@ -80,6 +81,7 @@ pub struct NavEntry {
 }
 
 pub struct LauncherState {
+    pub(crate) revision: u64,
     pub effects: effects::Effects,
     pub clip_epoch: u64,
     pub prefs: crate::preferences::Preferences,
@@ -212,8 +214,25 @@ impl LauncherState {
         let sys = system::probe_all();
         let levels = levels::probe_all(&cfg.wpctl_bin);
         let display = niri.probe_display(&cfg.internal_output, -1).unwrap_or_default();
+        let prefs = crate::preferences::Preferences::load(&cfg.usage_file, &cfg.search_file);
+        Self::from_snapshot(cfg, apps, niri, emojis, theme, qs, sys, levels, display, prefs)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self::from_snapshot(AppConfig::default(), AppStore::empty(), NiriClient::disconnected(),
+            vec![], Theme::preset("iris"), None, SystemState::default(), SystemLevels::default(),
+            DisplayInfo::default(), Default::default())
+    }
+
+    fn from_snapshot(
+        cfg: AppConfig, apps: AppStore, niri: NiriClient, emojis: Vec<EmojiEntry>,
+        theme: Theme, qs: Option<QsState>, sys: SystemState, levels: SystemLevels,
+        display: DisplayInfo, prefs: crate::preferences::Preferences,
+    ) -> Self {
         let mut s = Self {
-            prefs: crate::preferences::Preferences::load(&cfg.usage_file, &cfg.search_file),
+            revision: 0,
+            prefs,
             cfg,
             theme,
             apps,
@@ -446,6 +465,7 @@ impl LauncherState {
     }
 
     pub fn rebuild_items(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         if self.pending_network.is_some() {
             self.items.clear();
             self.selected = 0;

@@ -257,6 +257,11 @@ pub struct NiriClient {
 }
 
 impl NiriClient {
+    #[cfg(test)]
+    pub(crate) fn disconnected() -> Self {
+        Self { state: Default::default(), socket_path: None }
+    }
+
     pub fn start(on_change: Option<calloop::ping::Ping>) -> Self {
         let socket_path = env::var("NIRI_SOCKET").ok().filter(|s| !s.is_empty());
         let state = Arc::new(RwLock::new(Arc::new(NiriState::default())));

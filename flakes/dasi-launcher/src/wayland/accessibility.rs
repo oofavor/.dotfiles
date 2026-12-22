@@ -1,6 +1,6 @@
 //! Publish only the visible surface. Route AT-SPI clicks through the same
 //! activation and confirmation checks as pointer input, on the Wayland thread.
-use crate::render::{HitMap, HitTarget};
+use crate::layout::{HitMap, HitTarget};
 use crate::state::{ItemAction, LauncherState};
 use accesskit::{
     Action, ActionHandler, ActionRequest, ActivationHandler, DeactivationHandler, Live, Node,
@@ -62,162 +62,223 @@ impl Surface {
             .map(|(_, c)| c.target.clone())
     }
     pub fn update(&mut self, state: &LauncherState, hits: &HitMap) {
-        self.adapter.update_if_active(|| {
-            let mut root = Node::new(Role::Window);
-            root.set_label("Dasi Launcher");
-            root.push_child(EDIT);
-            let mut edit = Node::new(Role::SearchInput);
-            let mut status = String::new();
-            if state.pending_network.is_some() {
-                edit.set_role(Role::PasswordInput);
-                edit.set_label("Wi-Fi password");
-                if state.wifi_error {
-                    status = "Enter a password to connect".into();
-                }
-            } else if state.show_help {
-                edit.set_label("Find shortcuts");
-                edit.set_value(state.help_query.clone());
-                status = state
-                    .help_bindings()
-                    .into_iter()
-                    .map(|(_, k, v)| format!("{k}: {v}"))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                if status.is_empty() {
-                    status = "No matching shortcuts".into();
-                }
-            } else if let Some(panel) = &state.panel {
-                edit.set_label(panel.title.clone());
-                edit.set_value(panel.query.clone());
-                if panel.len() == 0 {
-                    status = panel.empty_message().into();
-                }
-            } else if state.dashboard() {
-                edit.set_label("Search apps and commands. Dashboard: arrows to navigate or adjust, Space to toggle.");
-                edit.set_value(state.input.clone());
-            } else if let Some(notice) = &state.action_notice {
-                edit.set_role(Role::ListBox);
-                edit.set_label(format!("Actions for {}", if notice.summary.is_empty() {
-                    &notice.sender
-                } else {
-                    &notice.summary
-                }));
+        self.adapter
+            .update_if_active(|| build_tree(state, hits, &mut self.controls));
+    }
+}
+
+fn build_tree(
+    state: &LauncherState,
+    hits: &HitMap,
+    previous: &mut Vec<(NodeId, Control)>,
+) -> TreeUpdate {
+    let mut root = Node::new(Role::Window);
+    root.set_label("Dasi Launcher");
+    root.push_child(EDIT);
+    let mut edit = Node::new(Role::SearchInput);
+    let mut status = String::new();
+    if state.pending_network.is_some() {
+        edit.set_role(Role::PasswordInput);
+        edit.set_label("Wi-Fi password");
+        if state.wifi_error {
+            status = "Enter a password to connect".into();
+        }
+    } else if state.show_help {
+        edit.set_label("Find shortcuts");
+        edit.set_value(state.help_query.clone());
+        status = state
+            .help_bindings()
+            .into_iter()
+            .map(|(_, k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if status.is_empty() {
+            status = "No matching shortcuts".into();
+        }
+    } else if let Some(panel) = &state.panel {
+        edit.set_label(panel.title.clone());
+        edit.set_value(panel.query.clone());
+        if panel.len() == 0 {
+            status = panel.empty_message().into();
+        }
+    } else if state.dashboard() {
+        edit.set_label(
+            "Search apps and commands. Dashboard: arrows to navigate or adjust, Space to toggle.",
+        );
+        edit.set_value(state.input.clone());
+    } else if let Some(notice) = &state.action_notice {
+        edit.set_role(Role::ListBox);
+        edit.set_label(format!(
+            "Actions for {}",
+            if notice.summary.is_empty() {
+                &notice.sender
             } else {
-                edit.set_label(state.mode_label());
-                edit.set_value(state.input.clone());
-                if state.items.is_empty() {
-                    status = state.empty_message();
-                } else if let Some(item) = state.items.get(state.selected)
-                    && item.kind == crate::state::ItemKind::Hint
-                {
-                    // Noninteractive calculator feedback has no row hit target.
-                    status = item.name.clone();
+                &notice.summary
+            }
+        ));
+    } else {
+        edit.set_label(state.mode_label());
+        edit.set_value(state.input.clone());
+        if state.items.is_empty() {
+            status = state.empty_message();
+        } else if let Some(item) = state.items.get(state.selected)
+            && item.kind == crate::state::ItemKind::Hint
+        {
+            // Noninteractive calculator feedback has no row hit target.
+            status = item.name.clone();
+        }
+    }
+    let mut nodes = vec![];
+    let mut controls = vec![];
+    for (bounds, target) in &hits.targets {
+        if state.show_help && !matches!(target, HitTarget::ToggleHelp) {
+            continue;
+        }
+        if state.panel.is_some()
+            && !matches!(
+                target,
+                HitTarget::PanelRow(_) | HitTarget::PanelBack | HitTarget::TogglePanel
+            )
+        {
+            continue;
+        }
+        let mut selected = false;
+        let mut action = None;
+        let label = match target {
+            HitTarget::Row(i) => {
+                let item = &state.items[*i];
+                selected = state.selected == *i;
+                action = Some(item.action.clone());
+                format!("{} {} {}", item.display_title(), item.detail, item.badge)
+            }
+            HitTarget::PanelRow(i) => {
+                let Some(p) = &state.panel else { continue };
+                let Some(choice) = p.choice(*i) else { continue };
+                selected = p.selected == *i;
+                if selected && p.confirming {
+                    format!("Confirm {}", choice.label)
+                } else {
+                    choice.label.clone()
                 }
             }
-            let mut nodes = vec![];
-            let mut controls = vec![];
-            for (bounds, target) in &hits.targets {
-                if state.show_help && !matches!(target, HitTarget::ToggleHelp) {
-                    continue;
-                }
-                if state.panel.is_some()
-                    && !matches!(
-                        target,
-                        HitTarget::PanelRow(_) | HitTarget::PanelBack | HitTarget::TogglePanel
-                    )
-                {
-                    continue;
-                }
-                let mut selected = false;
-                let mut action = None;
-                let label = match target {
-                    HitTarget::Row(i) => {
-                        let item = &state.items[*i];
-                        selected = state.selected == *i;
-                        action = Some(item.action.clone());
-                        format!("{} {} {}", item.display_title(), item.detail, item.badge)
-                    }
-                    HitTarget::PanelRow(i) => {
-                        let Some(p) = &state.panel else { continue };
-                        let Some(choice) = p.choice(*i) else { continue };
-                        selected = p.selected == *i;
-                        if selected && p.confirming {
-                            format!("Confirm {}", choice.label)
-                        } else {
-                            choice.label.clone()
-                        }
-                    }
-                    HitTarget::TogglePanel => "Toggle actions".into(),
-                    HitTarget::ConfirmDelete => {
-                        action = state.items.get(state.selected).map(|i| i.action.clone());
-                        "Confirm delete".into()
-                    }
-                    HitTarget::ToggleHelp => "Toggle keyboard shortcuts".into(),
-                    HitTarget::TogglePreview => "Toggle preview".into(),
-                    HitTarget::Back if state.pending_network.is_some() || !state.armed.is_empty() => "Cancel".into(),
-                    HitTarget::PanelBack if state.panel.as_ref().is_some_and(|p| p.confirming) => "Cancel".into(),
-                    HitTarget::Back | HitTarget::PanelBack => "Back".into(),
-                    HitTarget::ClearInput => "Clear search".into(),
-                    HitTarget::TogglePasswordVis => if state.show_password {
-                        "Hide password"
-                    } else {
-                        "Show password"
-                    }
-                    .into(),
-                    HitTarget::ActivateSelected => {
-                        action = state.items.get(state.selected).map(|i| i.action.clone());
-                        state.primary_action_label()
-                    }
-                    HitTarget::PanelBody | HitTarget::HelpBody | HitTarget::LevelBar { .. } => {
-                        continue;
-                    }
-                };
-                let control = Control {
-                    label,
-                    target: target.clone(),
-                    action,
-                };
-                let id = self
-                    .controls
-                    .iter()
-                    .find(|(_, old)| *old == control)
-                    .map_or_else(
-                        || NodeId(NEXT.fetch_add(1, Ordering::Relaxed)),
-                        |(id, _)| *id,
-                    );
-                let mut node = Node::new(Role::Button);
-                node.set_label(control.label.clone());
-                node.set_bounds(accesskit::Rect::new(
-                    bounds.x as f64,
-                    bounds.y as f64,
-                    (bounds.x + bounds.w) as f64,
-                    (bounds.y + bounds.h) as f64,
-                ));
-                node.add_action(Action::Click);
-                if selected {
-                    status = if state.panel.is_some() || state.armed.is_empty() {
-                        control.label.clone()
-                    } else {
-                        format!("{}. {} with Enter. Esc to cancel.", control.label, state.primary_action_label())
-                    };
-                    edit.set_active_descendant(id);
-                }
-                root.push_child(id);
-                nodes.push((id, node));
-                controls.push((id, control));
+            HitTarget::TogglePanel => "Toggle actions".into(),
+            HitTarget::ConfirmDelete => {
+                action = state.items.get(state.selected).map(|i| i.action.clone());
+                "Confirm delete".into()
             }
-            self.controls = controls;
-            let mut live = Node::new(Role::Status);
-            live.set_live(Live::Polite);
-            live.set_label(status);
-            root.push_child(STATUS);
-            nodes.extend([(STATUS, live), (EDIT, edit), (ROOT, root)]);
-            TreeUpdate {
-                nodes,
-                tree: Some(TreeInfo::new(ROOT)),
-                tree_id: TreeId::ROOT,
-                focus: EDIT,
+            HitTarget::ToggleHelp => "Toggle keyboard shortcuts".into(),
+            HitTarget::TogglePreview => "Toggle preview".into(),
+            HitTarget::Back if state.pending_network.is_some() || !state.armed.is_empty() => {
+                "Cancel".into()
             }
-        });
+            HitTarget::PanelBack if state.panel.as_ref().is_some_and(|p| p.confirming) => {
+                "Cancel".into()
+            }
+            HitTarget::Back | HitTarget::PanelBack => "Back".into(),
+            HitTarget::ClearInput => "Clear search".into(),
+            HitTarget::TogglePasswordVis => if state.show_password {
+                "Hide password"
+            } else {
+                "Show password"
+            }
+            .into(),
+            HitTarget::ActivateSelected => {
+                action = state.items.get(state.selected).map(|i| i.action.clone());
+                state.primary_action_label()
+            }
+            HitTarget::PanelBody | HitTarget::HelpBody | HitTarget::LevelBar { .. } => {
+                continue;
+            }
+        };
+        let control = Control {
+            label,
+            target: target.clone(),
+            action,
+        };
+        let id = previous
+            .iter()
+            .find(|(_, old)| *old == control)
+            .map_or_else(
+                || NodeId(NEXT.fetch_add(1, Ordering::Relaxed)),
+                |(id, _)| *id,
+            );
+        let mut node = Node::new(Role::Button);
+        node.set_label(control.label.clone());
+        node.set_bounds(accesskit::Rect::new(
+            bounds.x as f64,
+            bounds.y as f64,
+            (bounds.x + bounds.w) as f64,
+            (bounds.y + bounds.h) as f64,
+        ));
+        node.add_action(Action::Click);
+        if selected {
+            status = if state.panel.is_some() || state.armed.is_empty() {
+                control.label.clone()
+            } else {
+                format!(
+                    "{}. {} with Enter. Esc to cancel.",
+                    control.label,
+                    state.primary_action_label()
+                )
+            };
+            edit.set_active_descendant(id);
+        }
+        root.push_child(id);
+        nodes.push((id, node));
+        controls.push((id, control));
+    }
+    *previous = controls;
+    let mut live = Node::new(Role::Status);
+    live.set_live(Live::Polite);
+    live.set_label(status);
+    root.push_child(STATUS);
+    nodes.extend([(STATUS, live), (EDIT, edit), (ROOT, root)]);
+    TreeUpdate {
+        nodes,
+        tree: Some(TreeInfo::new(ROOT)),
+        tree_id: TreeId::ROOT,
+        focus: EDIT,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::resolve_viewport;
+    use crate::presentation::LauncherView;
+    use crate::traces::Fixed;
+
+    #[test]
+    fn visible_actions_share_bounds_and_never_announce_passwords() {
+        let mut state = LauncherState::fixture();
+        state.start("+note");
+        let (sheet, _) = resolve_viewport(&mut state, 760, 492, None, None);
+        let hits = sheet.hit_map(&LauncherView::new(&state), &Default::default(), &mut Fixed);
+        let mut controls = Vec::new();
+        let tree = build_tree(&state, &hits, &mut controls);
+        let (id, _) = controls
+            .iter()
+            .find(|(_, c)| c.target == HitTarget::Row(0))
+            .unwrap();
+        let node = &tree.nodes.iter().find(|(i, _)| i == id).unwrap().1;
+        let bounds = node.bounds().unwrap();
+        let x = ((bounds.x0 + bounds.x1) * 0.5) as f32;
+        let y = ((bounds.y0 + bounds.y1) * 0.5) as f32;
+        assert_eq!(hits.hit(x, y), Some(HitTarget::Row(0)));
+        state.pending_network = Some("fixture".into());
+        state.password = "private fixture".into();
+        state.show_password = true;
+        state.rebuild_items();
+        let (sheet, _) = resolve_viewport(&mut state, 760, 492, None, None);
+        let hits = sheet.hit_map(&LauncherView::new(&state), &Default::default(), &mut Fixed);
+        let tree = build_tree(&state, &hits, &mut controls);
+        let edit = &tree.nodes.iter().find(|(id, _)| *id == EDIT).unwrap().1;
+        assert_eq!(edit.role(), Role::PasswordInput);
+        assert!(edit.value().is_none());
+        assert!(
+            !controls
+                .iter()
+                .any(|(_, c)| c.label.contains("private fixture"))
+        );
     }
 }

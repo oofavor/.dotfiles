@@ -1,46 +1,20 @@
 use super::Renderer;
-use super::preview::PreviewArea;
 use super::primitives::{draw_preview_image, fill_rounded_rect, stroke_rounded_rect};
-use crate::state::{ItemAction, LauncherItem, LauncherState};
+use crate::presentation::{RowView, LauncherView};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
-const TEXT_LINE: f32 = 17.0;
-const DIR_LINE: f32 = 18.0;
-
-impl PreviewArea {
-    fn file_height(self) -> f32 {
-        // Two header lines, then room for the footer.
-        (self.max_y - self.cy - 36. - 22.).max(60.)
-    }
-
-    fn file_rows(self, line_height: f32) -> usize {
-        ((self.file_height() - 14.) / line_height).floor().max(1.) as usize
-    }
-}
-
-impl super::SheetLayout {
-    pub fn file_scroll_limit(&self, content: &crate::sources::FilePreviewContent) -> usize {
-        use crate::sources::FilePreviewContent;
-        let area = PreviewArea::new(self);
-        match content {
-            FilePreviewContent::Text { lines, .. } => lines.len().saturating_sub(area.file_rows(TEXT_LINE)),
-            FilePreviewContent::Directory { entries, .. } => entries.len().saturating_sub(area.file_rows(DIR_LINE)),
-            _ => 0,
-        }
-    }
-}
-
+use crate::layout::{TEXT_LINE, DIR_LINE, PreviewArea};
 impl Renderer {
     pub(super) fn draw_preview_file(
         &mut self,
         pm: &mut Pixmap,
-        state: &LauncherState,
-        item: &LauncherItem,
+        state: &LauncherView,
+        item: &RowView,
         area: PreviewArea,
         scale: f32,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let sans = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         let PreviewArea {
@@ -49,7 +23,7 @@ impl Renderer {
             mut cy,
             ..
         } = area;
-        let ItemAction::OpenFile { path: abs_path, .. } = &item.action else { return };
+        let Some(abs_path) = item.file_path() else { return };
         let (elided_name, _) =
             self.elide_filename(scale, &item.display_title(), 14.0, Weight::SEMIBOLD, inner_w);
         self.draw_text(
@@ -67,16 +41,16 @@ impl Renderer {
             inner_w,
             false,
         );
-        let content = state.file_previews.get(abs_path);
-        if let Some(crate::sources::FilePreviewContent::Image {
+        let content = state.file_content;
+        if let Some(crate::presentation::FilePreviewContent::Image {
             img, info, total_bytes,
         }) = content {
             let rows = [
                 match info {
-                    crate::sources::PreviewInfo::Dimensions(w, h) => ("Dimensions", format!("{w}×{h}")),
-                    crate::sources::PreviewInfo::PdfFirstPage => ("Page", "1".into()),
+                    crate::presentation::PreviewInfo::Dimensions(w, h) => ("Dimensions", format!("{w}×{h}")),
+                    crate::presentation::PreviewInfo::PdfFirstPage => ("Page", "1".into()),
                 },
-                ("Size", crate::sources::human_bytes(*total_bytes)),
+                ("Size", crate::presentation::human_bytes(*total_bytes)),
                 ("Folder", item.detail.clone()),
             ];
             cy += 28.0;
@@ -86,7 +60,7 @@ impl Renderer {
         }
         cy += 19.0;
         let (elided_rel, _) =
-            self.elide_middle_path(scale, &item.detail, &mono, 11.0, Weight::NORMAL, inner_w);
+            self.elide_middle_path(scale, item.detail, &mono, 11.0, Weight::NORMAL, inner_w);
         self.draw_text(
             pm,
             scale,
@@ -129,9 +103,9 @@ impl Renderer {
 
         let mut footer_meta = String::new();
 
-        let start = if state.preview_path == abs_path.as_str() { state.preview_line } else { 0 };
+        let start = if state.preview_path == abs_path { state.preview_line } else { 0 };
         match content {
-            Some(crate::sources::FilePreviewContent::Text {
+            Some(crate::presentation::FilePreviewContent::Text {
                 lines,
                 total_bytes,
                 truncated: _,
@@ -293,7 +267,7 @@ impl Renderer {
                         seg_idx += 1;
                     }
                 }
-                let sz = crate::sources::human_bytes(*total_bytes);
+                let sz = crate::presentation::human_bytes(*total_bytes);
                 footer_meta = if lines.len() > max_rows || start > 0 {
                     format!(
                         "Lines {}–{} of {} · {sz}",
@@ -305,7 +279,7 @@ impl Renderer {
                     format!("{} lines · {sz}", lines.len())
                 };
             }
-            Some(crate::sources::FilePreviewContent::Directory {
+            Some(crate::presentation::FilePreviewContent::Directory {
                 entries,
                 total_count,
             }) => {
@@ -395,8 +369,8 @@ impl Renderer {
                     format!("{total_count} items")
                 };
             }
-            Some(crate::sources::FilePreviewContent::Image { .. }) => unreachable!("rendered above"),
-            Some(crate::sources::FilePreviewContent::Binary { kind, total_bytes }) => {
+            Some(crate::presentation::FilePreviewContent::Image { .. }) => unreachable!("rendered above"),
+            Some(crate::presentation::FilePreviewContent::Binary { kind, total_bytes }) => {
                 self.draw_icon_centered(
                     pm,
                     scale,
@@ -406,7 +380,7 @@ impl Renderer {
                     cy + box_h * 0.5 - 12.0,
                     t.dim,
                 );
-                let sz = crate::sources::human_bytes(*total_bytes);
+                let sz = crate::presentation::human_bytes(*total_bytes);
                 let info = format!("{kind} · {sz}");
                 let iw = self.measure_text(scale, &info, &mono, 11.0, Weight::NORMAL, None);
                 self.draw_text(
@@ -426,7 +400,7 @@ impl Renderer {
                 );
                 footer_meta = format!("{kind} · {sz}");
             }
-            Some(crate::sources::FilePreviewContent::Unavailable) => {
+            Some(crate::presentation::FilePreviewContent::Unavailable) => {
                 self.draw_wrapped_text(
                     pm, scale, "Can't read this file. Toggle preview off and on to retry.",
                     &mono, 11., t.dim, inner_x + 10., cy + 7., inner_w - 20., 3,

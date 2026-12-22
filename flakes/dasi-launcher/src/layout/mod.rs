@@ -1,5 +1,7 @@
+mod interaction;
 use crate::levels::LevelKind;
-use crate::state::{ItemKind, LauncherItem, LauncherState, Mode};
+use crate::presentation::{Mode, SheetView};
+pub use interaction::*;
 
 pub const SHADOW_PAD_X: i32 = 28;
 pub const SHADOW_PAD_TOP: i32 = 16;
@@ -15,7 +17,7 @@ pub(super) const LIST_BOTTOM_PAD: i32 = 8;
 pub(super) const FOOTER_FADE: f32 = 26.;
 pub(super) const LIST_TOP_PAD: i32 = 6;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LogicalRect {
     pub x: f32,
     pub y: f32,
@@ -52,8 +54,9 @@ pub enum HitTarget {
     ConfirmDelete,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HitMap {
+    pub revision: u64,
     pub sheet_rect: Option<LogicalRect>,
     pub list_rect: Option<LogicalRect>,
     pub targets: Vec<(LogicalRect, HitTarget)>,
@@ -124,93 +127,66 @@ impl SheetLayout {
     }
 }
 
-fn group_title(state: &LauncherState, item: &LauncherItem) -> &'static str {
-    if state.controls_root() {
-        item.destination().map_or("Commands", |c| c.group)
-    } else if state.prefs.favorites.contains(&item.key)
-        && (item.kind != ItemKind::Window
-            || state
-                .items
-                .iter()
-                .find(|row| row.key == item.key)
-                .is_some_and(|first| first.action == item.action))
-    {
-        "Favorites"
-    } else if item.destination().is_some() {
-        "Frequent controls"
-    } else if item.kind == ItemKind::Window {
-        "Open windows"
-    } else {
-        "Applications"
-    }
-}
-
-fn grouped(state: &LauncherState) -> bool {
-    state.arg().is_empty() && (state.mode() == Mode::Search || state.controls_root())
-}
-
-pub fn sheet_top(state: &LauncherState, height: i32) -> i32 {
+pub fn sheet_top(bar_offset: i32, height: i32) -> i32 {
     if height <= 680 {
-        return (state.bar_offset() + 12).max(((height - 492) / 2).max(20));
+        return (bar_offset + 12).max(((height - 492) / 2).max(20));
     }
-    (state.bar_offset() + 24).max((height as f32 * 0.16).round() as i32)
+    (bar_offset + 24).max((height as f32 * 0.16).round() as i32)
 }
 
-fn body_height(state: &LauncherState, screen_h: i32, preview_w: i32) -> i32 {
-    if state.pending_network.is_some() {
+fn body_height(state: &SheetView, screen_h: i32, preview_w: i32) -> i32 {
+    if state.prompt {
         return if state.wifi_error { 48 } else { 0 };
     }
     // Keep the sheet height stable as the query changes. Keep sparse submenus compact.
     let max_body = if state.show_help {
         480
-    } else if state.inbox()
-        && state.panel.is_none()
-        && !state.items.is_empty()
-        && state.items.len() <= 4
+    } else if state.inbox && !state.panel_open && !state.items.is_empty() && state.items.len() <= 4
     {
         let rows = (state.items.len() as i32).max(2);
-        (LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 38).clamp(164, 320)
-    } else if state.mode() == Mode::Clip
+        (LIST_TOP_PAD + rows * state.active_row_height + LIST_BOTTOM_PAD + 38).clamp(164, 320)
+    } else if state.mode == Mode::Clip
         && preview_w == 0
-        && state.panel.is_none()
+        && !state.panel_open
         && !state.items.is_empty()
         && state.items.len() <= 5
     {
         let rows = (state.items.len() as i32).max(4);
-        (LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 48).clamp(228, 340)
-    } else if state.mode() == Mode::Controls
-        && !state.controls_root()
-        && !state.inbox()
-        && !state.preview_visible()
-        && state.panel.is_none()
-        && !matches!(state.locked_section.as_str(), "tmux" | "rex" | "ssh")
+        (LIST_TOP_PAD + rows * state.active_row_height + LIST_BOTTOM_PAD + 48).clamp(228, 340)
+    } else if state.mode == Mode::Controls
+        && !state.controls_root
+        && !state.inbox
+        && !state.preview_visible
+        && !state.panel_open
+        && !state.directory
         && !state.items.is_empty()
         && state.items.len() <= 6
     {
         let rows = (state.items.len() as i32).max(2);
-        LIST_TOP_PAD + rows * state.active_row_height() + LIST_BOTTOM_PAD + 4
+        LIST_TOP_PAD + rows * state.active_row_height + LIST_BOTTOM_PAD + 4
     } else {
         // 376px body -> 492px sheet height shared identically by Search, Commands, and Dashboard.
         LIST_TOP_PAD + 26 + 8 * 42 + LIST_BOTTOM_PAD
     };
-    (screen_h - sheet_top(state, screen_h) - INPUT_H - FOOTER_H - 2 - 20).clamp(140, max_body)
+    (screen_h - sheet_top(state.bar_offset, screen_h) - INPUT_H - FOOTER_H - 2 - 20)
+        .clamp(140, max_body)
 }
 
-pub fn compute_layout(state: &LauncherState, screen_w: i32, screen_h: i32) -> SheetLayout {
+pub fn compute_layout(state: &SheetView, screen_w: i32, screen_h: i32) -> SheetLayout {
     layout_at(state, screen_w, screen_h, None)
 }
 
 pub fn layout_at(
-    state: &LauncherState,
+    state: &SheetView,
     screen_w: i32,
     screen_h: i32,
     pixels: Option<f32>,
 ) -> SheetLayout {
-    let preview = state.preview_visible() && !state.show_help;
+    let preview = state.preview_visible && !state.show_help;
     // Give clipboard media more room, retaining enough list width for dimensions.
     let sheet_w = (screen_w - 32).clamp(320, 760);
     let preview_w = if preview && sheet_w >= MIN_PREVIEW_WIDTH {
-        if state.mode() == Mode::Clip {
+        if state.mode == Mode::Clip {
             ((sheet_w as f32 * 0.62).round() as i32).min(sheet_w - 252)
         } else {
             (sheet_w as f32 * 0.50).round() as i32
@@ -220,17 +196,17 @@ pub fn layout_at(
     };
     let body_h = body_height(state, screen_h, preview_w);
     let avail = (body_h - LIST_TOP_PAD - LIST_BOTTOM_PAD).max(0) as f32;
-    let row_h = state.active_row_height() as f32;
+    let row_h = state.active_row_height as f32;
     let header_height = |i: usize| if i == 0 { FIRST_HEADER_H } else { SUB_HEADER_H } as f32;
     // Keep headings in the document so their positions determine the handoff.
     let mut headers = Vec::new();
     let mut height = 0.;
     let mut previous = None;
-    let grouped = grouped(state);
+    let grouped = state.grouped;
     let mut tops = Vec::with_capacity(state.items.len());
-    for (i, item) in state.items.iter().enumerate() {
+    for i in 0..state.items.len() {
         if grouped {
-            let group = group_title(state, item);
+            let group = state.items.group(i);
             if previous != Some(group) {
                 headers.push((i, height, group));
                 height += header_height(i);
@@ -241,7 +217,7 @@ pub fn layout_at(
         height += row_h;
     }
     let scroll_limit = (height - avail).max(0.);
-    let sticky = grouped && state.mode() == Mode::Search && !state.dashboard();
+    let sticky = grouped && state.mode == Mode::Search && !state.dashboard;
     let start = |i: usize| {
         let top = tops.get(i).copied().unwrap_or_default();
         match headers.iter().rev().find(|h| h.0 <= i) {
@@ -255,7 +231,9 @@ pub fn layout_at(
             let selected = tops.get(state.selected).copied().unwrap_or_default();
             // Keep the viewport still until focus reaches a boundary. Rebuilding
             // it from the first whole row loses partial rows and heading heights.
-            let current = state.viewport_y.unwrap_or_else(|| start(state.scroll_offset));
+            let current = state
+                .viewport_y
+                .unwrap_or_else(|| start(state.scroll_offset));
             let upper = start(state.selected);
             let lower = (selected + row_h + FOOTER_FADE - avail).min(scroll_limit);
             current.max(lower).min(upper)
@@ -294,7 +272,7 @@ pub fn layout_at(
     .max(1);
     let mut entries = Vec::with_capacity(max_rows + 5);
     let mut content_offset = 0.;
-    if state.pending_network.is_none() {
+    if !state.prompt {
         let mut headings = headers.iter().skip_while(|h| h.0 < first).peekable();
         for (i, &y) in tops.iter().enumerate().skip(first) {
             let heading = headings.next_if(|h| h.0 == i).filter(|_| y > row_top);
@@ -339,5 +317,67 @@ pub fn layout_at(
         sticky_header,
         entries,
         footer_y,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PreviewArea {
+    pub px: f32,
+    pub pw: f32,
+    pub inner_x: f32,
+    pub inner_w: f32,
+    pub cy: f32,
+    pub max_y: f32,
+}
+
+impl PreviewArea {
+    pub(super) fn new(layout: &SheetLayout) -> Self {
+        let px = SHADOW_PAD_X as f32 + layout.list_w() as f32;
+        let py = SHADOW_PAD_TOP as f32 + (INPUT_H + 1) as f32;
+        let pw = layout.preview_w as f32;
+        let ph = (layout.footer_y - INPUT_H - 2) as f32;
+        let pad = 14.0;
+        let inner_x = px + pad;
+        let inner_w = (pw - pad * 2.0).max(40.0);
+        let max_y = py + ph - 12.0;
+
+        PreviewArea {
+            px,
+            pw,
+            inner_x,
+            inner_w,
+            cy: py + pad,
+            max_y,
+        }
+    }
+}
+
+pub(crate) const TEXT_LINE: f32 = 17.0;
+pub(crate) const DIR_LINE: f32 = 18.0;
+
+impl PreviewArea {
+    pub(crate) fn file_height(self) -> f32 {
+        // Two header lines, then room for the footer.
+        (self.max_y - self.cy - 36. - 22.).max(60.)
+    }
+
+    pub(crate) fn file_rows(self, line_height: f32) -> usize {
+        ((self.file_height() - 14.) / line_height).floor().max(1.) as usize
+    }
+}
+
+impl SheetLayout {
+    pub fn file_scroll_limit(&self, content: &crate::presentation::FilePreviewContent) -> usize {
+        use crate::presentation::FilePreviewContent;
+        let area = PreviewArea::new(self);
+        match content {
+            FilePreviewContent::Text { lines, .. } => {
+                lines.len().saturating_sub(area.file_rows(TEXT_LINE))
+            }
+            FilePreviewContent::Directory { entries, .. } => {
+                entries.len().saturating_sub(area.file_rows(DIR_LINE))
+            }
+            _ => 0,
+        }
     }
 }

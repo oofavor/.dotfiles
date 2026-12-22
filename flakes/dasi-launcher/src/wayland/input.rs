@@ -1,10 +1,12 @@
+use crate::layout::{Direction, HitTarget};
+use crate::controller::{dispatch, move_dashboard};
 use super::{DaemonApp, RepeatKey};
 use crate::state::Mode;
 use calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, RepeatInfo};
 use std::time::Duration;
 
-use crate::state::shortcuts::{Navigation, navigation};
+use super::shortcuts::{Navigation, navigation};
 
 impl DaemonApp {
     pub(super) fn handle_key_action(&mut self, keysym: Keysym, utf8: Option<&str>) {
@@ -30,14 +32,14 @@ impl DaemonApp {
                     return;
                 }
                 if self.state.panel.is_some() {
-                    self.state.panel_back();
+                    dispatch(&mut self.state, HitTarget::PanelBack, false, None);
                     self.flush_async_requests();
                     self.mark_content_dirty();
                     self.redraw();
                     return;
                 }
                 if !self.state.armed.is_empty() || self.state.pending_network.is_some() {
-                    self.state.step_back();
+                    dispatch(&mut self.state, HitTarget::Back, false, None);
                     self.flush_async_requests();
                     self.mark_content_dirty();
                     self.redraw();
@@ -72,7 +74,7 @@ impl DaemonApp {
 
         let keysym = if ctrl || alt { cmd_key } else { keysym };
         if ctrl && !alt && matches!(cmd_key, Keysym::slash | Keysym::question) {
-            self.state.toggle_help();
+            dispatch(&mut self.state, HitTarget::ToggleHelp, false, None);
             return;
         }
         if self.state.pending_network.is_none() && self.state.panel.is_none() && !self.state.show_help {
@@ -132,14 +134,14 @@ impl DaemonApp {
         }
         if nav == Some(Navigation::Back) {
             if self.state.panel.is_some() {
-                self.state.panel_back();
+                dispatch(&mut self.state, HitTarget::PanelBack, false, None);
             } else {
-                self.state.step_back();
+                dispatch(&mut self.state, HitTarget::Back, false, None);
             }
             return;
         }
         if nav == Some(Navigation::Actions) {
-            self.state.toggle_panel();
+            dispatch(&mut self.state, HitTarget::TogglePanel, false, None);
             return;
         }
         if nav == Some(Navigation::History) {
@@ -154,23 +156,15 @@ impl DaemonApp {
             match keysym {
                 _ if nav == Some(Navigation::Next) => self.state.selected = (i + 1) % count,
                 _ if nav == Some(Navigation::Previous) => self.state.selected = (i + count - 1) % count,
-                _ if nav == Some(Navigation::Open) => self.state.activate(i, false),
+                _ if nav == Some(Navigation::Open) => dispatch(&mut self.state, HitTarget::Row(i), false, None),
                 _ if ctrl || alt => {}
-                Keysym::Return | Keysym::KP_Enter => self.state.activate(i, false),
+                Keysym::Return | Keysym::KP_Enter => dispatch(&mut self.state, HitTarget::Row(i), false, None),
                 Keysym::space => self.state.dashboard_toggle(),
                 Keysym::BackSpace => self.state.backspace(),
-                Keysym::Left | Keysym::Right => {
-                    let right = keysym == Keysym::Right;
-                    if matches!(i, 3 | 4) {
-                        let step = if shift { 1 } else { 5 };
-                        self.state.dashboard_step(i, if right { step } else { -step });
-                    } else {
-                        let start = if i < 3 { 0 } else if i < 8 { 5 } else { 8 };
-                        self.state.selected = start + (i - start + if right { 1 } else { 2 }) % 3;
-                    }
-                }
-                Keysym::Up => self.state.selected = match i { 0..=2 => i, 3 => 1, 4 => 3, 5..=7 => 4, _ => i - 3 },
-                Keysym::Down => self.state.selected = match i { 0..=2 => 3, 3 => 4, 4 => 6, 5..=7 if count > 8 => i+3, _ => i },
+                Keysym::Left => move_dashboard(&mut self.state, Direction::Left, shift),
+                Keysym::Right => move_dashboard(&mut self.state, Direction::Right, shift),
+                Keysym::Up => move_dashboard(&mut self.state, Direction::Up, shift),
+                Keysym::Down => move_dashboard(&mut self.state, Direction::Down, shift),
                 _ => {
                     let text: String = utf8.unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
                     if !text.is_empty() { self.state.insert_text(&text); }
@@ -181,8 +175,8 @@ impl DaemonApp {
         if self.state.pending_network.is_none() {
             if alt && !ctrl && cmd_key == Keysym::p && self.state.panel.is_none() {
                 if self.state.can_preview() && self.window.as_ref().and_then(|w| w.last_layout.as_ref())
-                    .is_some_and(|l| l.sheet_w >= crate::render::MIN_PREVIEW_WIDTH) {
-                    self.state.toggle_preview();
+                    .is_some_and(|l| l.sheet_w >= crate::layout::MIN_PREVIEW_WIDTH) {
+                    dispatch(&mut self.state, HitTarget::TogglePreview, false, None);
                 }
                 return;
             }
@@ -218,11 +212,12 @@ impl DaemonApp {
         if keysym == Keysym::BackSpace && !ctrl && !alt
             && self.state.panel.as_ref().is_some_and(|p| p.query.is_empty() || p.confirming)
         {
-            self.state.panel_back();
+            dispatch(&mut self.state, HitTarget::PanelBack, false, None);
         } else if let Some(panel) = &mut self.state.panel {
             match keysym {
                 Keysym::Return | Keysym::KP_Enter => {
-                    self.state.run_panel_action();
+                    let index = panel.selected;
+                    dispatch(&mut self.state, HitTarget::PanelRow(index), false, None);
                 }
                 Keysym::Up => panel.step(-1),
                 Keysym::Down => panel.step(1),
@@ -285,8 +280,8 @@ impl DaemonApp {
         let alt = self.modifiers.alt;
         match keysym {
             Keysym::Return | Keysym::KP_Enter => {
-                let idx = self.state.selected;
-                self.state.activate(idx, self.state.armed == "Delete");
+                let confirm = self.state.armed == "Delete";
+                dispatch(&mut self.state, HitTarget::ActivateSelected, confirm, None);
             }
             Keysym::Up | Keysym::Down if alt && self.state.mode() == Mode::Files && self.state.preview_visible() => {
                 self.scroll_preview(if keysym == Keysym::Up { -1 } else { 1 });

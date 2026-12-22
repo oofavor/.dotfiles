@@ -1,9 +1,9 @@
 use super::layout::{FOOTER_H, INPUT_H};
 use super::primitives::{draw_media_glyph, fill_circle, fill_rounded_rect, stroke_rounded_rect};
-use super::{HitMap, HitTarget, LogicalRect, Renderer, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout};
-use crate::state::{
-    LauncherState,
-    dashboard::{LIGHT, MEDIA, VOLUME},
+use super::{LogicalRect, Renderer, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout};
+use crate::presentation::{
+    LauncherView,
+    LIGHT, MEDIA, VOLUME,
 };
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
@@ -12,13 +12,12 @@ impl Renderer {
     pub(super) fn draw_dashboard(
         &mut self,
         pm: &mut Pixmap,
-        hits: &mut HitMap,
-        state: &LauncherState,
+        state: &LauncherView,
         layout: &SheetLayout,
         s: f32,
         frame: &crate::motion::Frame,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let font = self.sans_family.clone();
         let narrow = layout.sheet_w < 590;
         let x = SHADOW_PAD_X as f32 + 12.;
@@ -26,9 +25,8 @@ impl Renderer {
         let w = layout.sheet_w as f32 - 24.;
         let right = x + w;
         let inner_right = right - 12.;
-        let gap = 6.;
-        let col = (w - gap * 2.) / 3.;
-        let media = state.items.len() > MEDIA;
+        let grid = crate::layout::DashboardGrid::new(layout);
+        let media = state.sheet.items.len() > MEDIA;
         // Keep the controls stationary when a player appears or disappears.
         let k = (layout.sheet_h - INPUT_H - FOOTER_H) as f32 / 390.;
         let compact = k < 0.82;
@@ -59,8 +57,8 @@ impl Renderer {
             }};
         }
         // Calm 2-signal card focus (tinted fill + crisp 1.5px accent border) matching macOS/Linear bento cards.
-        let card = |pm: &mut Pixmap, hits: &mut HitMap, i: usize, r: LogicalRect, bordered: bool| {
-            let selected = state.selected == i;
+        let card = |pm: &mut Pixmap, i: usize, r: LogicalRect, bordered: bool| {
+            let selected = state.sheet.selected == i;
             let hovered = state.hovered_row == Some(i);
             let fill = if selected {
                 focus_fill
@@ -85,12 +83,11 @@ impl Renderer {
             } else if bordered {
                 stroke_rounded_rect(pm, s, r.x + 0.5, r.y + 0.5, r.w - 1., r.h - 1., 8.5, 1., card_border);
             }
-            hits.targets.push((r, HitTarget::Row(i)));
         };
         let icon = |renderer: &mut Self, pm: &mut Pixmap, i: usize, left: f32, cy: f32| {
-            let item = &state.items[i];
+            let item = &state.sheet.items.at(i);
             let sym = item.fallback_icon();
-            let color = if state.selected == i {
+            let color = if state.sheet.selected == i {
                 t.accent
             } else {
                 t.fg.alpha(0.84)
@@ -104,7 +101,7 @@ impl Renderer {
             renderer.draw_icon_centered(pm, s, sym, icon_sz, left + 10., cy, color);
         };
         let header = y + 30. * k;
-        let stats = &state.stats;
+        let stats = state.stats;
         let clock = if stats.time.is_empty() {
             "Dasi"
         } else {
@@ -206,14 +203,9 @@ impl Renderer {
             );
         }
         for i in 0..3 {
-            let item = &state.items[i];
-            let r = LogicalRect {
-                x: x + i as f32 * (col + gap),
-                y: y + 60. * k,
-                w: col,
-                h: 60. * k,
-            };
-            card(pm, hits, i, r, true);
+            let item = &state.sheet.items.at(i);
+            let r = grid.rows[i];
+            card(pm, i, r, true);
             let cy = r.y + r.h / 2.;
             let mut left = r.x + 12.;
             if !narrow {
@@ -241,34 +233,30 @@ impl Renderer {
             if !compact {
                 if narrow {
                     let sym = item.fallback_icon();
-                    let icon_col = if state.selected == i { t.accent } else { t.fg.alpha(0.82) };
+                    let icon_col = if state.sheet.selected == i { t.accent } else { t.fg.alpha(0.82) };
                     self.draw_icon_centered(pm, s, sym, 13.5, left + 6.5, cy - 10., icon_col);
                     let title_w = (width - 17.).max(24.);
                     text!(
-                        &item.name,
+                        item.name,
                         left + 17.,
                         cy - 10.,
                         title_w,
                         12.5,
                         Weight::MEDIUM,
-                        if state.selected == i { t.text_strong } else { t.fg }
+                        if state.sheet.selected == i { t.text_strong } else { t.fg }
                     );
                 } else {
                     text!(
-                        &item.name,
+                        item.name,
                         left,
                         cy - 10.,
                         width.max(24.),
                         14.,
                         Weight::MEDIUM,
-                        if state.selected == i { t.text_strong } else { t.fg }
+                        if state.sheet.selected == i { t.text_strong } else { t.fg }
                     );
                 }
-                let online = match i {
-                    0 => state.sys.wifi.enabled && !state.sys.wifi.active.is_empty(),
-                    1 => state.sys.bluetooth.devices.iter().any(|d| d.connected),
-                    _ => false,
-                };
+                let online = state.online[i];
                 if online {
                     let dot_r = if narrow { 2.2 } else { 2.6 };
                     let dot_step = if narrow { 8. } else { 11. };
@@ -284,12 +272,12 @@ impl Renderer {
                     width -= dot_step;
                 }
                 if i == 0 && !narrow && !item.badge.is_empty() {
-                    let tw = self.measure_text(s, &item.badge, &font, 12.5, Weight::NORMAL, None);
+                    let tw = self.measure_text(s, item.badge, &font, 12.5, Weight::NORMAL, None);
                     if self.measure_text(s, &detail, &font, 12.5, Weight::NORMAL, None) + tw + 16.
                         < width
                     {
                         detail.push_str(" · ");
-                        detail.push_str(&item.badge);
+                        detail.push_str(item.badge);
                     }
                 }
                 if narrow
@@ -310,7 +298,7 @@ impl Renderer {
                 );
             } else {
                 text!(
-                    if narrow { &item.name } else { &detail },
+                    if narrow { item.name } else { &detail },
                     left,
                     cy,
                     width,
@@ -352,14 +340,9 @@ impl Renderer {
             t.fg.alpha(0.06),
         );
         for i in VOLUME..=LIGHT {
-            let item = &state.items[i];
-            let r = LogicalRect {
-                x,
-                y: slider_y0 + (i - VOLUME) as f32 * slider_row_h,
-                w,
-                h: slider_row_h,
-            };
-            let selected = state.selected == i;
+            let item = &state.sheet.items.at(i);
+            let r = grid.rows[i];
+            let selected = state.sheet.selected == i;
             let hovered = state.hovered_row == Some(i);
             if selected {
                 fill_rounded_rect(pm, s, r.x + 1., r.y + 1., r.w - 2., r.h - 2., 8., focus_fill);
@@ -377,15 +360,13 @@ impl Renderer {
             } else if hovered {
                 fill_rounded_rect(pm, s, r.x + 1., r.y + 1., r.w - 2., r.h - 2., 8., t.fg.alpha(0.05));
             }
-            hits.targets.push((r, HitTarget::Row(i)));
             let cy = r.y + r.h / 2.;
             icon(self, pm, i, x + 12., cy);
-            let bx = x + if narrow { 112. } else { w * 0.48 };
-            let end = inner_right - 46.;
+            let (bx, end) = grid.bar;
             if narrow {
                 // Keep slider identity explicit on narrow layouts.
                 text!(
-                    &item.name,
+                    item.name,
                     x + 38.,
                     cy,
                     68.,
@@ -395,7 +376,7 @@ impl Renderer {
                 );
             } else {
                 text!(
-                    &item.name,
+                    item.name,
                     x + 42.,
                     cy,
                     102.,
@@ -404,7 +385,7 @@ impl Renderer {
                     if selected { t.text_strong } else { t.fg }
                 );
                 text!(
-                    &item.detail,
+                    item.detail,
                     x + 150.,
                     cy,
                     (bx - x - 166.).max(20.),
@@ -414,7 +395,7 @@ impl Renderer {
                 );
             }
             let mut badge_label = item.badge.clone();
-            if let Some((kind, value)) = state.dashboard_level(i) {
+            if let Some((_, value)) = state.dashboard_level(i) {
                 let anim_val = if i == VOLUME && frame.vol_level >= 0.0 {
                     frame.vol_level
                 } else if i == LIGHT && frame.bri_level >= 0.0 {
@@ -422,7 +403,7 @@ impl Renderer {
                 } else {
                     value as f32
                 };
-                if !(i == VOLUME && state.levels.muted) {
+                if !(i == VOLUME && state.muted) {
                     badge_label = format!("{}%", anim_val.round().clamp(0., 100.) as i32);
                 }
                 Self::draw_level_track(
@@ -434,23 +415,9 @@ impl Renderer {
                     end - bx,
                     r.h,
                     anim_val,
-                    i == VOLUME && state.levels.muted,
+                    i == VOLUME && state.muted,
                     selected,
                 );
-                hits.targets.push((
-                    LogicalRect {
-                        x: bx - 8.,
-                        y: r.y,
-                        w: end - bx + 16.,
-                        h: r.h,
-                    },
-                    HitTarget::LevelBar {
-                        row: i,
-                        kind,
-                        x: bx,
-                        w: end - bx,
-                    },
-                ));
             }
             let tw = self.measure_text(s, &badge_label, &font, 12.5, Weight::NORMAL, None);
             text!(
@@ -466,21 +433,16 @@ impl Renderer {
         let quick_h = if narrow { 52. * k } else { 40. * k };
         let quick_y = y + 264. * k;
         for i in 5..MEDIA {
-            let item = &state.items[i];
+            let item = &state.sheet.items.at(i);
             let on = item.badge == "On" && state.shell_online;
-            let r = LogicalRect {
-                x: x + (i - 5) as f32 * (col + gap),
-                y: quick_y,
-                w: col,
-                h: quick_h,
-            };
-            card(pm, hits, i, r, true);
+            let r = grid.rows[i];
+            card(pm, i, r, true);
             if narrow {
                 // Two-row narrow Quick Settings tile: recognizable pill switch on top right,
                 // clear icon on top left, and unabbreviated label along the bottom.
                 let top_cy = r.y + r.h * 0.34;
                 let bot_cy = r.y + r.h * 0.74;
-                let icon_col = if state.selected == i {
+                let icon_col = if state.sheet.selected == i {
                     t.accent
                 } else if on {
                     t.fg
@@ -534,7 +496,7 @@ impl Renderer {
                     r.w - 22.,
                     11.5,
                     Weight::MEDIUM,
-                    if state.selected == i { t.text_strong } else { t.fg }
+                    if state.sheet.selected == i { t.text_strong } else { t.fg }
                 );
             } else {
                 let cy = r.y + r.h / 2.;
@@ -542,13 +504,13 @@ impl Renderer {
                 let left = r.x + 42.;
                 let sx = r.x + r.w - 38.;
                 text!(
-                    &item.name,
+                    item.name,
                     left,
                     cy,
                     (sx - left - 6.).max(20.),
                     14.,
                     Weight::MEDIUM,
-                    if state.selected == i { t.text_strong } else { t.fg }
+                    if state.sheet.selected == i { t.text_strong } else { t.fg }
                 );
                 if !state.shell_online {
                     self.draw_icon_centered(pm, s, "remove", 15., sx + 5., cy, t.dim);
@@ -606,7 +568,7 @@ impl Renderer {
             );
             let cy = media_y + media_h * 0.5;
             let start = inner_right - 104.;
-            let play = &state.items[MEDIA + 1];
+            let play = &state.sheet.items.at(MEDIA + 1);
             self.draw_icon_centered(pm, s, "music_note", 18., x + 22., cy, t.dim.mix(t.fg, 0.18));
             let text_x = x + 42.;
             let avail = (start - text_x - 10.).max(40.);
@@ -642,13 +604,8 @@ impl Renderer {
             }
             for i in MEDIA..MEDIA + 3 {
                 let cx = start + 16. + (i - MEDIA) as f32 * 36.;
-                let btn = LogicalRect {
-                    x: cx - 16.,
-                    y: cy - 14.,
-                    w: 32.,
-                    h: 28.,
-                };
-                let selected = state.selected == i;
+                let btn = grid.rows[i];
+                let selected = state.sheet.selected == i;
                 let hovered = state.hovered_row == Some(i);
                 if selected || hovered {
                     fill_rounded_rect(
@@ -675,13 +632,12 @@ impl Renderer {
                         focus_border,
                     );
                 }
-                hits.targets.push((btn, HitTarget::Row(i)));
                 let col = if selected { t.accent } else { t.fg };
-                if !draw_media_glyph(pm, s, &state.items[i].icon, cx, cy, col) {
+                if !draw_media_glyph(pm, s, &state.sheet.items.at(i).icon, cx, cy, col) {
                     self.draw_icon_centered(
                         pm,
                         s,
-                        &state.items[i].icon,
+                        &state.sheet.items.at(i).icon,
                         18.,
                         cx,
                         cy,

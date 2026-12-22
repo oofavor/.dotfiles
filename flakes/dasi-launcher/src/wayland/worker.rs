@@ -1,6 +1,7 @@
 use crate::state::effects::{Lane, Ticket};
 use super::DaemonApp;
-use crate::apps::{AppStore, DecodedImage};
+use crate::apps::AppStore;
+use crate::assets::DecodedImage;
 use crate::config::AppConfig;
 use crate::levels::{self, SystemLevels};
 use crate::math;

@@ -1,3 +1,4 @@
+use crate::presentation::{LauncherView, SheetView};
 use crate::apps::AppStore;
 use crate::config::{AppConfig, Rgba, Theme};
 use crate::fuzzy;
@@ -6,7 +7,8 @@ use crate::math;
 use crate::motion;
 use crate::niri::{self, NiriClient};
 use crate::qs_ipc::{QsNotice, QsNotifications, QsState, QsToggles};
-use crate::render::{self, Renderer, compute_layout, render_full_preview};
+use crate::render::{self, Renderer, render_full_preview};
+use crate::layout::{self, compute_layout};
 use crate::sources;
 use crate::state::{ItemAction, LauncherState};
 use crate::system::{
@@ -190,6 +192,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(!math::looks_like_math("ghostty"));
 
     let t_init = Instant::now();
+    crate::config::install_visual_catalog();
     let cfg = AppConfig::load();
     let apps = AppStore::load(cfg.usage_file.clone(), None);
     // Give icon pre-rasterizer a brief moment so real app icons show up in render-test!
@@ -273,10 +276,10 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         assert_eq!(state.selected, i);
     }
     assert!(!state.can_step_back());
-    let dashboard_layout = compute_layout(&state, 1280, 800);
+    let dashboard_layout = compute_layout(&SheetView::new(&state), 1280, 800);
     let selected = state.selected;
     state.insert_text("x");
-    let search_layout = compute_layout(&state, 1280, 800);
+    let search_layout = compute_layout(&SheetView::new(&state), 1280, 800);
     assert_eq!(dashboard_layout.sheet_h, search_layout.sheet_h);
     assert_eq!(dashboard_layout.sheet_w, search_layout.sheet_w);
     state.backspace();
@@ -321,7 +324,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(state.items.len(), crate::state::dashboard::MEDIA + 3);
     for (theme, width, height, scale) in [("iris", 1280, 800, 2.), ("paper", 1024, 720, 1.25), ("iris", 390, 600, 1.5)] {
         state.theme = Theme::preset(theme);
-        let pm = render_full_preview(&mut renderer, &state, width, height, scale, state.theme.bg);
+        let pm = render_full_preview(&mut renderer, &LauncherView::new(&state), width, height, scale, state.theme.bg);
         save_png(&out_dir.join(format!("dashboard-{theme}-{width}.png")), &pm)?;
     }
     state.start("");
@@ -476,7 +479,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                     let y = (i / 977) as f32 / 418.0;
                     [(40.0 + 180.0 * x) as u8, (50.0 + 150.0 * y) as u8, 205, 255]
                 }).collect();
-                let image = crate::apps::DecodedImage {
+                let image = crate::assets::DecodedImage {
                     width: 977, height: 418, data: std::sync::Arc::new(pixels),
                 };
                 s.clip_thumbs.insert("42".into(), image.clone());
@@ -533,7 +536,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                 s.file_previews.insert(
                     "/home/demo/Pictures/Dasi/Mono.png".into(),
                     crate::sources::FilePreviewContent::Image {
-                        img: crate::apps::DecodedImage {
+                        img: crate::assets::DecodedImage {
                             width: 640, height: 400, data: std::sync::Arc::new(pixels),
                         },
                         info: crate::sources::PreviewInfo::Dimensions(2560, 1600),
@@ -650,7 +653,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         {
             crate::visual_test::check(&mut renderer, &state, out_dir)?;
         }
-        let pm = render_full_preview(&mut renderer, &state, 1280, 800, 2.0, state.theme.bg);
+        let pm = render_full_preview(&mut renderer, &LauncherView::new(&state), 1280, 800, 2.0, state.theme.bg);
         save_png(&out_dir.join(filename), &pm)?;
         println!(
             "Rendered {filename:<28} items={} heading={:?}",
@@ -674,7 +677,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                     state.insert_text(query);
                 }
                 assert_eq!(state.mode_icon(), "folder");
-                let pm = render_full_preview(&mut renderer, &state, 1280, 800, 1., bg);
+                let pm = render_full_preview(&mut renderer, &LauncherView::new(&state), 1280, 800, 1., bg);
                 save_png(&out_dir.join(format!("files_{id}_{name}_{stage}.png")), &pm)?;
             }
         }
@@ -684,16 +687,16 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     for prefix in ["", "windows", "actions", "?", ";", "=", ":", "+", ">", "@", "@wifi "] {
         state.start(prefix);
         let icon = state.mode_icon();
-        let layout = compute_layout(&state, 1280, 800);
-        let (_, hits) = renderer.render_sheet(&state, &layout, 1.);
-        let back = |map: &render::HitMap| map.targets.iter().find_map(|(r, target)| {
-            matches!(target, render::HitTarget::Back).then_some((r.x, r.w))
+        let layout = compute_layout(&SheetView::new(&state), 1280, 800);
+        let hits = layout.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
+        let back = |map: &layout::HitMap| map.targets.iter().find_map(|(r, target)| {
+            matches!(target, layout::HitTarget::Back).then_some((r.x, r.w))
         });
         assert_eq!(back(&hits).is_some(), state.can_step_back());
         state.insert_text("x");
         assert_eq!(icon, state.mode_icon());
-        let typed = compute_layout(&state, 1280, 800);
-        let (_, after) = renderer.render_sheet(&state, &typed, 1.);
+        let typed = compute_layout(&SheetView::new(&state), 1280, 800);
+        let after = typed.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
         assert_eq!(back(&hits), back(&after));
     }
 
@@ -941,7 +944,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.preview_override = None;
     state.show_help = false;
     state.start("");
-    let home = compute_layout(&state, 1280, 800);
+    let home = compute_layout(&SheetView::new(&state), 1280, 800);
     let mut motion = motion::Motion::default();
     let now = Instant::now();
     let still = motion::Motion::default().frame(now, &state, 0., true);
@@ -949,7 +952,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     motion.frame(now, &state, 0., false);
     state.insert_text("no-such-result-493821");
     assert!(!state.show_help);
-    let empty = compute_layout(&state, 1280, 800);
+    let empty = compute_layout(&SheetView::new(&state), 1280, 800);
     assert_eq!((home.sheet_w, home.sheet_h), (760, 492));
     assert_eq!(home.sheet_w, empty.sheet_w);
     assert!(empty.entries.is_empty());
@@ -958,24 +961,24 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(motion.frame(now + Duration::from_millis(150), &state, 0., false).offset, 0.);
     state.start("=2+2");
     for width in [320, 1280] {
-        let single = compute_layout(&state, width, 800);
+        let single = compute_layout(&SheetView::new(&state), width, 800);
         assert_eq!(single.preview_w, 0);
-        assert!(matches!(single.entries.as_slice(), [render::DisplayEntry::Row(0)]));
+        assert!(matches!(single.entries.as_slice(), [layout::DisplayEntry::Row(0)]));
         let y = single.row_y(0, state.active_row_height() as f32).unwrap();
         assert_eq!(single.sheet_h, home.sheet_h);
         assert_eq!(single.footer_y, home.footer_y);
-        let (_, hits) = renderer.render_sheet(&state, &single, 1.);
+        let hits = single.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
         for scale in [1., 1.25, 1.5, 2.] {
-            let (_, map) = renderer.render_sheet(&state, &single, scale);
-            assert_eq!(map.hit(100., y + 110.), Some(render::HitTarget::Row(0)));
-            assert_ne!(map.hit(100., y + 120.), Some(render::HitTarget::Row(0)));
+            let map = single.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, scale));
+            assert_eq!(map.hit(100., y + 110.), Some(layout::HitTarget::Row(0)));
+            assert_ne!(map.hit(100., y + 120.), Some(layout::HitTarget::Row(0)));
         }
-        assert!(matches!(hits.hit(100., y + 10.), Some(render::HitTarget::Row(0))));
-        assert!(hits.targets.iter().any(|(_, target)| matches!(target, render::HitTarget::ActivateSelected)));
-        assert_eq!(hits.targets.iter().any(|(_, target)| matches!(target, render::HitTarget::TogglePreview)), width == 1280);
+        assert!(matches!(hits.hit(100., y + 10.), Some(layout::HitTarget::Row(0))));
+        assert!(hits.targets.iter().any(|(_, target)| matches!(target, layout::HitTarget::ActivateSelected)));
+        assert_eq!(hits.targets.iter().any(|(_, target)| matches!(target, layout::HitTarget::TogglePreview)), width == 1280);
     }
     state.toggle_panel();
-    assert_eq!(compute_layout(&state, 1280, 800).sheet_h, home.sheet_h);
+    assert_eq!(compute_layout(&SheetView::new(&state), 1280, 800).sheet_h, home.sheet_h);
     state.panel_back();
     state.start("@");
     let frame = motion.frame(now + Duration::from_millis(165), &state, 0., false);
@@ -986,9 +989,9 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert_eq!((reduced.selection, reduced.lift, reduced.pulse), (0., 0, false));
     let row_h = state.active_row_height() as f32;
     for height in [480, 600, 800] {
-        let layout = compute_layout(&state, 1280, height);
+        let layout = compute_layout(&SheetView::new(&state), 1280, height);
         if let Some(y) = layout.row_y(layout.visible_rows.saturating_sub(1), row_h) {
-            assert!(y + row_h <= (render::SHADOW_PAD_TOP + layout.footer_y) as f32);
+            assert!(y + row_h <= (layout::SHADOW_PAD_TOP + layout.footer_y) as f32);
         }
     }
 
@@ -1046,27 +1049,27 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         assert_eq!(state.pending_requests.len(), pending);
     }
     state.start("@");
-    let controls = compute_layout(&state, 1280, 800);
+    let controls = compute_layout(&SheetView::new(&state), 1280, 800);
     let groups: Vec<_> = controls.entries.iter().filter_map(|entry| match entry {
-        render::DisplayEntry::Header { title, .. } => Some(title.as_str()),
+        layout::DisplayEntry::Header { title, .. } => Some(title.as_str()),
         _ => None,
     }).collect();
     assert!(groups.starts_with(&["Connectivity", "System", "Developer"]));
     assert_eq!(controls.visible_rows, 9);
     // Scroll through a heading into the first row. Both its paint and hit area
     // must stop at the input, and the final row must clear the footer.
-    let small = compute_layout(&state, 1280, 360);
+    let small = compute_layout(&SheetView::new(&state), 1280, 360);
     assert!(small.visible_rows < controls.visible_rows);
-    let partial = render::layout_at(&state, 1280, 360, Some(35.));
+    let partial = layout::layout_at(&SheetView::new(&state), 1280, 360, Some(35.));
     assert_eq!(partial.first_full, 1);
     let y = partial.row_y(0, row_h).unwrap();
     assert_eq!(small.row_y(0, row_h).unwrap() - y, 35.);
-    let (_, map) = renderer.render_sheet(&state, &partial, 1.);
+    let map = partial.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
     let list = map.list_rect.unwrap();
-    assert_eq!(map.hit(100., list.y + 2.), Some(render::HitTarget::Row(0)));
-    assert!(!matches!(map.hit(100., list.y - 1.), Some(render::HitTarget::Row(_))));
-    assert!(!matches!(map.hit(100., list.y + list.h + 1.), Some(render::HitTarget::Row(_))));
-    let end = render::layout_at(&state, 1280, 360, Some(f32::MAX));
+    assert_eq!(map.hit(100., list.y + 2.), Some(layout::HitTarget::Row(0)));
+    assert!(!matches!(map.hit(100., list.y - 1.), Some(layout::HitTarget::Row(_))));
+    assert!(!matches!(map.hit(100., list.y + list.h + 1.), Some(layout::HitTarget::Row(_))));
+    let end = layout::layout_at(&SheetView::new(&state), 1280, 360, Some(f32::MAX));
     assert_eq!(end.scroll_y, end.scroll_limit);
     assert_eq!(end.row_y(state.items.len() - 1, row_h).unwrap() + row_h, list.y + list.h);
     // Only Home pins headings. Use two known control destinations as fixtures.
@@ -1075,37 +1078,37 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.start("");
     let favorites = std::mem::replace(&mut state.prefs.favorites, vec![destinations[0].key.clone()]);
     state.items = destinations;
-    let pinned = render::layout_at(&state, 1280, 360, Some(12.));
+    let pinned = layout::layout_at(&SheetView::new(&state), 1280, 360, Some(12.));
     assert_eq!(pinned.sticky_header, Some(("Favorites", 24.)));
-    let (_, map) = renderer.render_sheet(&state, &pinned, 1.);
+    let map = pinned.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
     let top = map.list_rect.unwrap().y;
     assert_eq!(map.hit(100., top + 18.), None);
-    assert_eq!(map.hit(100., top + 25.), Some(render::HitTarget::Row(0)));
-    let pushing = render::layout_at(&state, 1280, 360, Some(56.));
+    assert_eq!(map.hit(100., top + 25.), Some(layout::HitTarget::Row(0)));
+    let pushing = layout::layout_at(&SheetView::new(&state), 1280, 360, Some(56.));
     assert_eq!(pushing.sticky_header, Some(("Frequent controls", 35.)));
-    assert!(matches!(pushing.entries.first(), Some(render::DisplayEntry::Row(1))));
-    let (_, map) = renderer.render_sheet(&state, &pushing, 1.);
+    assert!(matches!(pushing.entries.first(), Some(layout::DisplayEntry::Row(1))));
+    let map = pushing.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
     assert_eq!(map.hit(100., top + 8.), None);
-    assert_eq!(map.hit(100., top + 36.), Some(render::HitTarget::Row(1)));
-    let next = render::layout_at(&state, 1280, 360, Some(66.));
+    assert_eq!(map.hit(100., top + 36.), Some(layout::HitTarget::Row(1)));
+    let next = layout::layout_at(&SheetView::new(&state), 1280, 360, Some(66.));
     assert_eq!(next.sticky_header, Some(("Frequent controls", 25.)));
     assert_eq!(pushing.row_y(1, 42.).unwrap() - next.row_y(1, 42.).unwrap(), 10.);
     // A heading changes the distance scrolled, not the marker's resting position.
     state.prefs.favorites = state.items[..5].iter().map(|row| row.key.clone()).collect();
     let home_row = state.active_row_height() as f32;
     state.selected = 4;
-    let before = compute_layout(&state, 1280, 430);
+    let before = compute_layout(&SheetView::new(&state), 1280, 430);
     state.viewport_y = Some(before.scroll_y);
     state.move_selection(1, before.max_rows);
-    let after = compute_layout(&state, 1280, 430);
+    let after = compute_layout(&SheetView::new(&state), 1280, 430);
     assert_eq!(after.scroll_y - before.scroll_y, home_row + 25.);
     assert_eq!(before.row_y(4, home_row), after.row_y(5, home_row));
     state.viewport_y = Some(after.scroll_y);
     state.move_selection(-1, after.max_rows);
-    assert_eq!(compute_layout(&state, 1280, 430).scroll_y, after.scroll_y);
+    assert_eq!(compute_layout(&SheetView::new(&state), 1280, 430).scroll_y, after.scroll_y);
     // Crossing back at the top leaves the selection directly below Favorites.
     state.viewport_y = Some(24. + 5. * home_row);
-    let back = compute_layout(&state, 1280, 430);
+    let back = compute_layout(&SheetView::new(&state), 1280, 430);
     assert_eq!(back.row_y(4, home_row), Some(top + 24.));
     state.prefs.favorites = favorites;
     state.start("@");
@@ -1190,14 +1193,14 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(state.context_path(), vec!["?"]);
     assert!(state.preview_visible());
     assert_eq!(state.items[0].name, "flake.nix");
-    let files = compute_layout(&state, 1280, 800);
+    let files = compute_layout(&SheetView::new(&state), 1280, 800);
     assert!(files.preview_w > 0);
     assert_eq!(files.sheet_w, home.sheet_w);
     assert_eq!(files.surface_w, home.surface_w);
     state.start("?render.rs");
     assert!(state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::FilePreview { path } if path.ends_with("/render.rs"))));
     state.toggle_preview();
-    let list_only = compute_layout(&state, 1280, 800);
+    let list_only = compute_layout(&SheetView::new(&state), 1280, 800);
     assert_eq!(list_only.preview_w, 0);
     assert_eq!(list_only.sheet_w, files.sheet_w);
     state.pending_requests.clear();
@@ -1263,9 +1266,9 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.activate(0, true);
     state.cfg.cliphist_bin = cliphist;
     assert_eq!(state.armed, "Delete");
-    let compact = compute_layout(&state, 320, 340);
-    let (_, hits) = renderer.render_sheet(&state, &compact, 1.);
-    for target in [render::HitTarget::ConfirmDelete, render::HitTarget::Back] {
+    let compact = compute_layout(&SheetView::new(&state), 320, 340);
+    let hits = compact.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
+    for target in [layout::HitTarget::ConfirmDelete, layout::HitTarget::Back] {
         assert!(hits.targets.iter().any(|(rect, t)| *t == target && rect.w >= 44.));
     }
     assert_eq!(state.clip_entries.len(), 2);
@@ -1297,8 +1300,8 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(state.primary_action_label().is_empty());
     state.activate(2, false);
     let attempt = state.wifi_epoch;
-    let wifi_layout = compute_layout(&state, 1280, 800);
-    let (progress, _) = renderer.render_sheet(&state, &wifi_layout, 1.5);
+    let wifi_layout = compute_layout(&SheetView::new(&state), 1280, 800);
+    let progress = renderer.render_sheet(&LauncherView::new(&state), &wifi_layout, 1.5);
     save_png(&out_dir.join("22_wifi_connecting.png"), &progress)?;
     assert_eq!(state.items[2].badge, "Connecting…");
     assert!(state.primary_action_label().is_empty());
@@ -1308,7 +1311,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(!state.finish_wifi(attempt.wrapping_sub(1), true, WifiState::default()));
     assert!(state.finish_wifi(attempt, false, mock_system_state().wifi));
     state.rebuild_items();
-    let (failure, _) = renderer.render_sheet(&state, &wifi_layout, 1.5);
+    let failure = renderer.render_sheet(&LauncherView::new(&state), &wifi_layout, 1.5);
     save_png(&out_dir.join("23_wifi_retry.png"), &failure)?;
     assert_eq!(state.primary_action_label(), "Retry");
     state.activate(2, false);
@@ -1358,21 +1361,21 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     }
     state.prefs.vault.clear();
     state.start("=12+3");
-    let narrow = compute_layout(&state, 320, 340);
-    let (_, hits) = renderer.render_sheet(&state, &narrow, 1.);
-    for target in [render::HitTarget::ActivateSelected, render::HitTarget::TogglePanel] {
+    let narrow = compute_layout(&SheetView::new(&state), 320, 340);
+    let hits = narrow.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
+    for target in [layout::HitTarget::ActivateSelected, layout::HitTarget::TogglePanel] {
         assert!(hits.targets.iter().any(|(_, t)| *t == target));
     }
     state.toggle_panel();
-    let (_, hits) = renderer.render_sheet(&state, &narrow, 1.);
-    assert!(!hits.targets.iter().any(|(_, t)| *t == render::HitTarget::PanelBack));
+    let hits = narrow.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
+    assert!(!hits.targets.iter().any(|(_, t)| *t == layout::HitTarget::PanelBack));
     state.toggle_panel();
     let text = |n| sources::FilePreviewContent::Text {
         lines: vec![String::new(); n], total_bytes: 0, truncated: false,
     };
     assert_eq!(narrow.file_scroll_limit(&text(1)), 0);
     assert!(narrow.file_scroll_limit(&text(40)) < 39);
-    assert!(narrow.file_scroll_limit(&text(40)) > compute_layout(&state, 840, 900).file_scroll_limit(&text(40)));
+    assert!(narrow.file_scroll_limit(&text(40)) > compute_layout(&SheetView::new(&state), 840, 900).file_scroll_limit(&text(40)));
     state.cursor = 1;
     state.delete_text(false);
     assert_eq!(state.calc_result, "4");
@@ -1386,10 +1389,10 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.help_query = "preview alt".into();
     assert!(state.help_bindings().iter().any(|(_, key, _)| *key == "Alt+P"));
     state.help_query.clear();
-    let small = compute_layout(&state, 320, 340);
+    let small = compute_layout(&SheetView::new(&state), 320, 340);
     assert_eq!(small.help_grid().1, 1);
-    let (_, hits) = renderer.render_sheet(&state, &small, 1.);
-    assert!(!hits.targets.iter().any(|(_, target)| matches!(target, render::HitTarget::TogglePreview)));
+    let hits = small.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
+    assert!(!hits.targets.iter().any(|(_, target)| matches!(target, layout::HitTarget::TogglePreview)));
     state.toggle_help();
     state.prefs.web_searches.insert("docs".into(), "https://example.org/?q={query}".into());
     state.start("docs Rust & Nix");
@@ -1438,13 +1441,13 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.theme = Theme::preset("iris");
     state.open = true;
     state.start("");
-    let layout = compute_layout(&state, 1280, 800);
-    let _ = renderer.render_sheet(&state, &layout, 2.0);
-    let _ = renderer.render_sheet(&state, &layout, 2.0);
+    let layout = compute_layout(&SheetView::new(&state), 1280, 800);
+    let _ = renderer.render_sheet(&LauncherView::new(&state), &layout, 2.0);
+    let _ = renderer.render_sheet(&LauncherView::new(&state), &layout, 2.0);
     let mut samples = Vec::with_capacity(20);
     for _ in 0..20 {
         let t = Instant::now();
-        let (pm, _) = renderer.render_sheet(&state, &layout, 2.0);
+        let pm = renderer.render_sheet(&LauncherView::new(&state), &layout, 2.0);
         std::hint::black_box(&pm);
         samples.push(t.elapsed().as_secs_f64() * 1000.0);
     }
@@ -1490,7 +1493,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     // 3c. Switch opacity to force cold chrome @2x; desktop palettes now share it.
     renderer.glass = true;
     let t_chrome = Instant::now();
-    renderer.prewarm_chrome(&state, &layout, 2.0);
+    renderer.prewarm_chrome(&LauncherView::new(&state), &layout, 2.0);
     println!(
         "Benchmark cold chrome ({}x{} @2x): {:.2}ms",
         layout.surface_w,
@@ -1501,12 +1504,12 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     // 3d. Warm render_sheet Mode::Files with code preview @2x
     renderer.glass = false;
     state.start("?flake");
-    let file_layout = compute_layout(&state, 1280, 800);
-    let _ = renderer.render_sheet(&state, &file_layout, 2.0);
+    let file_layout = compute_layout(&SheetView::new(&state), 1280, 800);
+    let _ = renderer.render_sheet(&LauncherView::new(&state), &file_layout, 2.0);
     let mut file_r_s = Vec::with_capacity(20);
     for _ in 0..20 {
         let t = Instant::now();
-        let (pm, _) = renderer.render_sheet(&state, &file_layout, 2.0);
+        let pm = renderer.render_sheet(&LauncherView::new(&state), &file_layout, 2.0);
         std::hint::black_box(&pm);
         file_r_s.push(t.elapsed().as_secs_f64() * 1000.0);
     }
@@ -1553,6 +1556,32 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         "Benchmark search: global p50={:.2}ms max={:.2}ms | files(4000) p50={:.2}ms max={:.2}ms",
         search_p50, search_max, fsearch_p50, fsearch_max
     );
+
+    // Include projection, layout, interaction geometry and paint in the same sample.
+    // Wall-clock results are informational, never CI thresholds.
+    for scroll in [false, true] {
+        state.start("?handler");
+        let mut samples = Vec::new();
+        for index in 0..44 {
+            let start = Instant::now();
+            if !scroll {
+                state.start(if index % 2 == 0 { "?module" } else { "?handler" });
+            }
+            let pixels = scroll.then_some(index as f32 * 15.5);
+            let (layout, _) = crate::controller::resolve_viewport(&mut state, 1280, 800, pixels, None);
+            let view = LauncherView::new(&state);
+            let frame = Default::default();
+            let (hits, footer) = layout.interactions(&view, &frame, &mut render::TextMetrics(&mut renderer, 1.));
+            std::hint::black_box(hits);
+            std::hint::black_box(renderer.paint(&view, &layout, 1., &frame, footer));
+            if index >= 4 {
+                samples.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        println!("Benchmark {} to frame (4000 files): p50={:.2}ms p95={:.2}ms",
+            if scroll { "scroll" } else { "query" }, samples[19], samples[37]);
+    }
 
     Ok(())
 }
@@ -1608,7 +1637,7 @@ fn render_motion_strip(
     // Row 0: Intra-section selection glide (row 2 -> row 4 inside Applications, 84px)
     {
         state.start("");
-        let layout = compute_layout(state, 1280, 800);
+        let layout = compute_layout(&SheetView::new(state), 1280, 800);
         let row_h = state.active_row_height() as f32;
         let mut m = motion::Motion::default();
         state.selected = 2;
@@ -1619,7 +1648,7 @@ fn render_motion_strip(
         let p4 = layout.row_y(4, row_h).unwrap_or(0.);
         for (c, &dt) in times_ms.iter().enumerate() {
             let f = m.frame(settled + Duration::from_millis(dt), state, p4, false);
-            let (pm, _) = renderer.render_frame(state, &layout, 2.0, &f);
+            let pm = renderer.render_frame(&LauncherView::new(state), &layout, 2.0, &f);
             blit_cell(&mut sheet, pm, c as u32, 0, 1.0);
         }
     }
@@ -1631,10 +1660,10 @@ fn render_motion_strip(
         let _ = m.frame(t0, state, 0., false);
         let _ = m.frame(settled, state, 0., false);
         state.start("@");
-        let layout = compute_layout(state, 1280, 800);
+        let layout = compute_layout(&SheetView::new(state), 1280, 800);
         for (c, &dt) in times_ms.iter().enumerate() {
             let f = m.frame(settled + Duration::from_millis(dt), state, 0., false);
-            let (pm, _) = renderer.render_frame(state, &layout, 2.0, &f);
+            let pm = renderer.render_frame(&LauncherView::new(state), &layout, 2.0, &f);
             blit_cell(&mut sheet, pm, c as u32, 1, 1.0);
         }
     }
@@ -1647,10 +1676,10 @@ fn render_motion_strip(
         let _ = m.frame(t0, state, 0., false);
         let _ = m.frame(settled, state, 0., false);
         state.toggle_panel();
-        let layout = compute_layout(state, 1280, 800);
+        let layout = compute_layout(&SheetView::new(state), 1280, 800);
         for (c, &dt) in times_ms.iter().enumerate() {
             let f = m.frame(settled + Duration::from_millis(dt), state, 0., false);
-            let (pm, _) = renderer.render_frame(state, &layout, 2.0, &f);
+            let pm = renderer.render_frame(&LauncherView::new(state), &layout, 2.0, &f);
             blit_cell(&mut sheet, pm, c as u32, 2, 1.0);
         }
         state.panel = None;
@@ -1666,10 +1695,10 @@ fn render_motion_strip(
         let _ = m.frame(settled, state, 0., false);
         state.levels.volume = 25;
         state.rebuild_items();
-        let layout = compute_layout(state, 1280, 800);
+        let layout = compute_layout(&SheetView::new(state), 1280, 800);
         for (c, &dt) in times_ms.iter().enumerate() {
             let f = m.frame(settled + Duration::from_millis(dt), state, 0., false);
-            let (pm, _) = renderer.render_frame(state, &layout, 2.0, &f);
+            let pm = renderer.render_frame(&LauncherView::new(state), &layout, 2.0, &f);
             blit_cell(&mut sheet, pm, c as u32, 3, 1.0);
         }
     }

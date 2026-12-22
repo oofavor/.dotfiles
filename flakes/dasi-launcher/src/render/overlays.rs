@@ -1,10 +1,10 @@
 use super::Renderer;
 use super::layout::{
-    HitMap, HitTarget, INPUT_H, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout,
+    INPUT_H, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout,
 };
 use super::primitives::{fill_rect, fill_rounded_rect, stroke_rounded_rect};
 use crate::config::Rgba;
-use crate::state::LauncherState;
+use crate::presentation::LauncherView;
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
@@ -13,13 +13,12 @@ impl Renderer {
     pub(super) fn draw_help_overlay(
         &mut self,
         pm: &mut Pixmap,
-        hits: &mut HitMap,
-        state: &LauncherState,
+        state: &LauncherView,
         layout: &SheetLayout,
         scale: f32,
         frame: &crate::motion::Frame,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let sans = self.sans_family.clone();
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
@@ -33,17 +32,8 @@ impl Renderer {
         let y = body_top + 8.0 + y_shift;
         let w = (sw - 28.0).max(240.0);
         let h = (body_h - 14.0).max(120.0);
-        hits.targets.push((
-            LogicalRect {
-                x: ox,
-                y: body_top,
-                w: sw,
-                h: body_h,
-            },
-            HitTarget::HelpBody,
-        ));
 
-        let bindings = state.help_bindings();
+        let bindings = state.help_bindings.as_slice();
         let (rows, columns) = layout.help_grid();
         let capacity = (columns * rows).max(1);
         let first = state.help_offset.min(bindings.len().saturating_sub(capacity));
@@ -73,7 +63,7 @@ impl Renderer {
         // Group consecutive shortcuts by section so every category gets an aligned heading
         // and never splits awkwardly across columns.
         let mut groups: Vec<(&'static str, Vec<(&'static str, &'static str)>)> = Vec::new();
-        for &(group, key, label) in &bindings {
+        for &(group, key, label) in bindings {
             if let Some(last_g) = groups.last_mut()
                 && last_g.0 == group
             {
@@ -328,8 +318,7 @@ impl Renderer {
     pub(super) fn draw_action_panel(
         &mut self,
         pm: &mut Pixmap,
-        hits: &mut HitMap,
-        panel: &crate::actions::ActionPanel,
+        panel: &crate::presentation::PanelView,
         t: &crate::config::Theme,
         layout: &SheetLayout,
         scale: f32,
@@ -391,37 +380,7 @@ impl Renderer {
             return;
         }
 
-        let row_h = 31.0;
-        let width = (layout.sheet_w as f32 - 28.0).min(340.0);
-        let x = ox + layout.sheet_w as f32 - width - 14.0;
-        let bottom = (SHADOW_PAD_TOP + layout.footer_y) as f32 - 12.0 + frame.panel_offset;
-        let capacity = layout.panel_capacity();
-        let count = panel.len().clamp(1, capacity);
-        let first = panel.viewport_start(capacity);
-        let has_scroll = panel.len() > capacity;
-
-        // Detect first visible launcher-management action (Pin/Hide/Alias) after item operations
-        // so we can place a clean hairline divider between primary actions and meta controls.
-        let mut sep_before: Option<usize> = None;
-        if panel.query.is_empty() && !panel.standalone {
-            let mut saw_primary = false;
-            for i in first..first + count {
-                if let Some(c) = panel.choice(i) {
-                    if c.is_launcher_meta() {
-                        if saw_primary {
-                            sep_before = Some(i);
-                        }
-                        break;
-                    } else {
-                        saw_primary = true;
-                    }
-                }
-            }
-        }
-        let sep_extra = if sep_before.is_some() { 9.0 } else { 0.0 };
-        let height = 74.0 + count as f32 * row_h + sep_extra;
-        let y = bottom - height;
-
+        let crate::layout::PanelGeometry {x,y,width,height,first,count,row_h,row_w,rows_top,sep_before,capacity,has_scroll} = crate::layout::panel_geometry(panel, layout, frame);
         let mut surface = t
             .panel_bg
             .mix(t.fg, if t.is_light { 0.015 } else { 0.07 });
@@ -451,15 +410,6 @@ impl Renderer {
             1.0,
             t.fg.alpha(0.16 * alpha),
         );
-        hits.targets.push((
-            LogicalRect {
-                x,
-                y,
-                w: width,
-                h: height,
-            },
-            HitTarget::PanelBody,
-        ));
 
         // Header: item title on left, position count on right.
         let (title, _) = self.elide_text(scale, &panel.title, &font, 12.0, Weight::MEDIUM, width - 74.0);
@@ -570,9 +520,6 @@ impl Renderer {
             t.fg.alpha(0.09 * alpha),
         );
 
-        let row_right_pad = if has_scroll { 12.0 } else { 6.0 };
-        let row_w = width - 6.0 - row_right_pad;
-        let rows_top = y + 68.0;
         let mut ry = rows_top;
 
         for i in first..first + count {
@@ -710,21 +657,12 @@ impl Renderer {
                     t.dim.alpha(alpha),
                 );
             }
-            hits.targets.push((
-                LogicalRect {
-                    x: x + 6.0,
-                    y: ry,
-                    w: row_w,
-                    h: row_h,
-                },
-                HitTarget::PanelRow(i),
-            ));
             ry += row_h;
         }
 
         if has_scroll {
             let track_y = rows_top + 2.0;
-            let track_h = (count as f32 * row_h + sep_extra - 4.0).max(24.0);
+            let track_h = (height - 78.0).max(24.0);
             let thumb_h = (track_h * (capacity as f32 / panel.len() as f32)).max(20.0);
             let max_off = (panel.len() - capacity) as f32;
             let frac = if max_off > 0.0 {

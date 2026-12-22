@@ -1,9 +1,9 @@
 use super::Renderer;
 use super::layout::{
-    HitMap, HitTarget, INPUT_H, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout,
+    INPUT_H, LogicalRect, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout,
 };
 use super::primitives::{fill_circle, fill_rounded_rect, stroke_rounded_rect};
-use crate::state::LauncherState;
+use crate::presentation::LauncherView;
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
@@ -11,8 +11,7 @@ impl Renderer {
     pub(super) fn draw_input_bar(
         &mut self,
         pixmap: &mut Pixmap,
-        hits: &mut HitMap,
-        state: &LauncherState,
+        state: &LauncherView,
         layout: &SheetLayout,
         scale: f32,
         frame: &crate::motion::Frame,
@@ -20,7 +19,7 @@ impl Renderer {
         let ox = SHADOW_PAD_X as f32;
         let oy = SHADOW_PAD_TOP as f32;
         let sw = layout.sheet_w as f32;
-        let t = &state.theme;
+        let t = state.theme;
         let armed = !state.armed.is_empty();
         let sans = self.sans_family.clone();
         let placeholder_col = t.dim;
@@ -29,15 +28,8 @@ impl Renderer {
         let mut input_right = ox + sw - 16.;
 
         // Integrated Shortcut Help header: eliminates dual stacked search bars.
-        if state.show_help {
-            let leading = LogicalRect {
-                x: ox + 14.,
-                y: cy - 15.,
-                w: 30.,
-                h: 30.,
-            };
+        if state.sheet.show_help {
             self.draw_icon_centered(pixmap, scale, "arrow_back", 19., ox + 29., cy, t.dim);
-            hits.targets.push((leading, HitTarget::ToggleHelp));
 
             let mut cx = ox + 52.;
             // Compact "Shortcuts" pill chip with keyboard icon matching every sibling context chip.
@@ -93,7 +85,7 @@ impl Renderer {
                 cx += chip_w + 12.;
             }
 
-            let bindings = state.help_bindings();
+            let bindings = state.help_bindings.as_slice();
             let (rows, columns) = layout.help_grid();
             let capacity = (rows * columns).max(1);
             let first = state.help_offset.min(bindings.len().saturating_sub(capacity));
@@ -174,7 +166,7 @@ impl Renderer {
 
         // Fixed leading slot at ox + 14..44 so text origin NEVER jumps between Search & Commands.
         let mut cx = ox + 52.;
-        if state.can_step_back() {
+        if state.can_step_back {
             let leading = LogicalRect {
                 x: ox + 14.,
                 y: cy - 15.,
@@ -193,7 +185,6 @@ impl Renderer {
                     t.fg.alpha(0.08),
                 );
             }
-            hits.targets.push((leading, HitTarget::Back));
             self.draw_icon_centered(
                 pixmap,
                 scale,
@@ -204,10 +195,10 @@ impl Renderer {
                 if state.hovered_back { t.fg } else { t.dim },
             );
 
-            if !state.controls_root() && !state.dashboard() && sw >= 420. {
-                let chip_icon = state.mode_icon();
+            if !state.sheet.controls_root && !state.sheet.dashboard && sw >= 420. {
+                let chip_icon = state.mode_icon;
                 let chip_text: String = if let Some(ref ssid) = state.pending_network {
-                    ssid.clone()
+                    ssid.to_string()
                 } else if !state.locked_section.is_empty() && !state.locked_action.is_empty() {
                     let act = match state.locked_action.as_str() {
                         "connect" => "Networks",
@@ -217,9 +208,9 @@ impl Renderer {
                         "new" => "New session",
                         other => other,
                     };
-                    format!("{} › {}", state.mode_label(), act)
+                    format!("{} › {}", state.mode_label, act)
                 } else {
-                    state.mode_label().to_string()
+                    state.mode_label.to_string()
                 };
                 let label_w = self.measure_text(scale, &chip_text, &sans, 12.5, Weight::MEDIUM, None);
                 let has_icon = !chip_icon.is_empty();
@@ -276,7 +267,7 @@ impl Renderer {
             self.draw_icon_centered(
                 pixmap,
                 scale,
-                state.mode_icon(),
+                state.mode_icon,
                 20.,
                 ox + 29.,
                 cy,
@@ -304,7 +295,6 @@ impl Renderer {
                 eye_rect.y + 13.0,
                 if state.hovered_eye { t.fg } else { t.dim },
             );
-            hits.targets.push((eye_rect, HitTarget::TogglePasswordVis));
             input_right = eye_rect.x - 8.0;
         } else {
             if !state.input.is_empty() && state.action_notice.is_none() {
@@ -335,13 +325,12 @@ impl Renderer {
                     clr_rect.y + 13.0,
                     (if state.hovered_clear { t.fg } else { t.dim }).alpha(frame.clear),
                 );
-                hits.targets.push((clr_rect, HitTarget::ClearInput));
                 input_right = clr_rect.x - 8.0;
             }
 
-            if !state.items.is_empty()
+            if !state.sheet.items.is_empty()
                 && input_right - cx > 210.
-                && (state.is_loading() || state.scanning_wifi || state.discovering_bt)
+                && (state.is_loading || state.scanning_wifi || state.discovering_bt)
             {
                 let status = if state.scanning_wifi {
                     "Scanning"
@@ -392,7 +381,7 @@ impl Renderer {
 
         // On Dashboard focus belongs to bento controls; while armed, focus belongs to the confirmation.
         let show_main_caret =
-            state.panel.is_none() && !state.show_help && !state.dashboard() && !armed;
+            state.panel.is_none() && !state.sheet.show_help && !state.sheet.dashboard && !armed;
         let caret = t
             .text_strong
             .alpha(if show_main_caret { frame.caret } else { 0. });
@@ -480,14 +469,7 @@ impl Renderer {
             }
         } else if let Some(notice) = &state.action_notice {
             // The inbox filter is preserved but not editable in this submenu.
-            let title = format!(
-                "Actions for {}",
-                if notice.summary.is_empty() {
-                    &notice.sender
-                } else {
-                    &notice.summary
-                }
-            );
+            let title = format!("Actions for {notice}");
             let (title, _) =
                 self.elide_text(scale, &title, in_family, in_size, Weight::NORMAL, input_w);
             self.draw_text(
@@ -508,7 +490,7 @@ impl Renderer {
         } else if state.input.is_empty() {
             let ph_x = if show_main_caret { cx + 3.0 } else { cx };
             let ph_w = (input_right - ph_x).max(24.0);
-            let full_ph = state.placeholder();
+            let full_ph = state.placeholder.as_str();
             let placeholder = if self.measure_text(
                 scale,
                 &full_ph,
@@ -528,9 +510,9 @@ impl Renderer {
                 None,
             ) <= ph_w
             {
-                "Search apps…".into()
+                "Search apps…"
             } else {
-                "Search…".into()
+                "Search…"
             };
             let (ph, _) = self.elide_text(
                 scale,
@@ -578,7 +560,7 @@ impl Renderer {
                 in_y,
                 input_w,
             );
-            let sugg = state.suggestion();
+            let sugg = &state.suggestion;
             if state.cursor == state.input.len() && !sugg.is_empty() && caret_x + 8.0 < input_right
             {
                 self.draw_text(

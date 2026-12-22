@@ -1,5 +1,7 @@
 //! Offline screenshot checks for render-test's two built-in theme picker scenarios.
-use crate::render::{Renderer, compute_layout};
+use crate::presentation::{LauncherView,SheetView};
+use crate::render::Renderer;
+use crate::layout::compute_layout;
 use crate::state::LauncherState;
 use std::path::Path;
 use tiny_skia::Pixmap;
@@ -65,10 +67,10 @@ pub(super) fn check(
     {
         return Err("expected the built-in @theme fixture".into());
     }
-    let layout = compute_layout(state, 1280, 800);
+    let layout = compute_layout(&SheetView::new(state), 1280, 800);
     for &size in approved::SIZES {
         let scale = size.0;
-        let (actual, _) = renderer.render_sheet(state, &layout, scale);
+        let actual = renderer.render_sheet(&LauncherView::new(state), &layout, scale);
         let path = out_dir.join(format!("visual-{theme}-{scale}x.png"));
         if let Err(detail) = compare(actual, size, patches) {
             actual.save_png(&path)?;
@@ -77,7 +79,7 @@ pub(super) fn check(
 
         // Also compare every byte (including host-dependent glyphs) on warm redraw.
         let mut first = actual.clone();
-        let (warm, _) = renderer.render_sheet(state, &layout, scale);
+        let warm = renderer.render_sheet(&LauncherView::new(state), &layout, scale);
         if first.data() != warm.data() {
             first.save_png(&path)?;
             warm.save_png(path.with_extension("warm.png"))?;

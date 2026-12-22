@@ -1,16 +1,16 @@
-use super::Renderer;
-use super::layout::{SHADOW_PAD_TOP, SHADOW_PAD_X, compute_layout, sheet_top};
-use crate::apps::DecodedImage;
+use crate::presentation::DecodedImage;
 use crate::config::Rgba;
-use crate::state::{ItemKind, LauncherItem, LauncherState};
+use crate::presentation::{ItemKind, RowView};
+#[cfg(feature="render-test")]
+use crate::{layout::{SHADOW_PAD_TOP, SHADOW_PAD_X, compute_layout, sheet_top}, presentation::LauncherView, render::Renderer};
 use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, PixmapRef, Stroke,
+    FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, PixmapRef, Stroke,
     Transform,
 };
 
 #[allow(dead_code)]
 pub(super) fn semantic_icon_tile(
-    item: &LauncherItem,
+    item: &RowView,
     is_light: bool,
     is_danger: bool,
 ) -> (Rgba, Option<Rgba>, Rgba) {
@@ -1000,9 +1000,10 @@ pub fn copy_pixmap_to_wl_abgr8888(src: &Pixmap, dst: &mut [u8], opacity: f32) {
 }
 
 /// Helper for render-test: composes the sheet onto a full 1280x800 preview canvas with scrim.
+#[cfg(feature="render-test")]
 pub fn render_full_preview(
     renderer: &mut Renderer,
-    state: &LauncherState,
+    state: &LauncherView,
     width: i32,
     height: i32,
     scale: f32,
@@ -1013,7 +1014,7 @@ pub fn render_full_preview(
         (height as f32 * scale) as u32,
     )
     .expect("preview canvas");
-    canvas.fill(Color::from_rgba8(
+    canvas.fill(tiny_skia::Color::from_rgba8(
         backdrop.r,
         backdrop.g,
         backdrop.b,
@@ -1031,9 +1032,9 @@ pub fn render_full_preview(
         state.theme.scrim,
     );
 
-    let layout = compute_layout(state, width, height);
-    let (sheet_pm, _) = renderer.render_sheet(state, &layout, scale);
-    let top_y = sheet_top(state, height);
+    let layout = compute_layout(&state.sheet, width, height);
+    let sheet_pm = renderer.render_sheet(state, &layout, scale);
+    let top_y = sheet_top(state.sheet.bar_offset, height);
     let sheet_x = (width - layout.sheet_w) / 2 - SHADOW_PAD_X;
     let sheet_y = top_y - SHADOW_PAD_TOP;
 

@@ -1,55 +1,24 @@
 use super::Renderer;
-use super::layout::{INPUT_H, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout};
+use super::layout::{SheetLayout};
 use super::primitives::{
     blit_image_fit, draw_preview_image, draw_icon_tile, fill_rect, fill_rounded_rect, stroke_rounded_rect,
 };
 use crate::config::Rgba;
-use crate::state::{ItemAction, ItemKind, LauncherItem, LauncherState};
+use crate::presentation::{ItemKind, RowView, LauncherView};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
-#[derive(Clone, Copy)]
-pub(super) struct PreviewArea {
-    pub px: f32,
-    pub pw: f32,
-    pub inner_x: f32,
-    pub inner_w: f32,
-    pub cy: f32,
-    pub max_y: f32,
-}
-
-impl PreviewArea {
-    pub(super) fn new(layout: &SheetLayout) -> Self {
-        let px = SHADOW_PAD_X as f32 + layout.list_w() as f32;
-        let py = SHADOW_PAD_TOP as f32 + (INPUT_H + 1) as f32;
-        let pw = layout.preview_w as f32;
-        let ph = (layout.footer_y - INPUT_H - 2) as f32;
-        let pad = 14.0;
-        let inner_x = px + pad;
-        let inner_w = (pw - pad * 2.0).max(40.0);
-        let max_y = py + ph - 12.0;
-
-        PreviewArea {
-            px,
-            pw,
-            inner_x,
-            inner_w,
-            cy: py + pad,
-            max_y,
-        }
-    }
-}
-
+use crate::layout::PreviewArea;
 impl Renderer {
     /// Telescope-style split preview pane on the right side of the body.
     pub(super) fn draw_preview_pane(
         &mut self,
         pm: &mut Pixmap,
-        state: &LauncherState,
+        state: &LauncherView,
         layout: &SheetLayout,
         scale: f32,
     ) {
-        let Some(item) = state.items.get(state.selected) else {
+        let Some(ref item) = state.sheet.items.get(state.sheet.selected) else {
             return;
         };
         if item.kind == ItemKind::Hint {
@@ -70,12 +39,12 @@ impl Renderer {
     fn draw_preview_scheme(
         &mut self,
         pm: &mut Pixmap,
-        state: &LauncherState,
-        item: &LauncherItem,
+        state: &LauncherView,
+        item: &RowView,
         area: PreviewArea,
         scale: f32,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let sans = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         let PreviewArea {
@@ -294,15 +263,15 @@ impl Renderer {
     fn draw_preview_clip(
         &mut self,
         pm: &mut Pixmap,
-        state: &LauncherState,
-        item: &LauncherItem,
+        state: &LauncherView,
+        item: &RowView,
         area: PreviewArea,
         scale: f32,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let sans = self.sans_family.clone();
         let PreviewArea { px, pw, inner_x, inner_w, cy, .. } = area;
-        if state.qs.privacy {
+        if state.privacy {
             self.draw_icon_centered(
                 pm,
                 scale,
@@ -327,16 +296,13 @@ impl Renderer {
             return;
         }
 
-        let raw = match &item.action {
-            ItemAction::ClipEntry { line } => line.split_once('\t').map_or(line.as_str(), |(_, v)| v),
-            _ => item.name.as_str(),
-        };
+        let raw = item.clip_text();
         let mut rows = Vec::new();
         if let Some(col) = item.color_clip {
             rows.push(("Type", "Color".to_owned()));
             rows.push(("Hex", format!("#{:02X}{:02X}{:02X}", col.r, col.g, col.b)));
             rows.push(("RGB", format!("{}, {}, {}", col.r, col.g, col.b)));
-        } else if let Some((fmt, dims, size)) = crate::state::parse_clip_image(raw) {
+        } else if let Some((fmt, dims, size)) = crate::presentation::parse_clip_image(raw) {
             rows.push(("Type", format!("Image · {}", fmt.to_uppercase())));
             rows.push(("Dimensions", dims));
             if !size.is_empty() {
@@ -366,8 +332,8 @@ impl Renderer {
             fill_rounded_rect(pm, scale, x, cy, w, media_h, 12.0, col);
             stroke_rounded_rect(pm, scale, x, cy, w, media_h, 12.0, 1.0, t.fg.alpha(0.2));
         } else if !item.clip_format.is_empty() {
-            let image = state.clip_preview.as_ref()
-                .filter(|(id, _)| id == &item.clip_id)
+            let image = state.clip_preview
+                .filter(|(id, _)| id == item.clip_id)
                 .and_then(|(_, img)| img.as_ref());
             if let Some(img) = image {
                 draw_preview_image(pm, scale, img, x, cy, w, media_h, false);
@@ -384,10 +350,10 @@ impl Renderer {
 
     /// Return the height left for content above the information rows.
     pub(super) fn draw_preview_info(
-        &mut self, pm: &mut Pixmap, state: &LauncherState, area: PreviewArea,
+        &mut self, pm: &mut Pixmap, state: &LauncherView, area: PreviewArea,
         scale: f32, rows: &[(&str, String)],
     ) -> f32 {
-        let t = &state.theme;
+        let t = state.theme;
         let sans = self.sans_family.clone();
         let PreviewArea { inner_x, inner_w, cy, max_y, .. } = area;
         let height = max_y - cy;
@@ -421,12 +387,12 @@ impl Renderer {
     fn draw_preview_calc(
         &mut self,
         pm: &mut Pixmap,
-        state: &LauncherState,
-        item: &LauncherItem,
+        state: &LauncherView,
+        item: &RowView,
         area: PreviewArea,
         scale: f32,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let mono = self.mono_code_family.clone();
         let PreviewArea {
             inner_x,
@@ -473,7 +439,7 @@ impl Renderer {
             t.accent.alpha(0.28),
         );
         let (res_elided, _) =
-            self.elide_text(scale, &item.name, &mono, 22.0, Weight::SEMIBOLD, inner_w - 20.0);
+            self.elide_text(scale, item.name, &mono, 22.0, Weight::SEMIBOLD, inner_w - 20.0);
         self.draw_text(
             pm,
             scale,
@@ -494,12 +460,12 @@ impl Renderer {
     fn draw_preview_notice(
         &mut self,
         pm: &mut Pixmap,
-        state: &LauncherState,
-        item: &LauncherItem,
+        state: &LauncherView,
+        item: &RowView,
         area: PreviewArea,
         scale: f32,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let sans = self.sans_family.clone();
         let PreviewArea {
             inner_x,
@@ -508,7 +474,7 @@ impl Renderer {
             max_y,
             ..
         } = area;
-        if state.qs.privacy {
+        if state.privacy {
             self.draw_wrapped_text(
                 pm,
                 scale,
@@ -529,7 +495,7 @@ impl Renderer {
                 .split(" · ")
                 .next()
                 .filter(|s| !s.is_empty())
-                .unwrap_or(&item.name);
+                .unwrap_or(item.name);
             let time_part = item.detail.split_once(" · ").map(|(_, t)| t).unwrap_or("");
             let unread = item.badge.eq_ignore_ascii_case("Unread");
             let sub_meta = match (time_part.is_empty(), unread) {
@@ -599,7 +565,7 @@ impl Renderer {
                 self.draw_wrapped_text(
                     pm,
                     scale,
-                    &item.body,
+                    item.body,
                     &sans,
                     13.5,
                     t.fg.alpha(0.92),
@@ -615,12 +581,12 @@ impl Renderer {
     fn draw_preview_general(
         &mut self,
         pm: &mut Pixmap,
-        state: &LauncherState,
-        item: &LauncherItem,
+        state: &LauncherView,
+        item: &RowView,
         area: PreviewArea,
         scale: f32,
     ) {
-        let t = &state.theme;
+        let t = state.theme;
         let sans = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
         let PreviewArea {
@@ -635,7 +601,7 @@ impl Renderer {
             self.draw_text(
                 pm,
                 scale,
-                &item.emoji,
+                item.emoji,
                 &self.emoji_family.clone(),
                 36.0,
                 Weight::NORMAL,
@@ -648,7 +614,7 @@ impl Renderer {
                 false,
             );
             cy += 48.0;
-        } else if let Some(img) = state.apps.get_icon(&item.app_icon) {
+        } else if let Some(img) = state.icon(item.app_icon) {
             blit_image_fit(pm, scale, &img, inner_x, cy, 36.0, 36.0);
             cy += 46.0;
         } else {
@@ -693,7 +659,7 @@ impl Renderer {
             cy = self.draw_wrapped_text(
                 pm,
                 scale,
-                &item.detail,
+                item.detail,
                 &mono,
                 11.5,
                 t.dim,
@@ -706,31 +672,7 @@ impl Renderer {
         }
 
         // Command / metadata preview box when applicable
-        let extra_cmd = match &item.action {
-            ItemAction::LaunchApp(app) => Some(app.command.join(" ")),
-            ItemAction::SshConnect { host, .. } => Some(format!("ssh {host}")),
-            ItemAction::OpenProject(tm) => Some(tm.path.clone()),
-            ItemAction::RexSession(rx) => Some(match &rx.endpoint {
-                Some(ep) => format!("rex-rune {}", crate::sources::rex_deep_link(ep, &rx.session_id)),
-                None => format!("rex-rune --session {}", rx.session_id),
-            }),
-            ItemAction::RexCreate {
-                name, host_label, ..
-            } => {
-                let mut parts = vec!["rex".to_string()];
-                if host_label != "local" {
-                    parts.push("-S".into());
-                    parts.push(host_label.clone());
-                }
-                parts.extend(["session".into(), "new".into()]);
-                if !name.is_empty() {
-                    parts.push(name.clone());
-                }
-                Some(parts.join(" "))
-            }
-            ItemAction::RunShell(cmd) => Some(cmd.clone()),
-            _ => None,
-        };
+        let extra_cmd = item.command();
         if let Some(cmd) = extra_cmd
             && !cmd.is_empty()
             && cy + 36.0 < max_y

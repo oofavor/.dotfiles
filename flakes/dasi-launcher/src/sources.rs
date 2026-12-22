@@ -1,4 +1,4 @@
-use crate::apps::{DecodedImage, decode_png_bytes};
+use crate::assets::{DecodedImage, decode_png_bytes};
 use crate::config::AppConfig;
 use crate::niri::NiriState;
 use std::collections::{HashMap, HashSet};
