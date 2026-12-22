@@ -32,7 +32,7 @@ in
       ConditionPathExists = "%h/.config/harpo/config.json";
     };
     Service = {
-      ExecStart = "${pkgs.xray}/bin/xray run -c %h/.config/harpo/config.json";
+      ExecStart = "${lib.getExe pkgs.xray} run -c %h/.config/harpo/config.json";
       Restart = "always";
       RestartSec = 3;
     };

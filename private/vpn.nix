@@ -21,8 +21,6 @@ in
     serviceMode = false;
   };
 
-  users.users.${username}.linger = true;
-
   # Kernel cgroup v2 kill-switch for harpo / harpo-run.
   # NixOS keeps /etc/systemd/system immutable, so the unit lives here and
   # delegates all firewall rule management to `harpo apply-firewall`.
