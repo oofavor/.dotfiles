@@ -86,8 +86,6 @@ pub struct Frame {
     pub caret: f32,
     pub opacity: f32,
     pub lift: i32,
-    pub panel_offset: f32,
-    pub panel_alpha: f32,
     pub help_offset: f32,
     pub help_alpha: f32,
     pub vol_level: f32,
@@ -108,8 +106,6 @@ impl Default for Frame {
             caret: 1.,
             opacity: 1.,
             lift: 0,
-            panel_offset: 0.,
-            panel_alpha: 1.,
             help_offset: 0.,
             help_alpha: 1.,
             vol_level: -1.,
@@ -138,7 +134,7 @@ pub struct Motion {
     changed: f32,
     distance: f32,
     caret_start: f32,
-    panel_start: Option<f32>,
+    panel_open: bool,
     help_start: Option<f32>,
 }
 
@@ -150,6 +146,7 @@ impl Motion {
         position: f32,
         reduced: bool,
     ) -> Frame {
+        let reduced = state.reduce_motion(reduced);
         let first = self.start.is_none();
         let ms = now
             .duration_since(*self.start.get_or_insert(now))
@@ -181,13 +178,10 @@ impl Motion {
             self.view = view;
             self.query.clone_from(&state.input);
         }
+        // Actions opens at its final geometry. Only restart the filter caret.
+        let panel_opened = state.panel.is_some() && !self.panel_open;
+        self.panel_open = state.panel.is_some();
         let cursor = if let Some(panel) = &state.panel {
-            let opened = *self.panel_start.get_or_insert(ms);
-            if !reduced {
-                let p = ease_quad(ms - opened, 110.);
-                f.panel_offset = (6. * (1. - p)).round();
-                f.panel_alpha = p;
-            }
             panel.query.len()
         } else if state.pending_network.is_some() {
             state.password_cursor
@@ -202,16 +196,13 @@ impl Motion {
         } else {
             state.cursor
         };
-        if state.panel.is_none() {
-            self.panel_start = None;
-        }
         if !state.show_help {
             self.help_start = None;
         }
         if typing
             || nav
             || self.cursor != cursor
-            || self.panel_start == Some(ms)
+            || panel_opened
             || self.help_start == Some(ms)
         {
             self.cursor = cursor;
@@ -245,14 +236,12 @@ impl Motion {
         let delta = (self.selection.to - position).abs();
         // The palette preview changes immediately; keep its highlight in sync.
         let theme_row = state.items.get(state.selected).is_some_and(|row| row.swatch.is_some());
-        let crossed_section = !first && !nav && !typing && !reduced && !theme_row && delta > 96. && delta <= 150.;
-        let snap = first
-            || nav
-            || typing
-            || reduced
-            || !state.armed.is_empty()
-            || theme_row
-            || delta > 96.;
+        // A missing row is passed as y=0, not a real position to glide from.
+        // Clear any in-flight fade too, including when a worker fills an empty list.
+        let reset_selection = first || nav || typing || reduced || theme_row
+            || !state.armed.is_empty() || position <= 0. || self.selection.to <= 0.;
+        let crossed_section = !reset_selection && delta > 96. && delta <= 150.;
+        let snap = reset_selection || delta > 96.;
         f.selection = self.selection.update_quad(ms, position, 110., snap) - position;
         if crossed_section {
             self.selection_fade = Slide {
@@ -261,7 +250,7 @@ impl Motion {
                 start: ms,
             };
         }
-        f.selection_alpha = if first || reduced || theme_row {
+        f.selection_alpha = if reset_selection {
             self.selection_fade.update(ms, 1.0, 110., true)
         } else {
             self.selection_fade.update_quad(ms, 1.0, 110., false)
@@ -286,8 +275,6 @@ impl Motion {
         f.moving = open < 1.
             || f.offset != 0.
             || f.content_alpha < 0.999
-            || f.panel_offset != 0.
-            || f.panel_alpha < 0.999
             || f.help_offset != 0.
             || f.help_alpha < 0.999
             || f.selection.abs() > 0.01

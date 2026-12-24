@@ -1,0 +1,29 @@
+[package]
+name = "dasi-gpui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[features]
+render-test = []
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland"] }
+async-channel = "2"
+image = { version = "0.25", default-features = false }
+ignore = "0.4"
+memchr = "2"
+nucleo-matcher = "0.3"
+smithay-client-toolkit = { version = "0.19", default-features = false, features = ["calloop", "xkbcommon"] }
+calloop = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.17"
+resvg = "0.44"
+rustybuzz = "0.18"
+tiny-skia = "0.11"
+
+[profile.dev]
+debug = 0

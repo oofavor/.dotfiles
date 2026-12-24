@@ -11,6 +11,9 @@ accesskit = "=0.25.2"
 accesskit_unix = "=0.24.1"
 calloop = "0.13"
 cosmic-text = { version = "0.12", default-features = false, features = ["swash", "std"] }
+ignore = "0.4"
+memchr = "2"
+nucleo-matcher = "0.3"
 png = "0.17"
 resvg = "0.44"
 serde = { version = "1", features = ["derive"] }

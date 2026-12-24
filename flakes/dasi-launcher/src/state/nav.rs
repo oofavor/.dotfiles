@@ -1,20 +1,29 @@
 use super::{AsyncRequest, LauncherState, Mode, NavEntry, match_action, match_section};
 use crate::math;
-use crate::system::SystemAction;
+use crate::system::{SystemAction, SystemState};
+use std::time::{Duration, Instant};
+
+// Keep surviving rows in place and append newcomers in provider order.
+fn keep_order<T>(old: &[T], fresh: &mut [T], key: fn(&T) -> &str) {
+    let positions: std::collections::HashMap<_, _> = old.iter().map(key).enumerate()
+        .map(|(index, id)| (id, index)).collect();
+    fresh.sort_by_key(|row| positions.get(key(row)).copied().unwrap_or(usize::MAX));
+}
 
 impl LauncherState {
     pub fn open_with(&mut self, prefix: &str) {
         self.effects.interact();
         self.theme.reload_if_changed(&self.cfg.theme_file);
         if self.open && prefix == self.current_prefix_sig() {
-            self.close();
             return;
         }
         let was_open = self.open;
         self.show_help = false;
         if !was_open {
+            // Layer-shell keyboard focus can make Niri report no focused window.
+            self.home_focus = self.niri.snapshot().focused_window_id;
             self.nav_history.clear();
-            self.preview_override = None;
+            self.preview_modes.clear();
             self.pending_requests.push(AsyncRequest::RefreshApps);
         }
         self.open = true;
@@ -54,6 +63,13 @@ impl LauncherState {
 
     pub fn close(&mut self) {
         self.effects.end_session();
+        self.directory_epoch = self.directory_epoch.wrapping_add(1);
+        self.file_previews.clear();
+        self.preview_epoch = self.preview_epoch.wrapping_add(1);
+        self.file_query = None;
+        self.file_epoch = self.file_epoch.wrapping_add(1);
+        self.loading_files = false;
+        if self.file_worker { self.file_entries.clear(); }
         self.items.clear();
         self.clip_epoch = self.clip_epoch.wrapping_add(1);
         self.leave_inbox();
@@ -63,13 +79,14 @@ impl LauncherState {
         // but don't surface an old session's failure on the next open.
         self.report_wifi_failure = false;
         self.show_help = false;
-        self.preview_override = None;
+        self.preview_modes.clear();
         self.preview_path.clear();
         self.preview_line = 0;
         self.nav_history.clear();
         self.panel = None;
         self.set_scan_states(false, false);
         self.open = false;
+        self.home_focus = None;
         self.armed.clear();
         self.pending_network = None;
         self.reset_password();
@@ -83,6 +100,7 @@ impl LauncherState {
         self.hovered_back = false;
         self.hovered_clear = false;
         self.hovered_eye = false;
+        self.hovered_actions = false;
         self.marked_clips.clear();
         self.clip_entries.clear();
         self.clip_preview = None;
@@ -107,7 +125,6 @@ impl LauncherState {
                 destination: self.items.get(self.selected).and_then(|row| row.destination()).map(|c| c.id),
                 selected: self.selected,
                 scroll_offset: self.scroll_offset,
-                preview_override: self.preview_override,
                 preview_line: self.preview_line,
                 preview_path: self.preview_path.clone(),
             })
@@ -159,6 +176,8 @@ impl LauncherState {
             }
             self.nav_history.push(prev);
         }
+        self.keep_search_preview = false;
+        self.explicit_selection = false;
         self.selected = 0;
         self.scroll_offset = 0;
         self.viewport_y = None;
@@ -182,10 +201,17 @@ impl LauncherState {
             return true;
         }
         if let Some(prev) = self.nav_history.pop() {
-            self.preview_override = prev.preview_override;
+            self.keep_search_preview = false;
             self.preview_path = prev.preview_path;
             self.preview_line = prev.preview_line;
-            self.start_inner(&prev.prefix_sig, false);
+            // Reuse the ranked batch when returning from Show more files.
+            if self.mode() == Mode::Files && prev.prefix_sig.is_empty() && prev.input.trim() == self.arg() {
+                self.active_prefix.clear();
+                self.panel = None;
+                self.hovered_row = None;
+            } else {
+                self.start_inner(&prev.prefix_sig, false);
+            }
             self.input = prev.input;
             self.cursor = prev.cursor;
             self.update_calc();
@@ -193,7 +219,6 @@ impl LauncherState {
             self.selected = prev.destination.and_then(|id| self.items.iter().position(|row| row.key == id))
                 .unwrap_or_else(|| prev.selected.min(self.items.len().saturating_sub(1)));
             self.scroll_offset = prev.scroll_offset.min(self.selected);
-            self.queue_selected_file_preview();
             return true;
         }
         if self.can_step_back() {
@@ -237,6 +262,10 @@ impl LauncherState {
                     self.start_inner(&parent, false);
                 }
             }
+        } else if self.mode() == Mode::Files && self.nav_history.last().is_some_and(|p| {
+            p.prefix_sig.is_empty() && p.input.trim() == self.arg() && !self.arg().is_empty()
+        }) {
+            self.jump_back();
         } else if !self.active_prefix.is_empty() {
             self.start("");
         } else {
@@ -373,17 +402,30 @@ impl LauncherState {
             self.start(&full);
             return;
         }
+        self.keep_search_preview = false;
         let prev_sec = self.locked_section.clone();
         let prev_act = self.locked_action.clone();
         self.lock_tokens();
-        if self.locked_section != prev_sec || self.locked_action != prev_act {
-            self.trigger_probes();
-        }
-        self.selected = 0;
-        self.scroll_offset = 0;
-        self.viewport_y = None;
+        let changed_scope = self.locked_section != prev_sec || self.locked_action != prev_act;
+        if changed_scope { self.trigger_probes(); }
+        self.armed.clear();
+        // Follow a deliberate choice, not the incidental first match of a shorter query.
+        let choice = self.items.get(self.selected)
+            .filter(|_| self.explicit_selection && !changed_scope && !self.input.is_empty())
+            .map(|row| (row.action.clone(), row.key.clone(), row.name.clone(), row.clip_id.clone()));
         self.update_calc();
         self.rebuild_items();
+        if let Some((action, key, name, clip_id)) = choice
+            && let Some(index) = self.items.iter().position(|row| row.action == action
+                && row.key == key && row.name == name && row.clip_id == clip_id)
+        {
+            self.selected = index;
+        } else {
+            self.explicit_selection = false;
+            self.selected = 0;
+            self.scroll_offset = 0;
+            self.viewport_y = None;
+        }
     }
 
     pub(super) fn lock_tokens(&mut self) {
@@ -439,77 +481,168 @@ impl LauncherState {
         }
     }
 
-    pub(super) fn trigger_probes(&mut self) {
+    pub(crate) fn trigger_probes(&mut self) {
+        self.directory_epoch = self.directory_epoch.wrapping_add(1);
+        self.loading_ssh = false;
+        self.loading_tmux = false;
         if self.dashboard() {
             self.set_scan_states(false, false);
             return;
         }
-        let want_wifi_scan =
-            self.mode() == Mode::Controls && self.locked_section == "wifi" && self.locked_action == "connect" && self.sys.wifi.enabled;
-        let want_bt_disc =
-            self.mode() == Mode::Controls && self.locked_section == "bluetooth" && self.locked_action == "pair" && self.sys.bluetooth.enabled;
-        self.set_scan_states(want_wifi_scan, want_bt_disc);
+        self.reconcile_scan();
 
         if self.mode() == Mode::Clip {
             self.request_clips();
-        } else if self.mode() == Mode::Files {
-            let stale = self
-                .files_loaded_at
-                .is_none_or(|t| t.elapsed().as_secs() >= 30);
-            if (self.file_entries.is_empty() || stale) && !self.loading_files {
-                self.loading_files = true;
-                self.pending_requests.push(AsyncRequest::Files);
-            }
         } else if self.mode() == Mode::Controls && self.locked_section == "tmux" {
             if self.tmux_entries.is_empty() {
                 self.loading_tmux = true;
             }
-            self.pending_requests.push(AsyncRequest::Tmux);
+            self.pending_requests.push(AsyncRequest::Tmux(self.directory_epoch));
         } else if self.mode() == Mode::Controls && self.locked_section == "rex" {
             if self.rex_entries.is_empty() {
                 self.loading_rex = true;
             }
             self.pending_requests.push(AsyncRequest::RexLocal);
-            if !self.rex_hosts.is_empty() {
+            if !self.qs.privacy && !self.rex_hosts.is_empty() {
                 self.pending_requests.push(AsyncRequest::RexRemote(self.rex_hosts.clone()));
             }
         } else if self.mode() == Mode::Search {
             if self.tmux_entries.is_empty() {
                 self.loading_tmux = true;
             }
-            self.pending_requests.push(AsyncRequest::Tmux);
+            self.pending_requests.push(AsyncRequest::Tmux(self.directory_epoch));
             self.pending_requests.push(AsyncRequest::RexLocal);
             if !self.qs.privacy && self.prefs.needs_ssh() {
-                self.pending_requests.push(AsyncRequest::Ssh);
+                self.pending_requests.push(AsyncRequest::Ssh(self.directory_epoch));
             }
         } else if self.mode() == Mode::Controls && self.locked_section == "ssh" {
+            if self.qs.privacy { return; }
             self.loading_ssh = true;
-            self.pending_requests.push(AsyncRequest::Ssh);
+            self.pending_requests.push(AsyncRequest::Ssh(self.directory_epoch));
         } else if self.mode() == Mode::Controls {
             self.pending_requests.push(AsyncRequest::QsState);
             self.pending_requests.push(AsyncRequest::SystemState { epoch: self.effects.system_epoch, wifi_epoch: self.wifi_epoch });
         }
     }
 
-    pub(super) fn set_scan_states(&mut self, wifi: bool, bt: bool) {
-        if self.scanning_wifi != wifi {
+    fn scan_target(&self) -> (bool, bool) {
+        let allowed = self.open && !self.qs.privacy && self.mode() == Mode::Controls;
+        let wifi = allowed && self.locked_section == "wifi" && self.locked_action == "connect" && self.sys.wifi.enabled;
+        let bt = allowed && self.locked_section == "bluetooth" && self.locked_action == "pair" && self.sys.bluetooth.enabled;
+        (wifi, bt)
+    }
+
+    pub(crate) fn reconcile_scan(&mut self) {
+        let (wifi, bt) = self.scan_target();
+        self.set_scan_states(wifi, bt);
+    }
+
+    pub(super) fn can_rescan(&self) -> bool {
+        let (wifi, bt) = self.scan_target();
+        !self.scanning_wifi && !self.discovering_bt && self.armed.is_empty()
+            && self.pending_network.is_none() && !self.effects.busy(super::effects::Lane::System)
+            && (bt || (wifi && self.connecting_wifi.is_none()))
+    }
+
+    pub(crate) fn rescan(&mut self) {
+        if !self.open || self.qs.privacy || self.pending_network.is_some() || !self.armed.is_empty() { return; }
+        if self.mode() == Mode::Files && self.file_worker && !self.loading_files {
+            if let Some(query) = self.file_query.clone() {
+                self.file_epoch = self.file_epoch.wrapping_add(1);
+                self.loading_files = true;
+                self.file_warning = None;
+                self.file_previews.clear();
+                self.preview_epoch = self.preview_epoch.wrapping_add(1);
+                self.pending_requests.push(AsyncRequest::Files {
+                    epoch: self.file_epoch, query, recent: self.recent_dirs.clone(), refresh: true,
+                });
+            }
+            return;
+        }
+        if self.mode() == Mode::Controls && matches!(self.locked_section.as_str(), "ssh" | "tmux") {
+            if !self.loading_ssh && !self.loading_tmux { self.trigger_probes(); }
+            return;
+        }
+        if !self.can_rescan() { return; }
+        let (wifi, bt) = self.scan_target();
+        if self.background_scan {
+            // F5 adopts the active request instead of restarting discovery.
+            self.background_scan = false;
             self.scanning_wifi = wifi;
-            self.pending_requests.push(AsyncRequest::SystemAction {
-                epoch: self.effects.system_epoch, ticket: None,
-                wifi_epoch: self.wifi_epoch,
-                action: SystemAction::WifiScan(wifi),
-                snapshot: self.sys.clone(),
-            });
-        }
-        if self.discovering_bt != bt {
             self.discovering_bt = bt;
-            self.pending_requests.push(AsyncRequest::SystemAction {
-                epoch: self.effects.system_epoch, ticket: None,
-                wifi_epoch: self.wifi_epoch,
-                action: SystemAction::BtDiscover(bt),
-                snapshot: self.sys.clone(),
-            });
+            self.scan_failed = false;
+        } else {
+            self.queue_scan(wifi, bt, false, Instant::now());
         }
+    }
+
+    pub(crate) fn tick_scan(&mut self, now: Instant) -> bool {
+        if self.next_scan.is_none_or(|due| now < due) || self.background_scan || !self.can_rescan() {
+            return false;
+        }
+        let (wifi, bt) = self.scan_target();
+        self.queue_scan(wifi, bt, true, now);
+        true
+    }
+
+    // Intent survives completion so routine probe replies cannot restart discovery.
+    fn set_scan_states(&mut self, wifi: bool, bt: bool) {
+        if self.scan_intent == (wifi, bt) { return; }
+        self.queue_scan(wifi, bt, false, Instant::now());
+    }
+
+    fn queue_scan(&mut self, wifi: bool, bt: bool, background: bool, now: Instant) {
+        self.scan_intent = (wifi, bt);
+        self.background_scan = background;
+        self.scanning_wifi = wifi && !background;
+        self.discovering_bt = bt && !background;
+        if !background { self.scan_failed = false; }
+        self.next_scan = wifi.then(|| now + Duration::from_secs(15));
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        let action = if wifi { Some(SystemAction::WifiScan(true)) }
+            else if bt { Some(SystemAction::BtDiscover(true)) } else { None };
+        self.pending_requests.push(AsyncRequest::Scan {
+            generation: self.scan_generation, action,
+            snapshot: self.sys.clone(), wifi_epoch: self.wifi_epoch,
+        });
+    }
+
+    pub(crate) fn preserve_picker_order(&self, sys: &mut SystemState) {
+        if self.scan_intent.0 {
+            keep_order(&self.sys.wifi.networks, &mut sys.wifi.networks, |n| &n.name);
+        } else if self.scan_intent.1 {
+            keep_order(&self.sys.bluetooth.devices, &mut sys.bluetooth.devices, |d| &d.address);
+        }
+    }
+
+    pub(crate) fn finish_scan(&mut self, generation: u64, wifi_epoch: u64, result: Option<SystemState>) -> bool {
+        if self.scan_generation != generation || !(self.scanning_wifi || self.discovering_bt || self.background_scan) {
+            return false;
+        }
+        let (wifi, bt) = self.scan_intent;
+        let background = std::mem::take(&mut self.background_scan);
+        self.scanning_wifi = false;
+        self.discovering_bt = false;
+        // Each BlueZ session lasts five seconds. Renew on the next daemon tick,
+        // but back off if the adapter refuses discovery.
+        if bt {
+            self.next_scan = Some(Instant::now() + if result.is_some() { Duration::ZERO } else { Duration::from_secs(5) });
+        }
+        let Some(mut sys) = result else {
+            if !background { self.scan_failed = true; }
+            return !background;
+        };
+        let mut changed = !background || self.scan_failed;
+        self.scan_failed = false;
+        self.preserve_picker_order(&mut sys);
+        if wifi && self.wifi_epoch == wifi_epoch && self.connecting_wifi.is_none() {
+            changed |= self.sys.wifi != sys.wifi;
+            self.sys.wifi = sys.wifi;
+        } else if bt && !self.effects.busy(super::effects::Lane::System) {
+            changed |= self.sys.bluetooth != sys.bluetooth;
+            self.sys.bluetooth = sys.bluetooth;
+        }
+        changed
     }
 
     pub(super) fn update_calc(&mut self) {
@@ -533,26 +666,37 @@ impl LauncherState {
         }
     }
 
+    fn begin_selection_move(&mut self) {
+        self.armed.clear();
+        self.explicit_selection = true;
+        // Once a file has opened the split, don't resize on every arrow key.
+        if self.mode() == Mode::Search && self.visible_file_path().is_some() {
+            self.keep_search_preview = true;
+        }
+    }
+
     pub fn move_selection(&mut self, delta: isize, max_visible: usize) {
+        if self.screen_policy().stop_at_edges {
+            self.page_selection(delta, max_visible);
+            return;
+        }
         if self.items.is_empty() {
             return;
         }
-        self.armed.clear();
+        self.begin_selection_move();
         let len = self.items.len() as isize;
         self.selected = ((self.selected as isize + delta).rem_euclid(len)) as usize;
         self.ensure_selected_visible(max_visible);
-        self.queue_selected_file_preview();
     }
 
     pub fn page_selection(&mut self, delta: isize, max_visible: usize) {
         if self.items.is_empty() {
             return;
         }
-        self.armed.clear();
+        self.begin_selection_move();
         let next = (self.selected as isize + delta).clamp(0, self.items.len() as isize - 1);
         self.selected = next as usize;
         self.ensure_selected_visible(max_visible);
-        self.queue_selected_file_preview();
     }
 
     pub fn ensure_selected_visible(&mut self, max_visible: usize) {
@@ -573,9 +717,8 @@ impl LauncherState {
         self.scroll_offset = first;
         let selected = self.selected.clamp(first, first + count - 1);
         if self.selected != selected {
-            self.armed.clear();
+            self.begin_selection_move();
             self.selected = selected;
-            self.queue_selected_file_preview();
         }
         self.hovered_row = None;
     }

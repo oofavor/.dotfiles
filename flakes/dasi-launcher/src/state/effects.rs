@@ -31,6 +31,7 @@ pub struct Ticket {
     pub lane: Lane,
     id: u64,
     operation: &'static str,
+    errors_only: bool,
 }
 
 #[derive(Default)]
@@ -57,11 +58,21 @@ impl Effects {
     }
 
     pub fn begin(&mut self, lane: Lane, operation: &'static str) -> Ticket {
+        self.track(lane, operation, false)
+    }
+
+    // The control itself shows the result. Keep the footer stable unless it fails.
+    pub fn begin_control(&mut self, lane: Lane, operation: &'static str) -> Ticket {
+        self.track(lane, operation, true)
+    }
+
+    fn track(&mut self, lane: Lane, operation: &'static str, errors_only: bool) -> Ticket {
         self.serial = self.serial.wrapping_add(1);
         let ticket = Ticket {
             lane,
             id: self.serial,
             operation,
+            errors_only,
         };
         self.pending.insert(lane, ticket);
         if lane == Lane::System {
@@ -112,7 +123,7 @@ impl Effects {
         if !ok {
             self.message = Some(format!("{} failed. Try again.", ticket.operation));
             self.close_after = None;
-        } else if self.message.is_none() {
+        } else if !ticket.errors_only && self.message.is_none() {
             self.message = Some(format!("{} complete", ticket.operation));
         }
         close && ok
@@ -121,7 +132,7 @@ impl Effects {
     pub fn status(&self) -> Option<String> {
         self.pending
             .values()
-            .filter(|t| t.id > self.last_closed)
+            .filter(|t| !t.errors_only && t.id > self.last_closed)
             .max_by_key(|t| t.id)
             .map(|t| format!("{}…", t.operation))
             .or_else(|| self.message.clone())
@@ -129,10 +140,11 @@ impl Effects {
 
     pub fn blocks(&self, action: &ItemAction) -> bool {
         match action {
-            ItemAction::ClipEntry { .. } | ItemAction::CopyValue(_) => self.busy(Lane::Clipboard),
+            ItemAction::Snippet(_) | ItemAction::ClipEntry { .. } | ItemAction::CopyValue(_) => self.busy(Lane::Clipboard),
             ItemAction::AppendNote(_) => self.busy(Lane::Note),
             ItemAction::SetTheme(_) => self.busy(Lane::Theme),
             ItemAction::LaunchApp(_)
+            | ItemAction::FocusWindow { .. }
             | ItemAction::OpenProject(_)
             | ItemAction::RexSession(_)
             | ItemAction::RexCreate { .. }
@@ -183,6 +195,18 @@ mod tests {
         assert!(jobs.uninterrupted(save));
         jobs.interact();
         assert!(!jobs.uninterrupted(save));
+    }
+    #[test]
+    fn controls_only_report_errors() {
+        let mut jobs = Effects::default();
+        let ticket = jobs.begin_control(Lane::System, "Power profile change");
+        assert!(jobs.busy(Lane::System));
+        assert!(jobs.status().is_none());
+        assert!(!jobs.finish(ticket, true));
+        assert!(jobs.status().is_none());
+        let retry = jobs.begin_control(Lane::System, "Power profile change");
+        assert!(!jobs.finish(retry, false));
+        assert_eq!(jobs.status().as_deref(), Some("Power profile change failed. Try again."));
     }
     #[test]
     fn stale_results_cannot_finish_a_newer_request() {

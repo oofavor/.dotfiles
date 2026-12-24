@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const ROOT: NodeId = NodeId(0);
 const EDIT: NodeId = NodeId(1);
 const STATUS: NodeId = NodeId(2);
-static NEXT: AtomicU64 = AtomicU64::new(3);
+const GRID: NodeId = NodeId(3);
+static NEXT: AtomicU64 = AtomicU64::new(4);
 
 pub(super) enum Event {
     Refresh,
@@ -89,7 +90,7 @@ fn build_tree(
         status = state
             .help_bindings()
             .into_iter()
-            .map(|(_, k, v)| format!("{k}: {v}"))
+            .map(|(group, k, v)| format!("{group}, {k}: {v}"))
             .collect::<Vec<_>>()
             .join("; ");
         if status.is_empty() {
@@ -130,6 +131,9 @@ fn build_tree(
     }
     let mut nodes = vec![];
     let mut controls = vec![];
+    let mut grid = Node::new(Role::Grid);
+    if let Some(label) = hits.grid_label { grid.set_label(label); }
+    let mut grid_rows: Vec<(NodeId, Node, f32)> = Vec::new();
     for (bounds, target) in &hits.targets {
         if state.show_help && !matches!(target, HitTarget::ToggleHelp) {
             continue;
@@ -149,19 +153,26 @@ fn build_tree(
                 let item = &state.items[*i];
                 selected = state.selected == *i;
                 action = Some(item.action.clone());
-                format!("{} {} {}", item.display_title(), item.detail, item.badge)
+                let label = format!("{} {} {}", item.display_title(), item.detail, item.badge);
+                if state.screen_policy().row_press == crate::experience::RowPress::Select {
+                    format!("Select {label}")
+                } else {
+                    label
+                }
             }
             HitTarget::PanelRow(i) => {
                 let Some(p) = &state.panel else { continue };
                 let Some(choice) = p.choice(*i) else { continue };
                 selected = p.selected == *i;
                 if selected && p.confirming {
-                    format!("Confirm {}", choice.label)
+                    format!("Confirm {}: {}", choice.label, p.title)
+                } else if p.query.is_empty() && !p.standalone {
+                    format!("{}, {}", choice.group(), choice.label)
                 } else {
                     choice.label.clone()
                 }
             }
-            HitTarget::TogglePanel => "Toggle actions".into(),
+            HitTarget::TogglePanel => if state.panel.is_some() { "Close actions" } else { "Open actions" }.into(),
             HitTarget::ConfirmDelete => {
                 action = state.items.get(state.selected).map(|i| i.action.clone());
                 "Confirm delete".into()
@@ -202,7 +213,19 @@ fn build_tree(
                 || NodeId(NEXT.fetch_add(1, Ordering::Relaxed)),
                 |(id, _)| *id,
             );
-        let mut node = Node::new(Role::Button);
+        let cell = hits.grid_label.is_some() && matches!(target, HitTarget::Row(_));
+        let mut node = Node::new(if cell { Role::GridCell } else { Role::Button });
+        if cell {
+            node.set_selected(selected);
+            if grid_rows.last().is_none_or(|r| r.2 != bounds.y) {
+                let row = NodeId(NEXT.fetch_add(1, Ordering::Relaxed));
+                grid.push_child(row);
+                grid_rows.push((row, Node::new(Role::Row), bounds.y));
+            }
+            grid_rows.last_mut().unwrap().1.push_child(id);
+        } else {
+            root.push_child(id);
+        }
         node.set_label(control.label.clone());
         node.set_bounds(accesskit::Rect::new(
             bounds.x as f64,
@@ -223,9 +246,13 @@ fn build_tree(
             };
             edit.set_active_descendant(id);
         }
-        root.push_child(id);
         nodes.push((id, node));
         controls.push((id, control));
+    }
+    if !grid_rows.is_empty() {
+        root.push_child(GRID);
+        nodes.push((GRID, grid));
+        nodes.extend(grid_rows.into_iter().map(|(id, row, _)| (id, row)));
     }
     *previous = controls;
     let mut live = Node::new(Role::Status);
@@ -247,6 +274,29 @@ mod tests {
     use crate::controller::resolve_viewport;
     use crate::presentation::LauncherView;
     use crate::traces::Fixed;
+
+    #[test]
+    fn search_keyboard_tracks_the_active_descendant() {
+        let mut s = LauncherState::fixture();
+        s.open = true;
+        for name in ["Agenda", "Meeting"] {
+            s.prefs.snippets.insert(name.into(), "body".into());
+        }
+        s.start("snippet");
+        let mut controls = Vec::new();
+        s.move_selection(1, 5);
+        for index in [1, 0] {
+            assert_eq!(s.selected, index);
+            let (sheet, _) = resolve_viewport(&mut s, 1280, 800, None, None);
+            let hits = sheet.hit_map(&LauncherView::new(&s), &Default::default(), &mut Fixed);
+            let tree = build_tree(&s, &hits, &mut controls);
+            let edit = &tree.nodes.iter().find(|(id, _)| *id == EDIT).unwrap().1;
+            let (id, _) = controls.iter().find(|(_, c)| c.target == HitTarget::Row(index)).unwrap();
+            assert_eq!(edit.active_descendant(), Some(*id));
+            assert!(controls.iter().any(|(_, c)| c.target == HitTarget::ActivateSelected));
+            s.move_selection(-1, sheet.visible_rows);
+        }
+    }
 
     #[test]
     fn visible_actions_share_bounds_and_never_announce_passwords() {

@@ -97,6 +97,15 @@ pub fn copy_clips(cfg: &AppConfig, ids: &[String]) -> Result<(), ()> {
     copy_bytes(&cfg.wl_copy_bin, text.into_bytes())
 }
 
+// Resolve both fields from one clock sample, only on explicit copy.
+pub fn expand_snippet(template: String) -> Result<String, ()> {
+    if !template.contains("{date}") && !template.contains("{time}") { return Ok(template); }
+    let output = crate::system::output("date", &["+%F %H:%M"])?;
+    let stamp = std::str::from_utf8(&output).map_err(|_| ())?;
+    let (date, time) = stamp.trim().split_once(' ').ok_or(())?;
+    Ok(template.replace("{date}", date).replace("{time}", time))
+}
+
 pub fn copy_bytes(bin: &str, data: Vec<u8>) -> Result<(), ()> {
     use std::{io::Write, thread, time::{Instant, Duration}};
     if data.is_empty() { return Err(()); }
@@ -186,12 +195,9 @@ fn terminal_for_client(
 pub fn probe_tmux(niri: &NiriState) -> Vec<TmuxEntry> {
     let home = env::var("HOME").unwrap_or_default();
     let mut clients: HashMap<String, i32> = HashMap::new();
-    if let Ok(out) = Command::new("tmux")
-        .args(["list-clients", "-F", "#{session_name}\t#{client_pid}"])
-        .output()
-        && out.status.success()
+    if let Ok(out) = crate::system::output("tmux", &["list-clients", "-F", "#{session_name}\t#{client_pid}"])
     {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
+        for line in String::from_utf8_lossy(&out).lines() {
             if let Some((sess, pid_s)) = line.split_once('\t')
                 && let Ok(pid) = pid_s.trim().parse::<i32>()
             {
@@ -202,10 +208,9 @@ pub fn probe_tmux(niri: &NiriState) -> Vec<TmuxEntry> {
 
     let mut parents: HashMap<i32, i32> = HashMap::new();
     if !clients.is_empty()
-        && let Ok(out) = Command::new("ps").args(["-eo", "pid=,ppid="]).output()
-        && out.status.success()
+        && let Ok(out) = crate::system::output("ps", &["-eo", "pid=,ppid="])
     {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
+        for line in String::from_utf8_lossy(&out).lines() {
             let mut it = line.split_whitespace();
             if let (Some(p), Some(pp)) = (it.next(), it.next())
                 && let (Ok(pid), Ok(ppid)) = (p.parse::<i32>(), pp.parse::<i32>())
@@ -218,16 +223,13 @@ pub fn probe_tmux(niri: &NiriState) -> Vec<TmuxEntry> {
     let mut out = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    if let Ok(res) = Command::new("tmux")
-        .args([
+    if let Ok(res) = crate::system::output("tmux", &[
             "list-sessions",
             "-F",
             "#{session_name}\t#{session_windows}w\t#{session_path}",
         ])
-        .output()
-        && res.status.success()
     {
-        for line in String::from_utf8_lossy(&res.stdout).lines() {
+        for line in String::from_utf8_lossy(&res).lines() {
             let parts: Vec<&str> = line.split('\t').collect();
             if parts.is_empty() || parts[0].is_empty() {
                 continue;
@@ -264,11 +266,9 @@ pub fn probe_tmux(niri: &NiriState) -> Vec<TmuxEntry> {
         name: String,
         path: String,
     }
-    let projects = Command::new("project-index")
-        .output()
+    let projects = crate::system::output("project-index", &[])
         .ok()
-        .filter(|r| r.status.success())
-        .and_then(|r| serde_json::from_slice::<Vec<Project>>(&r.stdout).ok())
+        .and_then(|r| serde_json::from_slice::<Vec<Project>>(&r).ok())
         .unwrap_or_default();
     for Project { name, path } in projects {
         if seen.contains(&name) {
@@ -303,11 +303,11 @@ pub fn probe_ssh() -> Vec<SshEntry> {
             continue;
         };
         for line in raw.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed
-                .strip_prefix("Host ")
-                .or_else(|| trimmed.strip_prefix("Host\t"))
+            let directive = line.split('#').next().unwrap_or_default().trim();
+            if let Some((key, rest)) = directive.split_once([' ', '\t', '='])
+                && key.eq_ignore_ascii_case("host")
             {
+                let rest = rest.trim_start().trim_start_matches('=');
                 for host in rest.split_whitespace() {
                     if host.contains('*') || host.contains('?') || host.starts_with('!') {
                         continue;
@@ -328,11 +328,8 @@ pub fn probe_ssh() -> Vec<SshEntry> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
 
-    if let Ok(res) = Command::new("tailscale")
-        .args(["status", "--json"])
-        .output()
-        && res.status.success()
-        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res.stdout)
+    if let Ok(res) = crate::system::output("tailscale", &["status", "--json"])
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res)
         && let Some(peers) = val.get("Peer").and_then(|p| p.as_object())
     {
         let mut t_entries = Vec::new();
@@ -570,51 +567,6 @@ pub fn kill_rex_session(rex_bin: &str, session_id: &str, server: Option<&str>) -
         .is_ok_and(|s| s.success())
 }
 
-#[derive(PartialEq, Clone, Debug)]
-pub struct FileEntry {
-    pub name: String,
-    pub name_lower: String,
-    pub rel_path: String,
-    pub rel_path_lower: String,
-    pub parent_rel: String,
-    pub abs_path: String,
-    pub is_dir: bool,
-    pub is_text: bool,
-    pub ext: String,
-    pub ext_lower: String,
-    pub depth: u16,
-}
-
-impl FileEntry {
-    pub fn new(
-        name: String,
-        rel_path: String,
-        parent_rel: String,
-        abs_path: String,
-        is_dir: bool,
-        is_text: bool,
-        ext: String,
-    ) -> Self {
-        let name_lower = name.to_lowercase();
-        let rel_path_lower = rel_path.to_lowercase();
-        let ext_lower = ext.to_ascii_lowercase();
-        let depth = rel_path.bytes().filter(|&b| b == b'/').count().min(u16::MAX as usize) as u16;
-        Self {
-            name,
-            name_lower,
-            rel_path,
-            rel_path_lower,
-            parent_rel,
-            abs_path,
-            is_dir,
-            is_text,
-            ext,
-            ext_lower,
-            depth,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub enum PreviewInfo {
     Dimensions(u32, u32),
@@ -747,178 +699,21 @@ fn is_image_ext(ext: &str) -> bool {
     )
 }
 
-fn build_file_entry(abs: &str, home: &str, is_dir: bool) -> Option<FileEntry> {
-    let clean = abs.trim_end_matches('/');
-    if clean.is_empty() {
-        return None;
-    }
-    let path = Path::new(clean);
-    let name = path.file_name()?.to_string_lossy().to_string();
-    let rel_path = if !home.is_empty() && clean.starts_with(home) {
-        format!("~{}", &clean[home.len()..])
-    } else {
-        clean.to_string()
-    };
-    let parent_rel = path
-        .parent()
-        .map(|p| {
-            let ps = p.to_string_lossy();
-            if !home.is_empty() && ps.starts_with(home) {
-                let tail = &ps[home.len()..];
-                if tail.is_empty() {
-                    "~".to_string()
-                } else {
-                    format!("~{tail}")
-                }
-            } else {
-                ps.to_string()
-            }
-        })
-        .unwrap_or_default();
-    let ext = if is_dir {
-        String::new()
-    } else {
-        path.extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    let is_text = !is_dir && is_text_file(&name, &ext);
-    Some(FileEntry::new(
-        name,
-        rel_path,
-        parent_rel,
-        clean.to_string(),
-        is_dir,
-        is_text,
-        ext,
-    ))
-}
-
-fn run_fd_scan(fd_bin: &str, root: &str, max_depth: &str, max_results: &str) -> Vec<String> {
-    let Ok(out) = Command::new(fd_bin)
-        .args([
-            "--color=never",
-            "--max-depth",
-            max_depth,
-            "--max-results",
-            max_results,
-            "--exclude",
-            ".git",
-            "--exclude",
-            "node_modules",
-            "--exclude",
-            "target",
-            "--exclude",
-            ".venv",
-            "--exclude",
-            "__pycache__",
-            "--exclude",
-            "dist",
-            "--exclude",
-            "build",
-            "--exclude",
-            ".cache",
-            ".",
-            root,
-        ])
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-pub fn probe_files(fd_bin: &str) -> Vec<FileEntry> {
-    let home = env::var("HOME").unwrap_or_default();
-    if home.is_empty() {
-        return Vec::new();
-    }
-
-    let dotfiles = format!("{home}/.dotfiles");
-    let has_dotfiles = Path::new(&dotfiles).is_dir();
-    let (dot_paths, home_paths) = std::thread::scope(|s| {
-        let dot_handle = has_dotfiles
-            .then(|| s.spawn(|| run_fd_scan(fd_bin, &dotfiles, "5", "1000")));
-        let home_paths = run_fd_scan(fd_bin, &home, "5", "3000");
-        let dot_paths = dot_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-        (dot_paths, home_paths)
-    });
-    let mut raw_paths = Vec::with_capacity(dot_paths.len() + home_paths.len());
-    raw_paths.extend(dot_paths);
-    raw_paths.extend(home_paths);
-
-    // Fallback when fd is unavailable: bounded shallow scan of $HOME + ~/.dotfiles.
-    if raw_paths.is_empty() {
-        let mut stack = vec![(Path::new(&home).to_path_buf(), 0usize)];
-        if has_dotfiles {
-            stack.push((Path::new(&dotfiles).to_path_buf(), 0usize));
-        }
-        while let Some((dir, depth)) = stack.pop() {
-            if depth >= 3 || raw_paths.len() >= 1500 {
-                continue;
-            }
-            let Ok(rd) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in rd.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.')
-                    || matches!(name.as_str(), "node_modules" | "target" | ".venv")
-                {
-                    continue;
-                }
-                let p = entry.path();
-                let is_dir = p.is_dir();
-                let mut s = p.to_string_lossy().to_string();
-                if is_dir {
-                    s.push('/');
-                    stack.push((p, depth + 1));
-                }
-                raw_paths.push(s);
-            }
-        }
-    }
-
-    let mut seen = HashSet::with_capacity(raw_paths.len());
-    let mut out = Vec::with_capacity(raw_paths.len());
-    for raw in raw_paths {
-        let is_dir = raw.ends_with('/') || Path::new(&raw).is_dir();
-        let clean = raw.trim_end_matches('/');
-        if !seen.insert(clean.to_string()) {
-            continue;
-        }
-        if let Some(entry) = build_file_entry(clean, &home, is_dir) {
-            out.push(entry);
-        }
-    }
-    out
-}
-
 pub fn read_file_preview(cfg: &AppConfig, abs_path: &str) -> Option<FilePreviewContent> {
     let path = Path::new(abs_path);
     let meta = fs::metadata(path).ok()?;
     if meta.is_dir() {
-        let mut all: Vec<(String, bool)> = fs::read_dir(path).ok()?
-            .flatten()
-            .map(|e| {
-                let name = e.file_name().to_string_lossy().to_string();
-                let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                (name, is_dir)
-            })
-            .collect();
-        let total_count = all.len();
-        all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
-        let entries = all.into_iter().take(96).collect();
+        // A max-heap keeps only the first page in directory-first order.
+        let mut first = std::collections::BinaryHeap::new();
+        let mut total_count = 0;
+        for entry in fs::read_dir(path).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            first.push((!dir, name.to_lowercase(), name));
+            if first.len() > 96 { first.pop(); }
+            total_count += 1;
+        }
+        let entries = first.into_sorted_vec().into_iter().map(|(file, _, name)| (name, !file)).collect();
         return Some(FilePreviewContent::Directory {
             entries,
             total_count,
@@ -1048,6 +843,16 @@ pub fn read_file_preview(cfg: &AppConfig, abs_path: &str) -> Option<FilePreviewC
 #[cfg(test)]
 mod operation_tests {
     use super::*;
+
+    #[test]
+    fn snippet_expansion_is_local_and_literal() {
+        assert_eq!(expand_snippet("$HOME {other}".into()).unwrap(), "$HOME {other}");
+        let text = expand_snippet("{date} {time} {date}".into()).unwrap();
+        let parts: Vec<_> = text.split_whitespace().collect();
+        assert_eq!(parts[0], parts[2]);
+        assert_eq!(parts[0].len(), 10);
+        assert_eq!(parts[1].len(), 5);
+    }
 
     #[test]
     fn unavailable_copy_and_note_targets_fail() {

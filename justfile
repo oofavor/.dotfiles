@@ -9,6 +9,11 @@ switch host=`hostname`:
 launcher:
     bash scripts/launcher-dev.sh
 
+# Run the GPUI frontend without replacing the installed launcher
+[positional-arguments]
+launcher-gpui *args:
+    nix develop ./flakes/dasi-launcher#gpui --command cargo run --locked -j2 --manifest-path flakes/dasi-launcher/gpui/Cargo.toml -- "$@"
+
 # Switch back to the currently installed Home Manager launcher
 launcher-reset:
     systemctl --user restart dasi-launcher.service

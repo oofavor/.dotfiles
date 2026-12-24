@@ -225,6 +225,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         choice: 119_998,
     };
     state.prefs = Default::default();
+    state.ranking = state.prefs.ranking(crate::preferences::now(), &state.apps.snapshot_usage());
     state.open = true;
     let app_count = state.apps.snapshot_apps().len();
     println!(
@@ -238,6 +239,14 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.start("");
     state.insert_text("@");
     assert!(state.controls_root() && state.input.is_empty());
+    {
+        let v = crate::presentation::LauncherView::new(&state);
+        let count = v.sheet.items.len();
+        assert!(count > 1);
+        assert_eq!(v.result_position(760, 1), Some(format!("1 / {count}")));
+        assert_eq!(v.result_position(760, count), None, "no counter without overflow");
+        assert_eq!(v.result_position(400, 1), None, "reserve room on narrow sheets");
+    }
     state.backspace();
     assert!(state.active_prefix.is_empty() && state.input.is_empty() && state.cursor == 0);
     state.insert_text("#");
@@ -402,6 +411,19 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             }),
         ),
         (
+            "09b_iris_power_choices.png",
+            "iris",
+            Box::new(|s| {
+                use crate::presentation::ControlMark;
+                s.sys.power = mock_system_state().power;
+                s.start("@power profile ");
+                s.selected = 0;
+                let view = LauncherView::new(s);
+                assert_eq!(view.control_mark(&view.sheet.items.at(0)), Some(ControlMark::Choice(false)));
+                assert_eq!(view.control_mark(&view.sheet.items.at(1)), Some(ControlMark::Choice(true)));
+            }),
+        ),
+        (
             "10_iris_wifi_password.png",
             "iris",
             Box::new(|s| {
@@ -525,7 +547,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                     "Obscura-2560x1600.png",
                     "20250430_21h30m28s_grim.png",
                     "Screenshot 2025-12-28 at 16-28-52 Центры контроля.png",
-                ].into_iter().map(|name| crate::sources::FileEntry::new(
+                ].into_iter().map(|name| crate::files::FileEntry::new(
                     name.into(), format!("~/Pictures/Dasi/{name}"), "~/Pictures/Dasi".into(),
                     format!("/home/demo/Pictures/Dasi/{name}"), false, false, "png".into(),
                 )).collect();
@@ -552,7 +574,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             "iris",
             Box::new(|s| {
                 s.file_entries = vec![
-                    crate::sources::FileEntry::new(
+                    crate::files::FileEntry::new(
                         "flake.nix".into(),
                         "~/.dotfiles/flake.nix".into(),
                         "~/.dotfiles".into(),
@@ -561,7 +583,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                         true,
                         "nix".into(),
                     ),
-                    crate::sources::FileEntry::new(
+                    crate::files::FileEntry::new(
                         "state.rs".into(),
                         "~/.dotfiles/home/desktop/launcher/src/state.rs".into(),
                         "~/.dotfiles/home/desktop/launcher/src".into(),
@@ -570,7 +592,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                         true,
                         "rs".into(),
                     ),
-                    crate::sources::FileEntry::new(
+                    crate::files::FileEntry::new(
                         "render.rs".into(),
                         "~/.dotfiles/home/desktop/launcher/src/render.rs".into(),
                         "~/.dotfiles/home/desktop/launcher/src".into(),
@@ -579,7 +601,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                         true,
                         "rs".into(),
                     ),
-                    crate::sources::FileEntry::new(
+                    crate::files::FileEntry::new(
                         "launcher".into(),
                         "~/.dotfiles/home/desktop/launcher".into(),
                         "~/.dotfiles/home/desktop".into(),
@@ -640,7 +662,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         state.theme = Theme::preset(theme_id);
         state.open = true;
         state.show_help = false;
-        state.preview_override = None;
+        state.preview_modes.clear();
         state.active_prefix.clear();
         state.locked_section.clear();
         state.locked_action.clear();
@@ -827,6 +849,10 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         state.activate(idx, false);
     }
     state.start("");
+    assert!(!state.items.iter().any(|row| row.destination().is_some()));
+    // Simulate the next daemon startup, not just reopening the sheet.
+    state.ranking = state.prefs.ranking(crate::preferences::now(), &state.apps.snapshot_usage());
+    state.rebuild_items();
     assert_eq!(state.items[0].key, "cmd:Wi-Fi");
     assert_eq!(state.items.iter().filter(|row| row.destination().is_some()).count(), 3);
     state.prefs.favorites.push("cmd:Wi-Fi".into());
@@ -838,6 +864,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(state.items[0].detail.is_empty());
     state.qs.privacy = false;
     state.prefs = Default::default();
+    state.ranking = state.prefs.ranking(crate::preferences::now(), &state.apps.snapshot_usage());
     state.prefs.managed.insert("myip".into(), "cmd:wifi.copyIp".into());
     state.start("myip");
     assert_eq!(state.items[0].key, "cmd:wifi.copyIp");
@@ -877,14 +904,19 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     ] {
         state.start(query);
         let idx = state.items.iter().position(|row| row.key == key).expect(key);
+        // A history write can follow the control request. Check just this activation.
+        let before = state.pending_requests.len();
         state.activate(idx, false);
-        let ticket = match state.pending_requests.pop() {
-            Some(crate::state::AsyncRequest::Shell { ticket, .. })
-            | Some(crate::state::AsyncRequest::ToggleMute { ticket, .. }) => ticket,
-            _ => panic!("expected a toggle for {key}"),
-        };
+        let mut toggles = state.pending_requests.drain(before..).filter_map(|request| match request {
+            crate::state::AsyncRequest::Shell { ticket, .. }
+            | crate::state::AsyncRequest::ToggleMute { ticket, .. } => Some(ticket),
+            _ => None,
+        });
+        let ticket = toggles.next().unwrap_or_else(|| panic!("expected a toggle for {key}"));
+        assert!(toggles.next().is_none(), "duplicate toggle for {key}");
+        drop(toggles);
         assert!(!state.effects.finish(ticket, true), "{key} requested close");
-        assert!(state.open && state.effects.status().is_some());
+        assert!(state.open && state.effects.status().is_none());
     }
     state.effects.interact();
     state.start("@a mute");
@@ -941,7 +973,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.qs.privacy = false;
 
     // Changing the result count must not resize the sheet or move the footer.
-    state.preview_override = None;
+    state.preview_modes.clear();
     state.show_help = false;
     state.start("");
     let home = compute_layout(&SheetView::new(&state), 1280, 800);
@@ -1034,6 +1066,16 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
                          ("@120hz", rate_id), ("@ip address", "cmd:Wi-Fi")] {
         state.start(query);
         assert!(state.items.iter().any(|row| row.key == key), "{query}");
+    }
+    // A single matching device makes the picker shorter than the usual body minimum.
+    for query in ["@bluetooth connect ", "@bluetooth disconnect "] {
+        state.start(query);
+        assert_eq!(state.items.len(), 1, "{query}");
+        for height in [340, 800] {
+            let picker = compute_layout(&SheetView::new(&state), 1280, height);
+            assert_eq!(picker.visible_rows, 1, "{query}");
+            assert!(picker.sheet_h < height);
+        }
     }
     for (query, wifi) in [("@wifi off", true), ("@bluetooth disconnect ", false)] {
         state.start(query);
@@ -1178,15 +1220,14 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert!(!state.has_actions());
     state.toggle_help();
     assert!(!state.show_help);
-    state.preview_override = None;
+    state.preview_modes.clear();
     state.start("@theme ");
     assert!(state.preview_visible());
     state.toggle_preview();
     assert!(!state.preview_visible());
-    state.preview_override = None;
+    state.preview_modes.clear();
     state.start("");
     state.pending_requests.clear();
-    state.file_preview_requested.clear();
     state.insert_text("?");
     state.insert_text("flake");
     assert_eq!(state.mode(), crate::state::Mode::Files);
@@ -1198,17 +1239,13 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(files.sheet_w, home.sheet_w);
     assert_eq!(files.surface_w, home.surface_w);
     state.start("?render.rs");
-    assert!(state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::FilePreview { path } if path.ends_with("/render.rs"))));
+    assert!(state.visible_file_path().unwrap().ends_with("/render.rs"));
     state.toggle_preview();
-    let list_only = compute_layout(&SheetView::new(&state), 1280, 800);
-    assert_eq!(list_only.preview_w, 0);
-    assert_eq!(list_only.sheet_w, files.sheet_w);
-    state.pending_requests.clear();
-    state.file_preview_requested.clear();
+    assert_eq!(compute_layout(&SheetView::new(&state), 1280, 800).preview_w, 0);
+    state.toggle_preview();
+    assert!(compute_layout(&SheetView::new(&state), 1280, 800).preview_w > 0);
     state.start("?state.rs");
-    assert!(!state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::FilePreview { .. })));
-    state.toggle_preview();
-    assert!(state.pending_requests.iter().any(|r| matches!(r, crate::state::AsyncRequest::FilePreview { path } if path.ends_with("/state.rs"))));
+    assert!(state.visible_file_path().unwrap().ends_with("/state.rs"));
     let Some(ItemAction::OpenFile { path, .. }) = state.items.first().map(|row| &row.action) else {
         panic!("expected a file result");
     };
@@ -1216,7 +1253,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.preview_path.clone_from(&path);
     state.preview_line = 7;
     state.start("@");
-    state.preview_override = Some(false);
+    state.preview_modes.insert(crate::state::Mode::Search, false);
     state.preview_line = 0;
     assert!(state.jump_back() && state.preview_visible());
     assert_eq!(state.preview_line, 7);
@@ -1224,13 +1261,21 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     state.qs.privacy = true;
     assert!(!state.preview_visible());
     state.qs.privacy = false;
-    state.file_preview_requested.remove(&path);
     state.file_previews.insert(path.clone(), sources::FilePreviewContent::Unavailable);
-    state.pending_requests.clear();
     state.toggle_preview();
+    assert!(!state.preview_visible());
     state.toggle_preview();
-    assert!(state.file_preview_requested.contains(&path));
-    state.preview_override = None;
+    assert!(state.preview_visible() && !state.file_previews.contains_key(&path));
+    state.active_prefix.clear();
+    assert!(!state.preview_visible());
+    let search = compute_layout(&SheetView::new(&state), 1280, 800);
+    let hits = search.hit_map(&LauncherView::new(&state), &Default::default(), &mut render::TextMetrics(&mut renderer, 1.));
+    assert!(hits.targets.iter().any(|(_, target)| matches!(target, layout::HitTarget::TogglePreview)));
+    state.file_previews.insert(path.clone(), sources::FilePreviewContent::Unavailable);
+    state.toggle_preview();
+    assert_eq!(state.visible_file_path(), Some(path.as_str()));
+    assert!(!state.file_previews.contains_key(&path));
+    state.preview_modes.clear();
 
     // Panel input is independent. A refresh must track the original target.
     state.start("@");
@@ -1536,7 +1581,7 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         let name = format!("module_{i:04}_handler.rs");
         let rel = format!("{dir}/{name}");
         let abs = format!("/home/demo/.dotfiles/home/desktop/pkg_{}/src/{name}", i % 64);
-        big_files.push(crate::sources::FileEntry::new(
+        big_files.push(crate::files::FileEntry::new(
             name, rel, dir, abs, false, true, "rs".into(),
         ));
     }
@@ -1583,6 +1628,71 @@ pub fn run_render_test(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             if scroll { "scroll" } else { "query" }, samples[19], samples[37]);
     }
 
+    // Resident Search open through first paint. No compositor or worker execution.
+    {
+        let mut samples = Vec::with_capacity(40);
+        for index in 0..44 {
+            state.close();
+            state.pending_requests.clear();
+            let start = Instant::now();
+            state.open_with("");
+            let (sheet, _) = crate::controller::resolve_viewport(&mut state, 1280, 800, None, None);
+            let view = LauncherView::new(&state);
+            let frame = Default::default();
+            let (hits, footer) = sheet.interactions(&view, &frame, &mut render::TextMetrics(&mut renderer, 1.));
+            std::hint::black_box(hits);
+            std::hint::black_box(renderer.paint(&view, &sheet, 1., &frame, footer));
+            if index >= 4 {
+                samples.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        println!("Benchmark Classic warm Search to frame @1x: p50={:.2}ms p95={:.2}ms",
+            samples[19], samples[37]);
+    }
+
+    // Measure the shortcut and subsequent keyboard movement through paint, not
+    // just construction of the menu. Use a fixed built-in control, not a local app.
+    state.start("@");
+    for scale in [1., 2.] {
+        let mut open = Vec::new();
+        let mut step = Vec::new();
+        for trial in 0..24 {
+            for opening in [true, false] {
+                let start = Instant::now();
+                if opening {
+                    state.toggle_panel();
+                } else {
+                    state.panel.as_mut().expect("Actions menu").step(1);
+                }
+                let (sheet, _) = crate::controller::resolve_viewport(&mut state, 1280, 800, None, None);
+                let view = LauncherView::new(&state);
+                let frame = Default::default();
+                let (hits, footer) = sheet.interactions(&view, &frame, &mut render::TextMetrics(&mut renderer, scale));
+                std::hint::black_box(hits);
+                if opening {
+                    std::hint::black_box(renderer.paint(&view, &sheet, scale, &frame, footer));
+                } else {
+                    std::hint::black_box(renderer.paint_panel_update(&view, &sheet, scale, &frame, footer));
+                    if trial == 0 {
+                        let cached = renderer.last_frame().unwrap().data().to_vec();
+                        let full = renderer.render_frame(&view, &sheet, scale, &frame);
+                        assert!(cached.as_slice() == full.data(), "cached Actions paint differs from full paint");
+                    }
+                }
+                if trial >= 4 {
+                    let samples = if opening { &mut open } else { &mut step };
+                    samples.push(start.elapsed().as_secs_f64() * 1000.);
+                }
+            }
+            state.panel = None;
+        }
+        for (name, mut samples) in [("open", open), ("step", step)] {
+            samples.sort_by(f64::total_cmp);
+            println!("Benchmark Actions {name} @{scale}x: p50={:.2}ms p95={:.2}ms", samples[9], samples[18]);
+        }
+    }
+
     Ok(())
 }
 
@@ -1600,7 +1710,7 @@ fn render_motion_strip(
     state.theme = Theme::preset("iris");
     state.open = true;
     state.show_help = false;
-    state.preview_override = None;
+    state.preview_modes.clear();
     state.panel = None;
     state.pending_network = None;
     state.action_notice = None;

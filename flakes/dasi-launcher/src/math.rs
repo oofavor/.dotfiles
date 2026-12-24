@@ -1,5 +1,3 @@
-use std::process::Command;
-
 /// Tight heuristic matching Launcher.qml: avoids hijacking "3d printer" or "2026 notes".
 pub fn looks_like_math(arg: &str) -> bool {
     let s = arg.trim();
@@ -99,6 +97,7 @@ pub fn eval_fast(expr: &str) -> Option<String> {
 }
 
 fn format_number(v: f64) -> String {
+    if v != 0.0 && v.abs() < 1e-9 { return v.to_string(); }
     if (v - v.round()).abs() < 1e-11 && v.abs() < 1e15 {
         return format!("{}", v.round() as i64);
     }
@@ -112,11 +111,8 @@ fn format_number(v: f64) -> String {
 }
 
 pub fn eval_qalc(qalc_bin: &str, expr: &str) -> Option<String> {
-    let out = Command::new(qalc_bin).args(["-t", expr]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let res = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let out = crate::system::output(qalc_bin, &["-t", expr]).ok()?;
+    let res = String::from_utf8_lossy(&out).trim().to_string();
     if res.is_empty() || res.to_lowercase().starts_with("error:") {
         return None;
     }
@@ -166,16 +162,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_term(&mut self) -> Option<f64> {
-        let mut lhs = self.parse_power()?;
+        let mut lhs = self.parse_unary()?;
         while let Some(op) = self.peek() {
             match op {
                 b'*' => {
                     self.pos += 1;
-                    lhs *= self.parse_power()?;
+                    lhs *= self.parse_unary()?;
                 }
                 b'/' => {
                     self.pos += 1;
-                    let rhs = self.parse_power()?;
+                    let rhs = self.parse_unary()?;
                     if rhs == 0.0 {
                         return None;
                     }
@@ -183,7 +179,7 @@ impl<'a> Parser<'a> {
                 }
                 b'%' => {
                     self.pos += 1;
-                    let rhs = self.parse_power()?;
+                    let rhs = self.parse_unary()?;
                     if rhs == 0.0 {
                         return None;
                     }
@@ -196,10 +192,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_power(&mut self) -> Option<f64> {
-        let base = self.parse_unary()?;
+        let base = self.parse_primary()?;
         if self.peek() == Some(b'^') {
             self.pos += 1;
-            let exp = self.parse_power()?;
+            let exp = self.parse_unary()?;
             return Some(base.powf(exp));
         }
         Some(base)
@@ -215,7 +211,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 self.parse_unary()
             }
-            _ => self.parse_primary(),
+            _ => self.parse_power(),
         }
     }
 
@@ -302,5 +298,13 @@ impl<'a> Parser<'a> {
         }
         let s = std::str::from_utf8(&self.src[start..self.pos]).ok()?;
         s.parse::<f64>().ok()
+    }
+}
+
+#[test]
+fn signed_powers_and_small_results() {
+    for (expr, expected) in [("-2^2", "-4"), ("(-2)^2", "4"), ("2^-2", "0.25"),
+        ("2^3^2", "512"), ("1/1000000000000", "0.000000000001")] {
+        assert_eq!(eval_fast(expr).as_deref(), Some(expected), "{expr}");
     }
 }

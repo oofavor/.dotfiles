@@ -1,0 +1,55 @@
+# Dasi launcher bug audit — 2026-12-23
+
+Scope: current working tree, including uncommitted changes. Paths below are relative to `src/`. This is a targeted static review, not proof that all defects were found. Test scenarios below are proposed regression checks unless marked reproduced. Numbers identify findings, not independent root causes. **Race** means the outcome depends on timing. **Policy** means behavior is inconsistent across surfaces and the desired rule should be confirmed.
+
+## Evidence and limits
+
+- **Reproduced on installed CLI:** pointed `DASI_QS_SOCK` at an isolated Unix socket that accepted a request and waited 350 ms without responding. `dasi-launcher qs state test` returned exit 0 with empty stdout and stderr. The installed binary may differ from this tree; the current source also ignores the read error.
+- **Journal evidence:** five panics at `layout/mod.rs:196` across two boots. The observed 140/102 inverted clamp is fixed in source in the preceding change, not counted below. The new picker regression checks have not run.
+- Parsed 59 Rust files individually with rustfmt (edition 2024, skip_children); parsed `flake.nix`, `module.nix` and `home/desktop/launcher.nix` with nix-instantiate. No Rust build, type-check, tests, daemon restart, live device changes, screen-reader session or Wayland visual tests. Static inspection covered selected code paths, not every line.
+
+## High priority — privacy, crashes and missing UI
+
+1. **Privacy can go stale while a sensitive view stays open.** `state/nav.rs:21,499`, `wayland/mod.rs:280-298`, `wayland/worker.rs:254-268`. Only the dashboard periodically requests shell state; a failed fetch leaves the last privacy flag. Open clipboard, let startup queries settle, then start sharing without navigating. Test that clipboard, file and notification content disappears without another command. Subscribe to privacy changes or refresh independently of the dashboard; handle unknown state explicitly.
+2. **Revealed Wi-Fi password survives a privacy update.** `state/mod.rs:495`, `presentation/view.rs:331`, `controller.rs:89`, `wayland/input.rs:390`. With a synthetic password revealed, inject `privacy=true`. The prompt returns before privacy cleanup, and projection uses only `show_password`. Force masking at projection, reset reveal state and guard both activation paths.
+3. **Policy: network and Bluetooth names bypass redaction.** `state/controls.rs:104,233,380-419,438-468`, `render/header.rs:200`. With privacy already on, compare root with `@wifi connect`, the password breadcrumb, `@bt`, and the three Bluetooth device lists. Device names and SSIDs remain visible. Apply one policy to rows, breadcrumbs and accessible labels; avoid ambiguous anonymous actions.
+4. **Policy: remote directories bypass search privacy.** `state/search.rs:199-214`, `state/modes.rs:427-480`, `state/nav.rs:478-497`. Seed remote Rex and SSH fixtures, enable privacy, compare global search with the explicit directories and Rex host picker. Remote sessions, endpoints and host names remain available. Gate remote rows and probes consistently.
+5. **Invalid theme colors can panic during startup.** `config.rs:21-35,131-153`. A catalog entry with `base00` set to `#€` has three UTF-8 bytes but cannot be sliced at byte 1. Reject non-ASCII hex before slicing; test malformed 3- and 6-byte values and valid shorthand.
+6. **Fallback Wayland surface contains only a scrim.** `wayland/mod.rs:127-128`, `wayland/window.rs:161-176,518-536`. Without either viewporter or subcompositor the fallback fills and commits only the background, despite exclusive keyboard capture. Composite the sheet into that buffer or fail clearly. Test with each optional global absent.
+7. **Slow commands stall unrelated work.** `wayland/worker.rs:485-510,573-578`, `math.rs:114-115`, `sources.rs:195-236,342`. A sleeping qalc or tmux process blocks the shared dispatcher, including subsequent control and privacy requests. Test with sleeping fake executables; use deadlines, bounded reads, and separate latest-query work from effects.
+
+## Interaction and reliability
+
+8. **Reproduced: shell CLI reports success on missing reply.** `qs_ipc.rs:77-91`, `main.rs:70-82`. Check timeout, EOF, incomplete line and `err:` replies separately. Propagate transport and protocol failures with nonzero exit; retain valid JSON and `ok` responses. Worker actions already require `ok`.
+9. **`open` toggles closed.** `wayland/window.rs:95-118`, `state/nav.rs:6-12,36-42`. Send `open` twice for the same prefix. The second call closes the window despite a separate toggle command. Make open idempotent and preserve toggle behavior.
+10. **Daemon ignores socket overrides honored by its clients.** `main.rs:46-50,67-70`, `config.rs:332-334`. Compare loaded paths with both `DASI_LAUNCHER_SOCK` and `DASI_QS_SOCK` set. Use one resolver for both CLI and daemon.
+11. **Second daemon displaces the first control socket.** `wayland/mod.rs:108-115,333`. In a disposable runtime directory, a second instance unlinks the first listener before even connecting to Wayland. Guard single ownership before unlinking, including cleanup.
+12. **Control reads block the Wayland event loop.** `wayland/mod.rs:198-221`. A client delayed between connecting and sending a complete line stalls input and frames in the listener callback. Use asynchronous bounded line reads; test a delayed client alongside normal input.
+13. **Niri focus requests block and silently fail.** `niri.rs:303-324`, `state/activate.rs:360-364`. Focus uses synchronous connect/write, ignores errors and closes the launcher even without a socket. Test an unavailable compositor with a cached window. Use acknowledged worker dispatch and keep the launcher open on rejection.
+14. **Race: stale Rex results reinsert removed or replaced hosts.** `wayland/worker.rs:177-223,594-618`. Delay remote A, refresh host list to remove A or reuse its label for B, then deliver A. The merge accepts old sessions even without a current host; in-flight keys are label-only. Match generation and endpoint on both scheduling and delivery.
+15. **Race: app usage can regress or become invalid JSON.** `apps.rs:243-253,269-277`. Each snapshot spawns an independent direct write to the same file. Delay the first write past a newer one. Serialize saves and atomically replace the file with the latest snapshot.
+16. **Failed launches train ranking.** `state/activate.rs:350-353,656-664`, `preferences.rs:276-300`. Reject a launch request in a fake worker. Both preference history and app usage have advanced before acknowledgement. Commit learning only after successful dispatch, not process exit.
+17. **Held Alt+V repeatedly reveals and hides passwords.** `wayland/input.rs:390-394,431-469`, `wayland/protocol.rs:252-278`. Alt+H is excluded from auto-repeat but Alt+V, the advertised equivalent, is not. Test a long press on both shortcuts. Exclude both from repeat.
+18. **SSH aliases parsed incorrectly.** `sources.rs:309-335`. `Host build # work server` adds comment words as hosts, while lower-case `host build` is missed. Test comments, casing, whitespace and wildcard exclusions against SSH syntax.
+19. **Idle theme refresh stops.** `wayland/mod.rs:303-329`, `wayland/window.rs:408-416`, `motion.rs:232-243`. After animations and the five-second caret pulse end, no window wake remains to run the theme check. Change the theme externally while idle; schedule theme checks independently or use a file watcher.
+20. **Unbounded directory preview work.** `sources.rs:714-730`. Every entry is allocated and sorted before retaining 96. Compare a large directory with the same first 96 entries. Count incrementally and retain a bounded sorted subset; test memory and latency of both preview readers.
+
+## Files, clipboard and arithmetic
+
+21. **Successful file previews never revalidate.** `wayland/worker.rs:63-71,125-144`, `state/nav.rs:55-95`, `state/ui.rs:456-459`. Preview a file, edit or replace it, reopen at the same path. Cached contents survive until eviction. Validate file identity and modification metadata or invalidate per session.
+22. **Thumbnails beyond the initial window are skipped.** `state/mod.rs:645-663`, `state/nav.rs:546-565`. Scroll a list of 20 image clips without filtering. Only the first 12 are considered and at most eight queued per rebuild. Schedule the actual visible range on viewport changes.
+23. **Race: dropped thumbnail work stays marked requested.** `state/mod.rs:651`, `wayland/worker.rs:549-560`. With slow readers, filter across more than 24 distinct images and return to dropped ones. Queue truncation does not notify the requesting set. Release dropped IDs or maintain a shared bounded pending set.
+24. **Unary minus binds before exponentiation.** `math.rs:198-220`. Under standard mathematical precedence `-2^2` should be `-4`, but the parser squares `-2`. Check `(-2)^2`, `2^-2` and `2^3^2` when changing the grammar.
+25. **Small nonzero answers become zero.** `math.rs:99-111`. `1/1000000000000` rounds to the integer zero; fixed decimal formatting also drops small fractions. Use significant digits or scientific notation and test the copied answer.
+
+## Radio controls and power
+
+26. **Scan indicators outlive their operations.** `state/nav.rs:504-523`, `state/ui.rs:376-381`, `system.rs:225-245,311-332`, `wayland/worker.rs:760-781`. Bluetooth's five-second scan and Wi-Fi's one-shot request never clear the corresponding flags until navigation. Failure is silent because these requests have no ticket. Add explicit scan completion, error and empty states for both radios.
+27. **Enabling a radio inside a picker does not start discovery.** `state/nav.rs:457-469`, `wayland/worker.rs:315-330`. Enter `@bt pair` or `@wifi connect` while off and enable there. Readback rebuilds rows but never reconciles scan intent. Also test entering with a stale disabled snapshot.
+28. **Wi-Fi scan can publish old networks.** `system.rs:225-245`. RequestScan is asynchronous; availability and power can already be true before scan completion. Test delayed AP arrival. Observe LastScan or a bounded refresh before declaring completion.
+29. **Race: discovery start/stop ordering is not preserved.** `wayland/worker.rs:760-768`, `system.rs:311-331`. Enter, leave and reenter pairing quickly; the atomic counter is assigned in spawned threads rather than in navigation order. Allocate generations before spawning and reject stale commands and replies.
+30. **Power picker fabricates active profile and CPU detail.** `state/controls.rs:319-342`. Supply an empty profile list. The launcher shows Balanced as active and a fixed 2.0 GHz detail without evidence. Use unavailable/loading state or verified capabilities.
+
+## Next validation pass
+
+Prioritize the privacy transition, malformed-theme parser, missing Wayland globals and blocked-worker tests. Then exercise delayed worker replies, disconnected services, repeated shortcuts and clipboard scrolling. Check keyboard, pointer and AccessKit parity with actual Wayland sessions. Run the package tests and render-test only when builds are authorized. Do not treat syntax checks as passing those tests.

@@ -2,7 +2,7 @@ use crate::presentation::{LauncherView, SheetView};
 use super::DaemonApp;
 use crate::motion::{ListScroll, Motion};
 use crate::qs_ipc;
-use crate::layout::{CORNER_RADIUS, HitMap, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout, compute_layout, sheet_top};
+use crate::layout::{CORNER_RADIUS, HitMap, SHADOW_PAD_TOP, SHADOW_PAD_X, SheetLayout, compute_layout};
 use crate::render::{TextMetrics, copy_pixmap_to_wl_abgr8888, copy_pixmap_to_wl_argb8888};
 use smithay_client_toolkit::compositor::Region;
 use smithay_client_toolkit::shell::WaylandSurface;
@@ -25,8 +25,6 @@ struct VisualMotionKey {
     hover_100: i32,
     clear_100: i32,
     offset_100: i32,
-    panel_offset_100: i32,
-    panel_alpha_100: i32,
     help_offset_100: i32,
     help_alpha_100: i32,
     vol_10: i32,
@@ -64,6 +62,8 @@ pub(super) struct ActiveWindow {
     pub(super) hit_map: HitMap,
     pub(super) last_layout: Option<SheetLayout>,
     pub(super) opened_at: Option<Instant>,
+    pub(super) home_deadline: Option<Instant>,
+    empty_files_deadline: Option<Instant>,
 }
 
 impl ActiveWindow {
@@ -85,6 +85,16 @@ impl ActiveWindow {
 }
 
 impl DaemonApp {
+    pub(super) fn update_bar_offset(&mut self) {
+        if let Some(win) = &mut self.window {
+            let new_bar = self.state.bar_offset();
+            if win.bar_offset != new_bar {
+                win.bar_offset = new_bar;
+                win.layer.set_margin(new_bar, 0, 0, 0);
+            }
+        }
+    }
+
     pub(super) fn mark_content_dirty(&mut self) {
         self.dirty = true;
         if let Some(ref mut win) = self.window {
@@ -93,6 +103,11 @@ impl DaemonApp {
     }
 
     pub(super) fn open_or_toggle(&mut self, cmd: &str, prefix: &str, received_at: Instant) {
+        // The cached shell snapshot may predate a screen share that began
+        // while closed. Wait for the opening probe before showing private rows.
+        if !self.state.open && matches!(cmd, "open" | "toggle") {
+            self.state.qs.privacy = true;
+        }
         match cmd {
             "close" => {
                 self.close_window();
@@ -207,15 +222,20 @@ impl DaemonApp {
             hit_map: HitMap::default(),
             last_layout: None,
             opened_at: Some(opened_at),
+            empty_files_deadline: None,
+            // Avoid flashing the privacy placeholder while the opening shell probe is in flight.
+            home_deadline: (self.state.shell_online && self.state.mode() == crate::state::Mode::Search
+                && self.state.input.is_empty()).then_some(opened_at + Duration::from_millis(8)),
         });
         self.dirty = true;
     }
 
     pub(super) fn close_window(&mut self) {
         self.cancel_repeat();
+        let instant = self.state.reduce_motion(self.reduced);
         self.state.close();
         self.flush_async_requests();
-        if self.reduced {
+        if instant {
             self.destroy_window();
             return;
         }
@@ -243,6 +263,7 @@ impl DaemonApp {
     }
 
     pub(super) fn destroy_window(&mut self) {
+        self.renderer.clear_panel_backdrop();
         if let Some(win) = self.window.take() {
             win.destroy();
         }
@@ -287,7 +308,18 @@ impl DaemonApp {
         compute_layout(&SheetView::new(&self.state), 1280, 800).max_rows
     }
 
+    pub(super) fn redraw_panel(&mut self) {
+        let reuse = self.window.as_ref().is_some_and(|w| !w.content_dirty
+            && w.hit_map.revision == self.state.revision && w.scroll.is_none());
+        self.mark_content_dirty();
+        self.redraw_inner(reuse);
+    }
+
     pub(super) fn redraw(&mut self) {
+        self.redraw_inner(false);
+    }
+
+    fn redraw_inner(&mut self, panel_only: bool) {
         let closing = self.window.as_ref().and_then(|w| w.closing);
         if closing.is_some_and(|at| at.elapsed() >= Duration::from_millis(70)) {
             self.destroy_window();
@@ -305,6 +337,30 @@ impl DaemonApp {
         }
 
         let t_start = Instant::now();
+        // Never block dispatch or typing. A slow probe still gets a privacy-safe first frame.
+        if let Some(deadline) = win.home_deadline
+            && t_start < deadline && closing.is_none() && self.state.qs.privacy
+            && self.state.mode() == crate::state::Mode::Search && self.state.input.is_empty()
+            && self.state.panel.is_none() && !self.state.show_help
+        {
+            win.wake = Some(deadline);
+            return;
+        }
+        win.home_deadline = None;
+        // If no previous match survived, give a fast worker reply one paint budget
+        // to replace the old frame directly. Never extend the deadline on more input.
+        if closing.is_none() && self.state.loading_files && self.state.items.is_empty()
+            && !self.state.qs.privacy && !self.state.show_help && self.state.panel.is_none()
+            && self.state.pending_network.is_none() && !self.state.input.is_empty()
+            && win.last_layout.as_ref().is_some_and(|l| !l.entries.is_empty())
+        {
+            let deadline = *win.empty_files_deadline.get_or_insert(t_start + Duration::from_millis(12));
+            if t_start < deadline {
+                win.wake = Some(deadline);
+                return;
+            }
+        }
+        win.empty_files_deadline = None;
         let full_h = win.height + win.bar_offset;
         let scale = self.scale.max(1);
         let (layout, moving, pulse, opacity, lift, need_blit, damage_rect) =
@@ -346,8 +402,6 @@ impl DaemonApp {
                     hover_100: (frame.hover * 100.0).round() as i32,
                     clear_100: (frame.clear * 100.0).round() as i32,
                     offset_100: (frame.offset * 100.0).round() as i32,
-                    panel_offset_100: (frame.panel_offset * 100.0).round() as i32,
-                    panel_alpha_100: (frame.panel_alpha * 100.0).round() as i32,
                     help_offset_100: (frame.help_offset * 100.0).round() as i32,
                     help_alpha_100: (frame.help_alpha * 100.0).round() as i32,
                     vol_10: (frame.vol_level * 10.0).round() as i32,
@@ -379,7 +433,11 @@ impl DaemonApp {
                         self.access.update(&self.state, &hits);
                     }
                     win.hit_map = hits;
-                    self.renderer.paint(&view, &layout, scale as f32, &frame, footer);
+                    if panel_only && !changed && win.last_visual == Some(cur_visual) {
+                        self.renderer.paint_panel_update(&view, &layout, scale as f32, &frame, footer);
+                    } else {
+                        self.renderer.paint(&view, &layout, scale as f32, &frame, footer);
+                    }
                     win.content_dirty = false;
                     win.last_visual = Some(cur_visual);
                     (true, None)
@@ -441,7 +499,7 @@ impl DaemonApp {
                 }
             }
 
-            let top_y = sheet_top(self.state.bar_offset(), full_h);
+            let top_y = layout.top;
             let sub_x = (win.width - layout.surface_w) / 2;
             let sub_y = (top_y - win.bar_offset - SHADOW_PAD_TOP + lift).max(0);
             let bounds = (

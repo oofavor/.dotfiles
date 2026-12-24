@@ -59,6 +59,12 @@
             buildInputs = [ pkgs.libxkbcommon ];
           };
 
+          # Tests paint real text before the runtime wrapper supplies fonts. Keep
+          # these inputs out of buildDepsOnly so its cache stays reusable.
+          testEnv = common.env // {
+            DASI_SANS_FONT = "${pkgs.geist-font}/share/fonts/truetype/Geist-Regular.ttf";
+            DASI_MONO_FONT = "${pkgs.geist-font}/share/fonts/truetype/GeistMono-Regular.ttf";
+          };
           cargoArtifacts = craneLib.buildDepsOnly common;
         in
         {
@@ -66,6 +72,7 @@
             craneLib
             common
             cargoArtifacts
+            testEnv
             emojiList
             ;
         };
@@ -85,6 +92,7 @@
             b.common
             // {
               inherit (b) cargoArtifacts;
+              env = b.testEnv;
               nativeBuildInputs = b.common.nativeBuildInputs ++ [ pkgs.makeBinaryWrapper ];
               postInstall = ''
                 wrapProgram $out/bin/dasi-launcher \
@@ -93,6 +101,7 @@
                   --set-default DASI_EMOJI_FONT "${pkgs.noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf" \
                   --set-default DASI_MONO_FONT "${pkgs.geist-font}/share/fonts/truetype/GeistMono-Regular.ttf:${pkgs.geist-font}/share/fonts/truetype/GeistMono-Medium.ttf:${pkgs.geist-font}/share/fonts/truetype/GeistMono-SemiBold.ttf" \
                   --set-default DASI_EMOJI_FILE "${b.emojiList}" \
+                  --prefix PATH : "${lib.makeBinPath [ pkgs.coreutils ]}" \
                   --set-default DASI_QALC "${lib.getExe' pkgs.libqalculate "qalc"}" \
                   --set-default DASI_WL_COPY "${lib.getExe' pkgs.wl-clipboard "wl-copy"}" \
                   --set-default DASI_CLIPHIST "${lib.getExe pkgs.cliphist}" \
@@ -124,6 +133,7 @@
             b.common
             // {
               inherit (b) cargoArtifacts;
+              env = b.testEnv;
             }
           );
           dasi-launcher-clippy = b.craneLib.cargoClippy (
@@ -137,6 +147,24 @@
       );
 
       devShells = forAllSystems (pkgs: {
+        gpui = pkgs.mkShell {
+          # GPUI needs Rust 1.100+; use the host toolchain, not this flake’s 1.99.
+          nativeBuildInputs = [ pkgs.pkg-config ];
+          buildInputs = with pkgs; [ libxkbcommon fontconfig wayland ];
+          packages = with pkgs; [
+            libqalculate wl-clipboard cliphist imagemagick poppler-utils brightnessctl wireplumber
+          ];
+          DASI_EMOJI_FILE = (mkBuild pkgs).emojiList;
+          DASI_EMOJI_FONT = "${pkgs.noto-fonts-color-emoji}/share/fonts/noto/NotoColorEmoji.ttf";
+          DASI_ICON_FONT = "${pkgs.material-symbols}/share/fonts/truetype/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf";
+          DASI_SANS_FONT = "${pkgs.geist-font}/share/fonts/truetype/Geist-Regular.ttf";
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (with pkgs; [
+            libxkbcommon
+            vulkan-loader
+            wayland
+          ]);
+        };
+
         default = pkgs.mkShell {
           nativeBuildInputs = with pkgs; [
             cargo

@@ -20,6 +20,7 @@ Scope {
         readonly property var activeWs: Niri.workspacesOn(root.modelData.name).find(w => w.is_active) ?? null
         readonly property bool bare: !activeWs || !Niri.windowsOn(activeWs.id).some(w => !w.is_floating)
         readonly property color canvasColor: bare && !Theme.paper && !Theme.mono ? "#050608" : Theme.bg
+        readonly property real windOpacity: Theme.mono ? 0.91 : 0.86
         readonly property bool sung: Lyrics.lines.length > 0 && Media.active
         readonly property bool panelHere: Panels.current !== "" && Panels.screenName(Panels.output) === root.modelData.name
 
@@ -35,6 +36,16 @@ Scope {
         WlrLayershell.layer: WlrLayer.Background
         WlrLayershell.namespace: "qs-wallpaper"
 
+        // Crossfade to a still horizon when tiled windows pause Wind.
+        Image {
+            anchors.fill: parent
+            source: Theme.mono ? Qt.resolvedUrl("Lune.png") : ""
+            fillMode: Image.PreserveAspectCrop
+            smooth: false
+            opacity: wind.visible ? 1 - wind.opacity / page.windOpacity : 1
+            visible: Theme.mono && opacity > 0
+        }
+
         Picture {
             id: wind
             paper: page.canvasColor
@@ -43,7 +54,7 @@ Scope {
             reach: !Theme.reduceMotion && pointer.containsMouse ? 1 : 0
             pointerX: Theme.reduceMotion ? 0 : pointer.mouseX / Math.max(1, width) * size.width
             pointerY: Theme.reduceMotion ? 0 : (pointer.mouseY - y) / Math.max(1, height) * size.height
-            opacity: page.bare ? (Theme.mono ? 0.91 : 0.86) : 0
+            opacity: page.bare ? page.windOpacity : 0
 
             Behavior on opacity {
                 NumberAnimation { duration: Theme.durMed; easing.type: Easing.OutCubic }

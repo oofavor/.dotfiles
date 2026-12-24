@@ -4,53 +4,20 @@ use super::items::{
 use super::{ItemAction, ItemKind, LauncherItem, LauncherState, NoticeOp};
 use crate::config::Rgba;
 use crate::fuzzy::PreparedQuery;
-use crate::sources::FileEntry;
 
 impl LauncherState {
     pub(super) fn build_file_items(&self, q: &str) -> Vec<LauncherItem> {
-        let pq = PreparedQuery::new(q);
-        let mut scored: Vec<(f64, usize, &FileEntry)> = Vec::with_capacity(if q.is_empty() {
-            self.file_entries.len()
+        let ranked;
+        let entries = if self.file_worker {
+            &self.file_entries
         } else {
-            256
-        });
-        for (idx, entry) in self.file_entries.iter().enumerate() {
-            let score = if q.is_empty() {
-                let depth_pen = entry.depth as f64 * 4.0;
-                let dir_bias = if entry.is_dir { 1.5 } else { 0.0 };
-                let recent = self.recent_dirs.iter().position(|p| *p == entry.abs_path);
-                Some(recent.map_or(depth_pen + dir_bias, |i| i as f64 - 10.))
-            } else {
-                pq.score_lower(&[&entry.name_lower, &entry.rel_path_lower])
-                    .map(|s| {
-                        let name_bonus = if entry.name_lower.contains(q) {
-                            -8.0
-                        } else {
-                            0.0
-                        };
-                        let depth_pen = entry.depth as f64 * 0.6;
-                        s + name_bonus + depth_pen
-                    })
-            };
-            if let Some(sc) = score {
-                scored.push((sc, idx, entry));
-            }
-        }
-        let cmp = |a: &(f64, usize, &FileEntry), b: &(f64, usize, &FileEntry)| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| a.2.rel_path.len().cmp(&b.2.rel_path.len()))
-                .then_with(|| a.1.cmp(&b.1))
+            // Offline fixtures supply a raw index rather than worker replies.
+            ranked = crate::files::match_files(&self.file_entries, q, &self.recent_dirs);
+            &ranked
         };
-        const MAX_FILE_RESULTS: usize = 80;
-        if scored.len() > MAX_FILE_RESULTS {
-            scored.select_nth_unstable_by(MAX_FILE_RESULTS, cmp);
-            scored.truncate(MAX_FILE_RESULTS);
-        }
-        scored.sort_by(cmp);
-
-        scored
-            .into_iter()
-            .map(|(_, _, e)| {
+        let limit = if self.mode() == super::Mode::Search { 3 } else { entries.len() };
+        entries.iter().take(limit)
+            .map(|e| {
                 let icon = if e.is_dir {
                     "folder"
                 } else if matches!(
@@ -72,7 +39,7 @@ impl LauncherState {
                 };
                 LauncherItem {
                     kind: ItemKind::File,
-                    key: e.rel_path.clone(),
+                    key: e.abs_path.clone(),
                     verb: String::new(),
                     name: e.name.clone(),
                     body: e.rel_path.clone(),
@@ -105,7 +72,13 @@ impl LauncherState {
         if self.qs.privacy {
             return Vec::new();
         }
-        let words: Vec<&str> = q.split_whitespace().collect();
+        let (first, rest) = q.split_once(char::is_whitespace).unwrap_or((q, ""));
+        let filter = match first {
+            "type:text" => Some("Text"), "type:links" => Some("Link"), "type:images" => Some("Image"),
+            "type:colors" => Some("Color"), "type:code" => Some("Code"), _ => None,
+        };
+        let query = if filter.is_some() || first == "type:all" { rest } else { q };
+        let words: Vec<&str> = query.split_whitespace().collect();
         let mut out = Vec::new();
         for line in &self.clip_entries {
             let (clip_id, raw_preview) = line.split_once('\t').unwrap_or(("", line.as_str()));
@@ -137,6 +110,7 @@ impl LauncherState {
             } else {
                 ("Text", "content_paste", preview.clone(), String::new(), String::new())
             };
+            if filter.is_some_and(|kind| kind != label) { continue; }
             out.push(LauncherItem {
                 kind: ItemKind::Clip,
                 key: String::new(),
@@ -171,7 +145,6 @@ impl LauncherState {
         self.emojis
             .iter()
             .filter(|e| words.iter().all(|w| e.name_lower.contains(w)))
-            .take(48)
             .map(|e| LauncherItem {
                 kind: ItemKind::Emoji,
                 key: String::new(),
@@ -467,6 +440,7 @@ impl LauncherState {
                 };
                 let mut scored: Vec<(f64, LauncherItem)> = hosts
                     .iter()
+                    .filter(|h| !self.qs.privacy || h.is_local)
                     .filter_map(|h| {
                         let ep = h.endpoint.as_deref().unwrap_or("this machine");
                         let s = pq.score_raw(&[&h.label, ep])?;
@@ -482,6 +456,7 @@ impl LauncherState {
             let mut scored: Vec<(f64, LauncherItem)> = self
                 .rex_entries
                 .iter()
+                .filter(|e| !self.qs.privacy || e.is_local)
                 .filter_map(|e| {
                     let ep = e.endpoint.as_deref().unwrap_or("");
                     let s = pq.score_raw(&[&e.label, &e.host_label, ep, &e.session_id])?;
@@ -494,6 +469,7 @@ impl LauncherState {
             out.extend(scored.into_iter().take(27).map(|(_, i)| i));
             return out;
         }
+        if self.qs.privacy { return Vec::new(); }
         let mut scored: Vec<(f64, LauncherItem)> = self
             .ssh_entries
             .iter()

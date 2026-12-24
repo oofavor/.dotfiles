@@ -31,9 +31,11 @@ pub struct Footer<'a> {
 pub fn footer<'a>(
     state: &'a LauncherView,
     layout: &SheetLayout,
-    frame: &Frame,
     metrics: &mut impl Metrics,
 ) -> Footer<'a> {
+    if !layout.has_footer {
+        return Footer { buttons: Vec::new(), left: 0., right: 0. };
+    }
     let mut out = Vec::with_capacity(4);
     let narrow = layout.sheet_w < 480;
     let y = (SHADOW_PAD_TOP + layout.footer_y) as f32;
@@ -43,7 +45,7 @@ pub fn footer<'a>(
     let mut right = edge;
     let armed = !state.armed.is_empty();
     let prompt = state.pending_network.is_some();
-    let panel = state.panel.as_ref().filter(|_| frame.panel_alpha >= 0.35);
+    let panel = state.panel.as_ref();
     let normal = !armed && !prompt && !state.sheet.show_help && panel.is_none();
 
     let mut utility = |label: &'static str, key: &'static str, min: f32, target| {
@@ -78,7 +80,8 @@ pub fn footer<'a>(
         && !state.sheet.dashboard
         && layout.sheet_w >= MIN_PREVIEW_WIDTH
         && state.can_preview
-        && (layout.preview_w > 0 || state.auto_preview_mode || state.sheet.mode == Mode::Calc)
+        && (layout.preview_w > 0 || state.auto_preview_mode || state.sheet.mode == Mode::Calc
+            || state.sheet.items.get(state.sheet.selected).is_some_and(|row| row.file_path().is_some()))
     {
         utility(
             if layout.preview_w > 0 {
@@ -124,7 +127,7 @@ pub fn footer<'a>(
         } else if state.has_actions {
             buttons.push(("Actions", ACTIONS, HitTarget::TogglePanel));
         } else if primary.is_empty() && state.can_step_back {
-            buttons.push(("Back", "Esc", HitTarget::Back));
+            buttons.push(("Back", "Ctrl+H", HitTarget::Back));
         }
     }
 
@@ -188,51 +191,51 @@ pub fn footer<'a>(
         right,
     }
 }
+pub struct PanelRowGeometry {
+    pub index: usize,
+    pub y: f32,
+    pub separator_y: Option<f32>,
+}
+
 pub struct PanelGeometry {
     pub x: f32,
     pub y: f32,
     pub width: f32,
     pub height: f32,
     pub first: usize,
-    pub count: usize,
     pub row_h: f32,
     pub row_w: f32,
     pub rows_top: f32,
-    pub sep_before: Option<usize>,
+    pub rows: Vec<PanelRowGeometry>,
     pub capacity: usize,
     pub has_scroll: bool,
 }
-pub fn panel_geometry(panel: &PanelView, layout: &SheetLayout, frame: &Frame) -> PanelGeometry {
+pub fn panel_geometry(panel: &PanelView, layout: &SheetLayout) -> PanelGeometry {
     let ox = SHADOW_PAD_X as f32;
     let row_h = 31.0;
     let width = (layout.sheet_w as f32 - 28.0).min(340.0);
     let x = ox + layout.sheet_w as f32 - width - 14.0;
-    let bottom = (SHADOW_PAD_TOP + layout.footer_y) as f32 - 12.0 + frame.panel_offset;
+    let bottom = (SHADOW_PAD_TOP + layout.footer_y) as f32 - 12.0;
     let capacity = layout.panel_capacity();
     let count = panel.len().clamp(1, capacity);
     let first = panel.viewport_start(capacity);
     let has_scroll = panel.len() > capacity;
 
-    // Detect first visible launcher-management action (Pin/Hide/Alias) after item operations
-    // so we can place a clean hairline divider between primary actions and meta controls.
-    let mut sep_before: Option<usize> = None;
-    if panel.query.is_empty() && !panel.standalone {
-        let mut saw_primary = false;
-        for i in first..first + count {
-            if let Some(c) = panel.choice(i) {
-                if c.meta {
-                    if saw_primary {
-                        sep_before = Some(i);
-                    }
-                    break;
-                } else {
-                    saw_primary = true;
-                }
-            }
-        }
+    // A scrollable viewport has a fixed pitch. Group lines use the existing
+    // gap rather than changing the menu height as they enter or leave view.
+    let grouped = panel.query.is_empty() && !panel.standalone;
+    let mut rows = Vec::with_capacity(count);
+    let mut offset = 0.;
+    for index in first..first + count {
+        let separator = grouped && index > first && panel.choice(index - 1)
+            .zip(panel.choice(index)).is_some_and(|(a, b)| a.group != b.group);
+        let gap = if has_scroll && index > first { 1. } else if separator { 3. } else { 0. };
+        let separator_y = separator.then_some(offset + (gap - 1.) * 0.5);
+        offset += gap;
+        rows.push(PanelRowGeometry { index, y: offset, separator_y });
+        offset += row_h;
     }
-    let sep_extra = if sep_before.is_some() { 9.0 } else { 0.0 };
-    let height = 74.0 + count as f32 * row_h + sep_extra;
+    let height = 74.0 + offset;
     let y = bottom - height;
 
     let row_right_pad = if has_scroll { 12.0 } else { 6.0 };
@@ -244,11 +247,10 @@ pub fn panel_geometry(panel: &PanelView, layout: &SheetLayout, frame: &Frame) ->
         width,
         height,
         first,
-        count,
         row_h,
         row_w,
         rows_top,
-        sep_before,
+        rows,
         capacity,
         has_scroll,
     }
@@ -329,7 +331,7 @@ impl SheetLayout {
             }),
             ..Default::default()
         };
-        let cy = oy + INPUT_H as f32 * 0.5;
+        let cy = oy + self.input_y as f32 + INPUT_H as f32 * 0.5;
         if s.sheet.show_help || s.can_step_back {
             hits.targets.push((
                 LogicalRect {
@@ -356,12 +358,10 @@ impl SheetLayout {
                 HitTarget::HelpBody,
             ));
         } else {
-            let trailing = LogicalRect {
-                x: ox + sw - 42.,
-                y: cy - 13.,
-                w: 26.,
-                h: 26.,
-            };
+            let (actions, trailing) = self.input_controls(s.has_actions);
+            if let Some(rect) = actions {
+                hits.targets.push((rect, HitTarget::TogglePanel));
+            }
             if s.pending_network.is_some() {
                 hits.targets.push((trailing, HitTarget::TogglePasswordVis));
             } else if !s.input.is_empty() && s.action_notice.is_none() {
@@ -386,15 +386,15 @@ impl SheetLayout {
                         ));
                     }
                 }
-            } else if s.pending_network.is_none() && !self.entries.is_empty() {
+            } else if s.pending_network.is_none() && (self.grid.is_some() || !self.entries.is_empty()) {
                 self.list_targets(s, f, metrics, &mut hits);
             }
         }
-        let footer = footer(s, self, f, metrics);
+        let footer = footer(s, self, metrics);
         hits.targets
             .extend(footer.buttons.iter().map(|b| (b.rect, b.target.clone())));
-        if let Some(panel) = s.panel.as_ref().filter(|_| f.panel_alpha >= 0.35) {
-            let p = panel_geometry(panel, self, f);
+        if let Some(panel) = s.panel.as_ref() {
+            let p = panel_geometry(panel, self);
             hits.targets.push((
                 LogicalRect {
                     x: p.x,
@@ -404,41 +404,43 @@ impl SheetLayout {
                 },
                 HitTarget::PanelBody,
             ));
-            let mut y = p.rows_top;
-            for i in p.first..p.first + p.count {
-                if p.sep_before == Some(i) {
-                    y += 9.;
-                }
-                if panel.choice(i).is_some() {
+            for row in &p.rows {
+                if panel.choice(row.index).is_some() {
                     hits.targets.push((
                         LogicalRect {
                             x: p.x + 6.,
-                            y,
+                            y: p.rows_top + row.y,
                             w: p.row_w,
                             h: p.row_h,
                         },
-                        HitTarget::PanelRow(i),
+                        HitTarget::PanelRow(row.index),
                     ));
                 }
-                y += p.row_h;
             }
         }
         (hits, footer)
     }
 
     fn list_targets(&self, s: &LauncherView, f: &Frame, m: &mut impl Metrics, hits: &mut HitMap) {
-        let x = SHADOW_PAD_X as f32 + 8.;
+        let x = self.list_x() as f32 + 8.;
         let w = self.list_w() as f32 - 22.;
         let h = s.sheet.active_row_height as f32;
-        let start = (SHADOW_PAD_TOP + INPUT_H + 1 + LIST_TOP_PAD) as f32;
+        let start = (SHADOW_PAD_TOP + self.body_y + LIST_TOP_PAD) as f32;
         let top = start + self.sticky_header.map_or(0., |(_, h)| h);
-        let bottom = (SHADOW_PAD_TOP + self.footer_y - 1 - LIST_BOTTOM_PAD) as f32;
+        let bottom = (SHADOW_PAD_TOP + self.body_y + self.body_h - LIST_BOTTOM_PAD) as f32;
         hits.list_rect = Some(LogicalRect {
             x,
             y: start,
             w: w + 6.,
             h: bottom - start,
         });
+        if let Some(grid) = self.grid {
+            hits.grid_label = Some(grid.spec.label);
+            hits.targets.extend(grid.cells()
+                .filter(|(i, _)| s.sheet.items.at(*i).kind != ItemKind::Hint)
+                .map(|(i, rect)| (rect, HitTarget::Row(i))));
+            return;
+        }
         let mut y = start + self.content_offset;
         for entry in &self.entries {
             let i = match *entry {
@@ -468,7 +470,7 @@ impl SheetLayout {
                 && !(s.panel.is_none() && i == s.sheet.selected && !s.armed.is_empty())
                 && let Some((kind, _, _)) = item.level_bar()
             {
-                let lx = SHADOW_PAD_X as f32 + f.offset + 55.;
+                let lx = self.list_x() as f32 + f.offset + 55.;
                 let mut rx = x + w - 10. + f.offset;
                 let (label, rw) = m.metadata(
                     row_metadata(s, &item, s.sheet.items.uniform(), false),

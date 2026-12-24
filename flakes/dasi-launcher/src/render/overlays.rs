@@ -62,7 +62,7 @@ impl Renderer {
 
         // Group consecutive shortcuts by section so every category gets an aligned heading
         // and never splits awkwardly across columns.
-        let mut groups: Vec<(&'static str, Vec<(&'static str, &'static str)>)> = Vec::new();
+        let mut groups: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
         for &(group, key, label) in bindings {
             if let Some(last_g) = groups.last_mut()
                 && last_g.0 == group
@@ -315,6 +315,55 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn dim_panel_backdrop(
+        pm: &mut Pixmap, t: &crate::config::Theme, layout: &SheetLayout, scale: f32,
+    ) {
+        let ox = SHADOW_PAD_X as f32;
+        let oy = SHADOW_PAD_TOP as f32;
+
+        // Dim only the underlying sheet, leaving the Actions footer crisp.
+        let scrim = Rgba::new(0, 0, 0, 255).alpha(if t.is_light { 0.16 } else { 0.42 });
+        let scrim_h = (layout.footer_y as f32 - 1.0).max(0.0);
+        if scrim_h > 0.0 {
+            let sx0 = (ox + 1.0) * scale;
+            let sy0 = (oy + 1.0) * scale;
+            let sx1 = (ox + layout.sheet_w as f32 - 1.0) * scale;
+            let sy1 = (oy + layout.footer_y as f32) * scale;
+            let radius = if t.id == "mono" { 6.0 } else { super::layout::CORNER_RADIUS };
+            let cr = ((radius - 1.0) * scale)
+                .min((sx1 - sx0) * 0.5)
+                .min(sy1 - sy0)
+                .max(0.0);
+            // Rasterize only the rounded cap as a path. The rest is a solid
+            // rectangle; use the same pixel boundary for both to avoid seams.
+            let cap_end = (sy0 + cr).ceil().min(sy1);
+            if cap_end < sy1 {
+                fill_rect(pm, 1., sx0, cap_end, sx1 - sx0, sy1 - cap_end, scrim);
+            }
+            let k = 0.552_284_8 * cr;
+            let mut pb = tiny_skia::PathBuilder::new();
+            pb.move_to(sx0, cap_end);
+            pb.line_to(sx0, sy0 + cr);
+            pb.cubic_to(sx0, sy0 + cr - k, sx0 + cr - k, sy0, sx0 + cr, sy0);
+            pb.line_to(sx1 - cr, sy0);
+            pb.cubic_to(sx1 - cr + k, sy0, sx1, sy0 + cr - k, sx1, sy0 + cr);
+            pb.line_to(sx1, cap_end);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                let mut paint = tiny_skia::Paint::default();
+                paint.set_color(scrim.to_skia());
+                paint.anti_alias = true;
+                pm.fill_path(
+                    &path,
+                    &paint,
+                    tiny_skia::FillRule::Winding,
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+            }
+        }
+    }
+
     pub(super) fn draw_action_panel(
         &mut self,
         pm: &mut Pixmap,
@@ -326,66 +375,11 @@ impl Renderer {
     ) {
         let font = self.sans_family.clone();
         let mono = self.mono_code_family.clone();
-        let raw_alpha = frame.panel_alpha.clamp(0.0, 1.0);
-        // Ramp popover opacity and backdrop scrim cleanly from 0.0 at t=0ms across the 145ms rise
-        // while keeping settled rest frames (raw_alpha == 1.0) at crisp contrast.
-        let alpha = raw_alpha;
-        let ox = SHADOW_PAD_X as f32;
-        let oy = SHADOW_PAD_TOP as f32;
-
-        // Dim BOTH the inactive search header and underlying result list smoothly from 0 -> 0.42,
-        // leaving the popover's own footer crisp below `layout.footer_y` and background context legible.
-        let scrim_a = if t.is_light {
-            0.16 * raw_alpha
-        } else {
-            0.42 * raw_alpha
-        };
-        if scrim_a > 0.005 {
-            let scrim = Rgba::new(0, 0, 0, 255).alpha(scrim_a);
-            let scrim_h = (layout.footer_y as f32 - 1.0).max(0.0);
-            if scrim_h > 0.0 {
-                let sx0 = (ox + 1.0) * scale;
-                let sy0 = (oy + 1.0) * scale;
-                let sx1 = (ox + layout.sheet_w as f32 - 1.0) * scale;
-                let sy1 = (oy + layout.footer_y as f32) * scale;
-                let radius = if t.id == "mono" { 6.0 } else { super::layout::CORNER_RADIUS };
-                let cr = ((radius - 1.0) * scale)
-                    .min((sx1 - sx0) * 0.5)
-                    .min(sy1 - sy0)
-                    .max(0.0);
-                let k = 0.552_284_8 * cr;
-                let mut pb = tiny_skia::PathBuilder::new();
-                pb.move_to(sx0, sy1);
-                pb.line_to(sx0, sy0 + cr);
-                pb.cubic_to(sx0, sy0 + cr - k, sx0 + cr - k, sy0, sx0 + cr, sy0);
-                pb.line_to(sx1 - cr, sy0);
-                pb.cubic_to(sx1 - cr + k, sy0, sx1, sy0 + cr - k, sx1, sy0 + cr);
-                pb.line_to(sx1, sy1);
-                pb.close();
-                if let Some(path) = pb.finish() {
-                    let mut paint = tiny_skia::Paint::default();
-                    paint.set_color(scrim.to_skia());
-                    paint.anti_alias = true;
-                    pm.fill_path(
-                        &path,
-                        &paint,
-                        tiny_skia::FillRule::Winding,
-                        tiny_skia::Transform::identity(),
-                        None,
-                    );
-                }
-            }
-        }
-        if alpha <= 0.01 {
-            return;
-        }
-
-        let crate::layout::PanelGeometry {x,y,width,height,first,count,row_h,row_w,rows_top,sep_before,capacity,has_scroll} = crate::layout::panel_geometry(panel, layout, frame);
+        let crate::layout::PanelGeometry {x,y,width,height,first,row_h,row_w,rows_top,rows,capacity,has_scroll} = crate::layout::panel_geometry(panel, layout);
         let mut surface = t
             .panel_bg
             .mix(t.fg, if t.is_light { 0.015 } else { 0.07 });
-        surface.a = (255.0 * alpha).round().clamp(0.0, 255.0) as u8;
-        let shadow_a = raw_alpha;
+        surface.a = 255;
         for (spread, s_alpha) in [(10.0, 0.055), (5.0, 0.105), (2.0, 0.18)] {
             fill_rounded_rect(
                 pm,
@@ -395,7 +389,7 @@ impl Renderer {
                 width + spread * 2.0,
                 height + spread * 2.0,
                 10.0 + spread,
-                Rgba::new(0, 0, 0, 255).alpha(s_alpha * shadow_a),
+                Rgba::new(0, 0, 0, 255).alpha(s_alpha),
             );
         }
         fill_rounded_rect(pm, scale, x, y, width, height, 10.0, surface);
@@ -408,7 +402,7 @@ impl Renderer {
             height - 1.0,
             9.5,
             1.0,
-            t.fg.alpha(0.16 * alpha),
+            t.fg.alpha(0.16),
         );
 
         // Header: item title on left, position count on right.
@@ -422,7 +416,7 @@ impl Renderer {
             Weight::MEDIUM,
             Style::Normal,
             None,
-            t.dim.mix(t.fg, 0.30).alpha(alpha),
+            t.dim.mix(t.fg, 0.30).alpha(1.),
             x + 14.0,
             y + 8.0,
             width - 70.0,
@@ -440,7 +434,7 @@ impl Renderer {
                 Weight::NORMAL,
                 Style::Normal,
                 None,
-                t.dim.alpha(alpha),
+                t.dim.alpha(1.),
                 x + width - pw - 14.0,
                 y + 8.5,
                 pw + 4.0,
@@ -458,7 +452,7 @@ impl Renderer {
             15.0,
             x + 21.0,
             filter_cy,
-            t.dim.alpha(alpha),
+            t.dim.alpha(1.),
         );
         let empty = panel.query.is_empty();
         let query = if empty && panel.editing_alias() {
@@ -481,7 +475,7 @@ impl Renderer {
                 Weight::NORMAL,
                 Style::Normal,
                 None,
-                t.dim.alpha(alpha),
+                t.dim.alpha(1.),
                 x + 38.0,
                 filter_cy - 8.0,
                 available_q.max(20.0),
@@ -495,7 +489,7 @@ impl Renderer {
                 query,
                 query.len(),
                 13.0,
-                t.fg.alpha(alpha),
+                t.fg.alpha(1.),
                 x + 38.0,
                 filter_cy - 8.0,
                 available_q,
@@ -508,7 +502,7 @@ impl Renderer {
             filter_cy - 8.0,
             2.0,
             16.0,
-            t.text_strong.alpha(frame.caret * alpha),
+            t.text_strong.alpha(frame.caret),
         );
         fill_rect(
             pm,
@@ -517,23 +511,22 @@ impl Renderer {
             y + 62.0,
             width - 2.0,
             1.0,
-            t.fg.alpha(0.09 * alpha),
+            t.fg.alpha(0.09),
         );
 
-        let mut ry = rows_top;
-
-        for i in first..first + count {
-            if sep_before == Some(i) {
+        for row in rows {
+            let i = row.index;
+            let ry = rows_top + row.y;
+            if let Some(separator_y) = row.separator_y {
                 fill_rect(
                     pm,
                     scale,
                     x + 12.0,
-                    ry + 4.0,
+                    rows_top + separator_y,
                     row_w - 12.0,
                     1.0,
-                    t.fg.alpha(0.08 * alpha),
+                    t.fg.alpha(0.08),
                 );
-                ry += 9.0;
             }
             let Some(choice) = panel.choice(i) else {
                 self.draw_text(
@@ -545,7 +538,7 @@ impl Renderer {
                     Weight::NORMAL,
                     Style::Normal,
                     None,
-                    t.dim.alpha(alpha),
+                    t.dim.alpha(1.),
                     x + 14.0,
                     ry + 7.0,
                     width - 28.0,
@@ -565,9 +558,9 @@ impl Renderer {
                     row_h,
                     6.0,
                     if choice.danger {
-                        t.bar_alert.alpha(0.16 * alpha)
+                        t.bar_alert.alpha(0.16)
                     } else {
-                        t.accent.alpha((if t.is_light { 0.11 } else { 0.14 }) * alpha)
+                        t.accent.alpha(if t.is_light { 0.11 } else { 0.14 })
                     },
                 );
                 fill_rounded_rect(
@@ -579,9 +572,9 @@ impl Renderer {
                     row_h - 11.0,
                     1.0,
                     if choice.danger {
-                        t.bar_alert.alpha(alpha)
+                        t.bar_alert.alpha(1.)
                     } else {
-                        t.accent.alpha(alpha)
+                        t.accent.alpha(1.)
                     },
                 );
             }
@@ -594,19 +587,19 @@ impl Renderer {
                 ry + row_h * 0.5,
                 if selected {
                     if choice.danger {
-                        t.bar_alert.alpha(alpha)
+                        t.bar_alert.alpha(1.)
                     } else {
-                        t.accent.alpha(alpha)
+                        t.accent.alpha(1.)
                     }
                 } else if choice.danger {
-                    t.bar_alert.alpha(0.82 * alpha)
+                    t.bar_alert.alpha(0.82)
                 } else {
-                    t.dim.alpha(alpha)
+                    t.dim.alpha(1.)
                 },
             );
             let confirm = selected && panel.confirming;
             let label = if confirm {
-                format!("Confirm {}", choice.label)
+                format!("Confirm {}: {}", choice.label, panel.title)
             } else {
                 choice.label.clone()
             };
@@ -635,7 +628,7 @@ impl Renderer {
                 } else {
                     color
                 })
-                .alpha(alpha),
+                .alpha(1.),
                 x + 38.0,
                 ry + (row_h - 16.0) * 0.5,
                 available,
@@ -650,14 +643,13 @@ impl Renderer {
                     kw,
                     18.0,
                     4.0,
-                    t.fg.alpha(0.06 * alpha),
-                    t.fg.alpha(0.11 * alpha),
+                    t.fg.alpha(0.06),
+                    t.fg.alpha(0.11),
                     choice.shortcut,
                     10.0,
-                    t.dim.alpha(alpha),
+                    t.dim.alpha(1.),
                 );
             }
-            ry += row_h;
         }
 
         if has_scroll {
@@ -679,7 +671,7 @@ impl Renderer {
                 2.5,
                 track_h,
                 1.25,
-                t.fg.alpha(0.06 * alpha),
+                t.fg.alpha(0.06),
             );
             fill_rounded_rect(
                 pm,
@@ -689,7 +681,7 @@ impl Renderer {
                 2.5,
                 thumb_h,
                 1.25,
-                t.fg.alpha(0.24 * alpha),
+                t.fg.alpha(0.24),
             );
         }
     }

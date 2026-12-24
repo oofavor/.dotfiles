@@ -229,8 +229,9 @@ the windows beneath it. Without compositor blur, the panel becomes nearly opaque
 Search keeps a fixed size as results change.
 Results fade near the footer when there’s more to scroll. Previews split the panel without widening it.
 Home and the connector list show section headings until you start typing.
-Files, themes, clipboard entries and notifications show previews by default when
-space permits. Use `Alt+P` to toggle them or `Ctrl+/` to find shortcuts.
+Files mode always shows a preview when space permits. In global search, select a
+file and press `Alt+P` to show or hide its preview. Themes, clipboard entries and
+notifications start with previews on. Press `Ctrl+/` to find shortcuts.
 
 Search for `controls` to browse controls and standalone commands. Enter opens a control;
 type there to filter its actions. Turning off Wi-Fi and disconnecting a

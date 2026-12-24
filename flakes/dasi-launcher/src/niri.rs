@@ -256,6 +256,9 @@ pub struct NiriClient {
     socket_path: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Focus { Window(u64), Workspace(u64) }
+
 impl NiriClient {
     #[cfg(test)]
     pub(crate) fn disconnected() -> Self {
@@ -300,27 +303,12 @@ impl NiriClient {
             .unwrap_or_else(|_| Arc::new(NiriState::default()))
     }
 
-    pub fn send_request(&self, payload: Value) {
-        let Some(path) = self.socket_path.as_deref() else {
-            return;
+    pub fn focus(&self, target: Focus) -> bool {
+        let payload = match target {
+            Focus::Window(id) => json!({ "Action": { "FocusWindow": { "id": id } } }),
+            Focus::Workspace(id) => json!({ "Action": { "FocusWorkspace": { "reference": { "Id": id } } } }),
         };
-        if let Ok(mut stream) = UnixStream::connect(path) {
-            let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
-            let mut s = payload.to_string();
-            s.push('\n');
-            let _ = stream.write_all(s.as_bytes());
-            let _ = stream.flush();
-        }
-    }
-
-    pub fn focus_window(&self, id: u64) {
-        self.send_request(json!({ "Action": { "FocusWindow": { "id": id } } }));
-    }
-
-    pub fn focus_workspace(&self, id: u64) {
-        self.send_request(json!({
-            "Action": { "FocusWorkspace": { "reference": { "Id": id } } }
-        }));
+        self.request_json(&payload.to_string()).is_some_and(|r| r.get("Ok").is_some())
     }
 
     // Acknowledges dispatch, not the lifetime or exit code of the launched app.

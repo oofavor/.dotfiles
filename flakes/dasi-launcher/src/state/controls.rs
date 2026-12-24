@@ -201,7 +201,7 @@ impl LauncherState {
                             "disconnect",
                             "d",
                             "Disconnect",
-                            &self.sys.wifi.active,
+                            if self.qs.privacy { "" } else { &self.sys.wifi.active },
                             "link_off",
                             false,
                             &format!("{base}disconnect"),
@@ -235,7 +235,7 @@ impl LauncherState {
                             "disconnect",
                             "d",
                             "Disconnect device",
-                            device.display_name(),
+                            if self.qs.privacy { "" } else { device.display_name() },
                             "link_off",
                             &format!("{base}disconnect "),
                         ));
@@ -271,7 +271,7 @@ impl LauncherState {
                         "p",
                         "Power profile",
                         if self.sys.power.active_name.is_empty() {
-                            "Balanced"
+                            "Unavailable"
                         } else {
                             &self.sys.power.active_name
                         },
@@ -314,32 +314,13 @@ impl LauncherState {
                 .collect();
         }
 
+        if self.qs.privacy && matches!(self.locked_section.as_str(), "wifi" | "bluetooth") {
+            return Vec::new();
+        }
         // Leaf targets (wifi connect, bluetooth connect/pair/disconnect, power profile)
         match self.locked_section.as_str() {
             "power" => {
-                let modes = if self.sys.power.modes.is_empty() {
-                    vec![
-                        ("silent", "Silent", "low-power · 2.0 GHz", "eco", false),
-                        ("balanced", "Balanced", "balanced · boost", "balance", true),
-                        ("performance", "Performance", "performance · max", "bolt", false),
-                    ]
-                    .into_iter()
-                    .map(|(k, n, d, i, act)| {
-                        let mut item = simple_setting(
-                            n,
-                            d,
-                            if act { "Active" } else { "" },
-                            i,
-                            false,
-                            ItemAction::System {
-                                action: SystemAction::PowerSet(k.into()),
-                            },
-                        );
-                        item.active = act;
-                        item
-                    })
-                    .collect::<Vec<_>>()
-                } else {
+                let modes: Vec<_> =
                     self.sys
                         .power
                         .modes
@@ -359,8 +340,7 @@ impl LauncherState {
                             item.active = m.active;
                             item
                         })
-                        .collect()
-                };
+                        .collect();
                 modes
                     .into_iter()
                     .filter(|t| {

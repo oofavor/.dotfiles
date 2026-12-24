@@ -63,11 +63,14 @@ impl Choice {
         Self::new(label, "content_copy", Operation::Copy(value.into()))
     }
 
-    pub fn is_launcher_meta(&self) -> bool {
-        matches!(
-            self.op,
-            Operation::Pin | Operation::MovePin(_) | Operation::Hide | Operation::EditAlias | Operation::Reset
-        )
+    pub fn group(&self) -> &'static str {
+        match self.op {
+            Operation::Primary => "Primary",
+            Operation::Copy(_) => "Copy",
+            Operation::Pin | Operation::MovePin(_) | Operation::Hide | Operation::EditAlias => "Personalize",
+            _ if self.danger || matches!(self.op, Operation::Reset | Operation::Close(_)) => "Manage",
+            _ => "Primary",
+        }
     }
 }
 
@@ -249,7 +252,7 @@ impl LauncherState {
             return;
         }
         let primary_icon = match &item.action {
-            ItemAction::CopyValue(_) | ItemAction::ClipEntry { .. } => "content_copy",
+            ItemAction::Snippet(_) | ItemAction::CopyValue(_) | ItemAction::ClipEntry { .. } => "content_copy",
             ItemAction::RunShell(_) => "play_arrow",
             ItemAction::AppendNote(_) => "edit_note",
             ItemAction::System { .. } | ItemAction::QsCall { .. } => "bolt",
@@ -568,7 +571,7 @@ impl LauncherState {
                 ));
             } else {
                 if let Some(index) = self.prefs.favorites.iter().position(|k| k == id) {
-                    rows.push(Choice::new("Unpin from favorites", "star", Operation::Pin));
+                    rows.push(Choice::new(if self.prefs.configured_pin(id) { "Unpin Home Manager favorite" } else { "Unpin from favorites" }, "star", Operation::Pin));
                     if index > 0 {
                         rows.push(Choice::new(
                             "Move favorite up",
@@ -593,7 +596,7 @@ impl LauncherState {
                 ));
             }
             rows.push(Choice::new(
-                "Edit search alias",
+                if self.prefs.managed.values().any(|key| key == id) { "Edit local alias (Nix alias stays)" } else { "Edit search alias" },
                 "edit",
                 Operation::EditAlias,
             ));
@@ -601,6 +604,9 @@ impl LauncherState {
             rows.push(Choice::copy("Copy result ID", id));
         }
         self.hovered_row = None;
+        rows.sort_by_key(|c| match c.group() {
+            "Primary" => 0, "Copy" => 1, "Personalize" => 2, _ => 3,
+        });
         self.panel = Some(ActionPanel::new(item.display_title(), rows));
     }
 
@@ -691,7 +697,7 @@ impl LauncherState {
                         self.prefs.hidden.insert(id.clone());
                         self.undo_hidden = Some(id.clone());
                     }
-                    Operation::Reset => self.prefs.reset(&id),
+                    Operation::Reset => self.reset_ranking(&id),
                     Operation::SaveAlias => {
                         let alias = panel.query.trim().to_lowercase();
                         if alias.len() > 32
@@ -702,10 +708,13 @@ impl LauncherState {
                             self.panel = Some(panel);
                             return;
                         }
-                        if self.prefs.managed.contains_key(&alias)
-                            || self.prefs.aliases.get(&alias).is_some_and(|k| k != &id)
-                        {
-                            panel.choices[0].label = "Alias taken. Choose another.".into();
+                        if let Some(owner) = self.prefs.managed.get(&alias) {
+                            panel.choices[0].label = format!("Edit in Home Manager: {owner}");
+                            self.panel = Some(panel);
+                            return;
+                        }
+                        if let Some(owner) = self.prefs.aliases.get(&alias).filter(|k| **k != id) {
+                            panel.choices[0].label = format!("Already used by {owner}");
                             self.panel = Some(panel);
                             return;
                         }
@@ -750,12 +759,14 @@ impl LauncherState {
                 }
             }
             Operation::Fullscreen(id) => {
-                self.niri
-                    .send_request(serde_json::json!({"Action":{"FullscreenWindow":{"id":id}}}));
+                self.pending_requests.push(crate::state::AsyncRequest::WindowAction(
+                    serde_json::json!({"Action":{"FullscreenWindow":{"id":id}}})
+                ));
             }
             Operation::Close(id) => {
-                self.niri
-                    .send_request(serde_json::json!({"Action":{"CloseWindow":{"id":id}}}));
+                self.pending_requests.push(crate::state::AsyncRequest::WindowAction(
+                    serde_json::json!({"Action":{"CloseWindow":{"id":id}}})
+                ));
             }
             Operation::SetLevel(kind, pct) => {
                 self.set_level(kind, pct as i32);
@@ -783,6 +794,39 @@ impl LauncherState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_across_groups_keeps_actions_and_hit_rows_stationary() {
+        use crate::controller::resolve_viewport;
+        use crate::layout::HitTarget;
+        use crate::presentation::LauncherView;
+        let mut state = LauncherState::fixture();
+        state.open = true;
+        state.start("@");
+        let mut choices: Vec<_> = (0..8)
+            .map(|i| Choice::new(i.to_string(), "", Operation::Primary))
+            .collect();
+        choices.push(Choice::copy("Copy", "fixture"));
+        choices.push(Choice::new("Pin", "", Operation::Pin));
+        state.panel = Some(ActionPanel::new("Test".into(), choices));
+        let mut baseline = None;
+        for _ in 0..11 {
+            let (sheet, _) = resolve_viewport(&mut state, 1280, 800, None, None);
+            let hits = sheet.hit_map(&LauncherView::new(&state), &Default::default(), &mut crate::traces::Fixed);
+            let bounds: Vec<_> = hits.targets.iter().filter_map(|(rect, target)| {
+                matches!(target, HitTarget::PanelBody | HitTarget::PanelRow(_)).then_some(*rect)
+            }).collect();
+            // The footer's Run button and the selected menu row share a target.
+            let selected = state.panel.as_ref().unwrap().selected;
+            let selected_hits = hits.targets.iter().filter(|(_, target)| {
+                matches!(target, HitTarget::PanelRow(index) if *index == selected)
+            }).count();
+            assert_eq!(selected_hits, 2);
+            assert_eq!(bounds.len(), 2 + sheet.panel_capacity());
+            assert_eq!(&bounds, baseline.get_or_insert_with(|| bounds.clone()));
+            state.panel.as_mut().unwrap().step(1);
+        }
+    }
 
     #[test]
     fn hover_keeps_scrolled_rows_in_place() {

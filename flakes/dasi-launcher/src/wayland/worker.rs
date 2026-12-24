@@ -7,7 +7,8 @@ use crate::levels::{self, SystemLevels};
 use crate::math;
 use crate::niri::{DisplayInfo, NiriClient};
 use crate::qs_ipc::{self, QsState};
-use crate::sources::{self, FileEntry, FilePreviewContent, SshEntry, TmuxEntry};
+use crate::files::FileEntry;
+use crate::sources::{self, FilePreviewContent, SshEntry, TmuxEntry};
 use crate::state::{AsyncRequest, Mode};
 use crate::system::{self, SystemState};
 use calloop::ping::Ping;
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::Duration;
 
 pub(super) enum WorkerResult {
     Qalc {
@@ -24,36 +25,37 @@ pub(super) enum WorkerResult {
         res: Option<String>,
     },
     Cliphist(u64, Vec<String>),
+    ThumbDropped(u64, String),
     ClipThumb {
         epoch: u64,
         clip_id: String,
         preview: bool,
         img: Option<DecodedImage>,
     },
-    Files(Vec<FileEntry>),
+    Files { epoch: u64, entries: Vec<FileEntry>, warning: Option<&'static str>, refreshing: bool },
     FilePreview {
+        epoch: u64,
         path: String,
         content: Option<FilePreviewContent>,
     },
-    FilePreviewSkipped {
-        path: String,
-    },
-    Tmux(Vec<TmuxEntry>),
+    Tmux(u64, Vec<TmuxEntry>),
     RexLocal {
         sessions: Vec<sources::RexEntry>,
         hosts: Vec<sources::RexHost>,
     },
     RexRemote {
         host: String,
+        endpoint: Option<String>,
         sessions: Vec<sources::RexEntry>,
         ok: bool,
     },
-    Ssh(Vec<SshEntry>),
+    Ssh(u64, Vec<SshEntry>),
     DashboardStats(crate::state::dashboard::Stats),
     ShellOffline,
     QsState(QsState),
     Done(Ticket, bool),
     Deleted(String),
+    Scan(u64, u64, Option<SystemState>),
     SystemState { epoch: u64, wifi_epoch: u64, part: Option<system::Subsystem>, sys: SystemState },
     WifiResult { wifi_epoch: u64, ok: bool, wifi: system::WifiState },
     SystemLevels(SystemLevels),
@@ -63,6 +65,15 @@ pub(super) enum WorkerResult {
 impl DaemonApp {
     pub(super) fn flush_async_requests(&mut self) {
         self.state.queue_clip_preview();
+        // When both readers are busy, the next completion picks up the latest selection.
+        if self.state.open && self.previews_in_flight.len() < PREVIEW_READERS
+            && let Some(path) = self.state.visible_file_path()
+            && !self.state.file_previews.contains_key(path)
+            && !self.previews_in_flight.contains(path)
+            && self.preview_tx.send((self.state.preview_epoch, path.to_owned())).is_ok()
+        {
+            self.previews_in_flight.insert(path.to_owned());
+        }
         if self.state.pending_requests.is_empty() {
             return;
         }
@@ -75,6 +86,13 @@ impl DaemonApp {
     pub(super) fn drain_worker_results(&mut self) {
         let mut changed = false;
         while let Ok(res) = self.result_rx.try_recv() {
+            if matches!(&res, WorkerResult::QsState(_) | WorkerResult::ShellOffline)
+                && let Some(win) = &mut self.window
+                && win.home_deadline.take().is_some()
+            {
+                // An unchanged privacy-on snapshot is also a complete response.
+                changed = true;
+            }
             match res {
                 WorkerResult::Qalc { expr, res } => {
                     self.state.apply_qalc_result(expr, res);
@@ -86,9 +104,15 @@ impl DaemonApp {
                     if self.state.clip_entries != lines || was_loading {
                         self.state.clip_entries = lines;
                         if self.state.mode() == Mode::Clip {
-                            self.state.rebuild_items();
+                            self.rebuild_preserving_selected();
                             changed = true;
                         }
+                    }
+                }
+                WorkerResult::ThumbDropped(epoch, id) => {
+                    if self.state.accept_clip(epoch) {
+                        self.state.clip_thumb_requested.remove(&id);
+                        changed = true;
                     }
                 }
                 WorkerResult::ClipThumb { epoch, clip_id, preview, img } => {
@@ -103,49 +127,41 @@ impl DaemonApp {
                         changed = true;
                     }
                 }
-                WorkerResult::Files(entries) => {
-                    let was_loading = std::mem::replace(&mut self.state.loading_files, false);
-                    self.state.files_loaded_at = Some(Instant::now());
-                    if self.state.file_entries != entries || was_loading {
-                        self.state.file_entries = entries;
-                        if self.state.open && self.state.mode() == Mode::Files {
-                            self.state.rebuild_items();
-                            changed = true;
-                        }
+                WorkerResult::Files { epoch, entries, warning, refreshing } => {
+                    if !self.state.accept_files(epoch) { continue; }
+                    // A cached reply can be followed by one fresh reply for the same epoch.
+                    self.state.loading_files = refreshing;
+                    if self.state.file_entries == entries && self.state.file_warning == warning && refreshing {
+                        continue;
                     }
+                    self.state.file_warning = warning;
+                    self.state.file_entries = entries;
+                    self.rebuild_preserving_selected();
+                    changed = true;
                 }
-                WorkerResult::FilePreview { path, content } => {
-                    self.state.file_preview_requested.remove(&path);
-                    if self.state.file_previews.len() >= 64 {
-                        self.state.file_previews.clear();
-                    }
-                    // High-DPI images cost much more than text. Bound their cache
-                    // separately and avoid evicting the selected preview.
-                    if matches!(&content, Some(FilePreviewContent::Image { .. })) {
-                        let images = self.state.file_previews.iter()
-                            .filter(|(_, entry)| matches!(entry, FilePreviewContent::Image { .. }));
-                        if images.clone().count() >= 8 {
-                            let selected = self.state.items.get(self.state.selected).and_then(|item| {
-                                if let crate::state::ItemAction::OpenFile { path, .. } = &item.action {
-                                    Some(path)
-                                } else { None }
-                            });
-                            if let Some(old) = images.map(|(key, _)| key).find(|key| Some(*key) != selected).cloned() {
-                                self.state.file_previews.remove(&old);
-                            }
-                        }
+                WorkerResult::FilePreview { epoch, path, content } => {
+                    self.previews_in_flight.remove(&path);
+                    if epoch != self.state.preview_epoch || !self.state.open || self.state.qs.privacy { continue; }
+                    let selected = self.state.visible_file_path();
+                    changed |= selected == Some(path.as_str());
+                    let cache = &self.state.file_previews;
+                    // Keep the visible entry even when a previous selection finishes late.
+                    let image = matches!(&content, Some(FilePreviewContent::Image { .. }));
+                    let images = cache.iter().filter(|(_, v)| matches!(v, FilePreviewContent::Image { .. }));
+                    let evict = if image && images.clone().count() >= 8 {
+                        images.map(|(key, _)| key).find(|key| Some(key.as_str()) != selected)
+                    } else if cache.len() >= 64 {
+                        cache.keys().find(|key| Some(key.as_str()) != selected)
+                    } else {
+                        None
+                    };
+                    if let Some(old) = evict.cloned() {
+                        self.state.file_previews.remove(&old);
                     }
                     self.state.file_previews.insert(path, content.unwrap_or(FilePreviewContent::Unavailable));
-                    if self.state.open && self.state.mode() == Mode::Files {
-                        // Eviction may have removed the current row's preview.
-                        self.state.queue_selected_file_preview();
-                        changed = true;
-                    }
                 }
-                WorkerResult::FilePreviewSkipped { path } => {
-                    self.state.file_preview_requested.remove(&path);
-                }
-                WorkerResult::Tmux(entries) => {
+                WorkerResult::Tmux(epoch, entries) => {
+                    if epoch != self.state.directory_epoch || !self.state.open { continue; }
                     let was_loading = std::mem::replace(&mut self.state.loading_tmux, false);
                     if self.state.tmux_entries != entries || was_loading {
                         self.state.tmux_entries = entries;
@@ -153,7 +169,7 @@ impl DaemonApp {
                             && (self.state.mode() == Mode::Search
                                 || self.state.locked_section == "tmux")
                         {
-                            self.state.rebuild_items();
+                            self.rebuild_preserving_selected();
                             changed = true;
                         }
                     }
@@ -175,17 +191,12 @@ impl DaemonApp {
                             }
                         }
                     }
-                    let valid_remote: std::collections::HashSet<&str> = next_hosts
-                        .iter()
-                        .filter(|h| !h.is_local)
-                        .map(|h| h.label.as_str())
-                        .collect();
                     let mut next_entries = sessions;
                     next_entries.extend(
                         self.state
                             .rex_entries
                             .iter()
-                            .filter(|e| !e.is_local && valid_remote.contains(e.host_label.as_str()))
+                            .filter(|e| !e.is_local && next_hosts.iter().any(|h| !h.is_local && h.label == e.host_label && h.endpoint == e.endpoint))
                             .cloned(),
                     );
                     let hosts_changed = self.state.rex_hosts != next_hosts;
@@ -194,6 +205,7 @@ impl DaemonApp {
                     self.state.rex_entries = next_entries;
                     if self.state.open
                         && self.state.locked_section == "rex"
+                        && !self.state.qs.privacy
                         && remote_changed
                         && self.state.rex_hosts.iter().any(|h| !h.is_local)
                     {
@@ -210,7 +222,9 @@ impl DaemonApp {
                         changed = true;
                     }
                 }
-                WorkerResult::RexRemote { host, sessions, ok } => {
+                WorkerResult::RexRemote { host, endpoint, sessions, ok } => {
+                    if self.state.qs.privacy || !self.state.rex_hosts.iter().any(|h|
+                        !h.is_local && h.label == host && h.endpoint == endpoint) { continue; }
                     let mut hosts_changed = false;
                     if let Some(h) = self.state.rex_hosts.iter_mut().find(|h| h.label == host)
                         && h.reachable != Some(ok)
@@ -232,7 +246,8 @@ impl DaemonApp {
                         changed = true;
                     }
                 }
-                WorkerResult::Ssh(entries) => {
+                WorkerResult::Ssh(epoch, entries) => {
+                    if epoch != self.state.directory_epoch || !self.state.open { continue; }
                     let was_loading = std::mem::replace(&mut self.state.loading_ssh, false);
                     if self.state.ssh_entries != entries || was_loading {
                         self.state.ssh_entries = entries;
@@ -240,7 +255,7 @@ impl DaemonApp {
                             && (self.state.locked_section == "ssh"
                                 || self.state.mode() == Mode::Search)
                         {
-                            self.state.rebuild_items();
+                            self.rebuild_preserving_selected();
                             changed = true;
                         }
                     }
@@ -252,8 +267,11 @@ impl DaemonApp {
                     }
                 }
                 WorkerResult::ShellOffline => {
+                    if !self.state.shell_online && self.state.qs.privacy { continue; }
                     self.state.shell_online = false;
-                    if self.state.dashboard() {
+                    self.state.qs.privacy = true;
+                    if self.state.open {
+                        self.state.trigger_probes();
                         self.state.rebuild_items();
                         changed = true;
                     }
@@ -262,20 +280,14 @@ impl DaemonApp {
                     if !self.state.shell_online || self.state.qs != qs {
                         self.state.shell_online = true;
                         let bar_changed = self.state.qs.bar_hidden != qs.bar_hidden;
-                        let reload_clip = self.state.qs.privacy && !qs.privacy;
+                        let privacy_changed = self.state.qs.privacy != qs.privacy;
                         self.state.qs = qs;
-                        if reload_clip && self.state.open && self.state.mode() == Mode::Clip {
-                            self.state.request_clips();
+                        if privacy_changed && self.state.open {
+                            self.state.trigger_probes();
                         }
                         if self.state.open {
                             self.rebuild_preserving_selected();
-                            if bar_changed && let Some(ref mut win) = self.window {
-                                let new_bar = self.state.bar_offset();
-                                if win.bar_offset != new_bar {
-                                    win.bar_offset = new_bar;
-                                    win.layer.set_margin(new_bar, 0, 0, 0);
-                                }
-                            }
+                            if bar_changed { self.update_bar_offset(); }
                             changed = true;
                         }
                     }
@@ -298,6 +310,7 @@ impl DaemonApp {
                         self.state.theme.reload_if_changed(&self.state.cfg.theme_file);
                     }
                     if !self.state.effects.current(ticket) { continue; }
+                    if ticket.lane == Lane::Launch { self.state.finish_launch(ticket, ok); }
                     // A completed append must not clear edits made while saving.
                     if ok && ticket.lane == Lane::Note && self.state.mode() == Mode::Note
                         && self.state.effects.uninterrupted(ticket)
@@ -312,6 +325,12 @@ impl DaemonApp {
                         changed = true;
                     }
                 }
+                WorkerResult::Scan(generation, wifi_epoch, result) => {
+                    if self.state.finish_scan(generation, wifi_epoch, result) && self.state.open {
+                        self.rebuild_preserving_selected();
+                        changed = true;
+                    }
+                }
                 WorkerResult::SystemState { epoch, wifi_epoch, part, mut sys } => {
                     if epoch != self.state.effects.system_epoch { continue; }
                     if let Some(part) = part { sys = part.merge(&self.state.sys, sys); }
@@ -320,8 +339,10 @@ impl DaemonApp {
                     } else if !sys.wifi.enabled || self.state.failed_wifi.as_deref() == Some(sys.wifi.active.as_str()) {
                         self.state.failed_wifi = None;
                     }
+                    self.state.preserve_picker_order(&mut sys);
                     if self.state.sys != sys {
                         self.state.sys = sys;
+                        self.state.reconcile_scan();
                         if self.state.open {
                             self.rebuild_preserving_selected();
                             changed = true;
@@ -366,6 +387,15 @@ impl DaemonApp {
     }
 
     pub(super) fn rebuild_preserving_selected(&mut self) {
+        // The temporary privacy-filtered Home may start with a window that belongs
+        // below the favorites. Do not follow it before the user has seen the sheet.
+        if self.window.as_ref().is_some_and(|win| win.last_layout.is_none())
+            && self.state.mode() == Mode::Search && self.state.input.is_empty()
+            && self.state.selected == 0 && self.state.panel.is_none()
+        {
+            self.state.rebuild_items();
+            return;
+        }
         // Network names are transient, never preference keys. Follow the selected
         // network when signal strength or connection status reorders the list.
         let network = (self.state.locked_section == "wifi" && self.state.locked_action == "connect")
@@ -373,6 +403,7 @@ impl DaemonApp {
         let previous = self.state.items.get(self.state.selected)
             .map(|i| (i.key.clone(), i.action.clone()));
         self.state.rebuild_items();
+        if !self.state.armed.is_empty() { return; }
         if self.state.panel.is_none()
             && let Some(name) = network
             && let Some(pos) = self.state.items.iter().position(|i| i.name == name)
@@ -384,17 +415,57 @@ impl DaemonApp {
         // falling back to the key for controls whose action changes with state.
         if self.state.panel.is_none()
             && let Some((key, action)) = previous
-            && !key.is_empty()
             && let Some(pos) = self.state.items.iter()
                 .position(|i| i.key == key && i.action == action)
-                .or_else(|| self.state.items.iter().position(|i| i.key == key))
+                .or_else(|| self.state.items.iter().position(|i| !key.is_empty() && i.key == key))
         {
             self.state.selected = pos;
         }
     }
 }
 
+const PREVIEW_READERS: usize = 2;
+
+pub(super) fn spawn_previews(
+    cfg: &AppConfig, tx: &Sender<WorkerResult>, ping: &Ping,
+) -> std::io::Result<Sender<(u64, String)>> {
+    let (requests, rx) = std::sync::mpsc::channel::<(u64, String)>();
+    let rx = Arc::new(Mutex::new(rx));
+    for i in 0..PREVIEW_READERS {
+        let (rx, cfg, tx, ping) = (rx.clone(), cfg.clone(), tx.clone(), ping.clone());
+        thread::Builder::new().name(format!("dasi-preview-{i}")).spawn(move || {
+            loop {
+                let request = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let Ok((epoch, path)) = request else { break };
+                let content = sources::read_file_preview(&cfg, &path);
+                if tx.send(WorkerResult::FilePreview { epoch, path, content }).is_err() { break; }
+                ping.ping();
+            }
+        })?;
+    }
+    Ok(requests)
+}
+
+// One reader per source: a slow subprocess cannot stall effects or other
+// sources. While it runs, only the newest pending query matters.
+fn latest_probe<T: Send + 'static>(
+    name: &str, tx: &Sender<WorkerResult>, ping: &Ping,
+    probe: impl Fn(T) -> WorkerResult + Send + 'static,
+) -> Sender<T> {
+    let (submit, rx) = std::sync::mpsc::channel::<T>();
+    let (tx, ping) = (tx.clone(), ping.clone());
+    thread::Builder::new().name(name.into()).spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let job = rx.try_iter().last().unwrap_or(first);
+            if tx.send(probe(job)).is_err() { break; }
+            ping.ping();
+        }
+    }).expect("start launcher probe");
+    submit
+}
+
 pub(super) fn spawn_worker(
+    roots: Vec<String>, excludes: Vec<String>,
     cfg: AppConfig,
     apps: AppStore,
     niri: NiriClient,
@@ -406,34 +477,9 @@ pub(super) fn spawn_worker(
     thread::Builder::new()
         .name("dasi-worker".into())
         .spawn(move || {
-            // Coalesce consecutive calculator requests or same-slider updates. Never reorder effects or
-            // skip a file preview without clearing its pending flag in state.
+            // Coalesce consecutive calculator requests or same-slider updates without reordering effects.
             let mut queue = VecDeque::new();
             let mut last_cpu = None;
-
-            // Dedicated single-slot latest-wins worker for file previews so rapid scrolling
-            // cancels superseded `magick` invocations without stacking threads.
-            let preview_slot: Arc<(Mutex<Option<String>>, Condvar)> = Arc::default();
-            {
-                let slot = Arc::clone(&preview_slot);
-                let (cfg, tx, ping) = (cfg.clone(), tx.clone(), ping.clone());
-                let _ = thread::Builder::new().name("dasi-preview".into()).spawn(move || {
-                    loop {
-                        let path = {
-                            let mut guard = slot.0.lock().unwrap_or_else(|e| e.into_inner());
-                            loop {
-                                if let Some(p) = guard.take() {
-                                    break p;
-                                }
-                                guard = slot.1.wait(guard).unwrap_or_else(|e| e.into_inner());
-                            }
-                        };
-                        let content = sources::read_file_preview(&cfg, &path);
-                        let _ = tx.send(WorkerResult::FilePreview { path, content });
-                        ping.ping();
-                    }
-                });
-            }
 
             // Bounded 2-thread pool for clipboard image thumbnails; skips stale epochs.
             let latest_clip_epoch = Arc::new(AtomicU64::new(0));
@@ -463,10 +509,43 @@ pub(super) fn spawn_worker(
                 });
             }
 
-            // Deduplicate in-flight `fd` scans and coalesce overlapping `probe_all()` runs.
-            let files_in_flight = Arc::new(AtomicBool::new(false));
+            let file_slot = Arc::new(super::files::Inbox::default());
+            let file_thread = {
+                let slot = file_slot.clone();
+                let (tx, ping) = (tx.clone(), ping.clone());
+                thread::Builder::new().name("dasi-files".into()).spawn(move || {
+                    slot.run(
+                        move || crate::files::probe_files(&roots, &excludes),
+                        Duration::from_secs(30),
+                        |epoch, entries, warning, refreshing| {
+                            if tx.send(WorkerResult::Files { epoch, entries, warning, refreshing }).is_err() {
+                                return false;
+                            }
+                            ping.ping();
+                            true
+                        },
+                    );
+                })
+            };
+            let qalc_bin = cfg.qalc_bin.clone();
+            let calc = latest_probe("dasi-calc", &tx, &ping, move |expr: String| {
+                let res = math::eval_qalc(&qalc_bin, &expr);
+                WorkerResult::Qalc { expr, res }
+            });
+            let cliphist_bin = cfg.cliphist_bin.clone();
+            let clips = latest_probe("dasi-clip", &tx, &ping, move |epoch| {
+                WorkerResult::Cliphist(epoch, sources::probe_cliphist(&cliphist_bin))
+            });
+            let windows = niri.clone();
+            let projects = latest_probe("dasi-projects", &tx, &ping, move |epoch| {
+                WorkerResult::Tmux(epoch, sources::probe_tmux(&windows.snapshot()))
+            });
+            let ssh = latest_probe("dasi-ssh", &tx, &ping, |epoch| {
+                WorkerResult::Ssh(epoch, sources::probe_ssh())
+            });
             let rex_local_in_flight = Arc::new(AtomicBool::new(false));
-            let rex_remote_in_flight: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
+            let rex_remote_in_flight: Arc<Mutex<std::collections::HashSet<(String, Option<String>)>>> = Arc::default();
+            let current_scan = Arc::new(AtomicU64::new(0));
             let sys_in_flight = Arc::new(AtomicBool::new(false));
             let sys_pending: Arc<Mutex<Option<(u64, u64)>>> = Arc::default();
             while let Some(mut req) = queue.pop_front().or_else(|| rx.recv().ok()) {
@@ -491,9 +570,17 @@ pub(super) fn spawn_worker(
                             eprintln!("Dasi cannot save search preferences: {e}");
                         }
                     }
-                    AsyncRequest::Qalc(expr) => {
-                        let res = math::eval_qalc(&cfg.qalc_bin, &expr);
-                        let _ = tx.send(WorkerResult::Qalc { expr, res });
+                    AsyncRequest::Qalc(expr) => { let _ = calc.send(expr); }
+                    AsyncRequest::WindowAction(payload) => {
+                        let _ = niri.request_json(&payload.to_string());
+                    }
+                    AsyncRequest::PrepareFocus(target) => {
+                        // Best effort, ordered before the subsequent spawn.
+                        let _ = niri.focus(target);
+                    }
+                    AsyncRequest::FocusWindow(ticket, id) => {
+                        let ok = niri.focus(crate::niri::Focus::Window(id));
+                        let _ = tx.send(WorkerResult::Done(ticket, ok));
                         ping.ping();
                     }
                     AsyncRequest::Launch(ticket, cmd, detached) => {
@@ -501,7 +588,7 @@ pub(super) fn spawn_worker(
                         let _ = tx.send(WorkerResult::Done(ticket, ok));
                         ping.ping();
                     }
-                    job @ (AsyncRequest::CopyClips(..) | AsyncRequest::CopyText(..) | AsyncRequest::ClipAction { .. }
+                    job @ (AsyncRequest::CopySnippet(..) | AsyncRequest::CopyClips(..) | AsyncRequest::CopyText(..) | AsyncRequest::ClipAction { .. }
                         | AsyncRequest::Theme(..) | AsyncRequest::Note(..)) => {
                         let (cfg, tx, ping) = (cfg.clone(), tx.clone(), ping.clone());
                         thread::spawn(move || {
@@ -509,6 +596,8 @@ pub(super) fn spawn_worker(
                                 AsyncRequest::Note(t, text) => (t, sources::append_note(&cfg.notes_file, &text).is_ok()),
                                 AsyncRequest::Theme(t, id) => (t, system::run(&cfg.theme_switch_bin, &[&id, "--quiet"], 15).is_ok()),
                                 AsyncRequest::CopyClips(t, ids) => (t, sources::copy_clips(&cfg, &ids).is_ok()),
+                                AsyncRequest::CopySnippet(t, template) => (t, sources::expand_snippet(template)
+                                    .and_then(|text| sources::copy_bytes(&cfg.wl_copy_bin, text.into_bytes())).is_ok()),
                                 AsyncRequest::CopyText(t, text) => (t, sources::copy_bytes(&cfg.wl_copy_bin, text.into_bytes()).is_ok()),
                                 AsyncRequest::ClipAction { ticket, id, delete: true } => {
                                     let ok = system::clip_command(&cfg.cliphist_bin, "delete", &id).is_ok();
@@ -526,11 +615,7 @@ pub(super) fn spawn_worker(
                             ping.ping();
                         });
                     }
-                    AsyncRequest::Cliphist(epoch) => {
-                        let lines = sources::probe_cliphist(&cfg.cliphist_bin);
-                        let _ = tx.send(WorkerResult::Cliphist(epoch, lines));
-                        ping.ping();
-                    }
+                    AsyncRequest::Cliphist(epoch) => { let _ = clips.send(epoch); }
                     AsyncRequest::ClipThumb { epoch, clip_id, format, preview } => {
                         latest_clip_epoch.fetch_max(epoch, Ordering::Relaxed);
                         let mut guard = thumb_queue.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -541,42 +626,27 @@ pub(super) fn spawn_worker(
                         } else {
                             guard.push_back((epoch, clip_id, format, false));
                         }
-                        guard.truncate(24);
-                        thumb_queue.1.notify_one();
-                    }
-                    AsyncRequest::Files => {
-                        if files_in_flight.swap(true, Ordering::AcqRel) {
-                            continue;
-                        }
-                        let fd_bin = cfg.fd_bin.clone();
-                        let tx_c = tx.clone();
-                        let ping_c = ping.clone();
-                        let busy = Arc::clone(&files_in_flight);
-                        thread::spawn(move || {
-                            let entries = sources::probe_files(&fd_bin);
-                            busy.store(false, Ordering::Release);
-                            let _ = tx_c.send(WorkerResult::Files(entries));
-                            ping_c.ping();
-                        });
-                    }
-                    AsyncRequest::FilePreview { path } => {
-                        let replaced = {
-                            let mut guard = preview_slot.0.lock().unwrap_or_else(|e| e.into_inner());
-                            let prev = guard.replace(path);
-                            preview_slot.1.notify_one();
-                            prev
-                        };
-                        if let Some(old_path) = replaced {
-                            let _ = tx.send(WorkerResult::FilePreviewSkipped { path: old_path });
+                        if guard.len() > 24 && let Some(index) = guard.iter().position(|job| !job.3)
+                            && let Some((epoch, id, _, _)) = guard.remove(index)
+                        {
+                            let _ = tx.send(WorkerResult::ThumbDropped(epoch, id));
                             ping.ping();
                         }
+                        thumb_queue.1.notify_one();
                     }
-                    AsyncRequest::Tmux => {
-                        let snap = niri.snapshot();
-                        let entries = sources::probe_tmux(&snap);
-                        let _ = tx.send(WorkerResult::Tmux(entries));
-                        ping.ping();
+                    AsyncRequest::WarmFiles => file_slot.warm(),
+                    AsyncRequest::Files { epoch, query, recent, refresh } => {
+                        if file_thread.is_err() {
+                            let _ = tx.send(WorkerResult::Files {
+                                epoch, entries: vec![], refreshing: false,
+                                warning: Some("File search unavailable. Restart Dasi."),
+                            });
+                            ping.ping();
+                        } else {
+                            file_slot.submit(super::files::Query { epoch, text: query, recent }, refresh);
+                        }
                     }
+                    AsyncRequest::Tmux(epoch) => { let _ = projects.send(epoch); }
                     AsyncRequest::RexLocal => {
                         if rex_local_in_flight.swap(true, Ordering::AcqRel) {
                             continue;
@@ -598,7 +668,7 @@ pub(super) fn spawn_worker(
                                 let mut guard = rex_remote_in_flight
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner());
-                                if !guard.insert(host.label.clone()) {
+                                if !guard.insert((host.label.clone(), host.endpoint.clone())) {
                                     continue;
                                 }
                             }
@@ -611,9 +681,9 @@ pub(super) fn spawn_worker(
                                 inflight
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .remove(&host.label);
+                                    .remove(&(host.label.clone(), host.endpoint.clone()));
                                 let _ = tx_c.send(WorkerResult::RexRemote {
-                                    host: host.label,
+                                    endpoint: host.endpoint, host: host.label,
                                     sessions,
                                     ok,
                                 });
@@ -664,7 +734,7 @@ pub(super) fn spawn_worker(
                                 if let Some(host) = target_remote {
                                     let (sessions, ok) = sources::probe_rex_remote(&rex_bin, &host);
                                     let _ = tx_c.send(WorkerResult::RexRemote {
-                                        host: host.label,
+                                        endpoint: host.endpoint, host: host.label,
                                         sessions,
                                         ok,
                                     });
@@ -694,7 +764,7 @@ pub(super) fn spawn_worker(
                                 if let Some(host) = target_remote {
                                     let (sessions, ok) = sources::probe_rex_remote(&rex_bin, &host);
                                     let _ = tx_c.send(WorkerResult::RexRemote {
-                                        host: host.label,
+                                        endpoint: host.endpoint, host: host.label,
                                         sessions,
                                         ok,
                                     });
@@ -703,11 +773,7 @@ pub(super) fn spawn_worker(
                             ping_c.ping();
                         });
                     }
-                    AsyncRequest::Ssh => {
-                        let entries = sources::probe_ssh();
-                        let _ = tx.send(WorkerResult::Ssh(entries));
-                        ping.ping();
-                    }
+                    AsyncRequest::Ssh(epoch) => { let _ = ssh.send(epoch); }
                     AsyncRequest::ReadNotices(ids) => {
                         let _ = qs_ipc::call_qs(&cfg.qs_sock, "notifications", "markRead", &[&ids]);
                     }
@@ -758,13 +824,29 @@ pub(super) fn spawn_worker(
                         }
                         ping.ping();
                     }
+                    AsyncRequest::Scan { generation, action, snapshot, wifi_epoch } => {
+                        // Publish cancellation in FIFO order before any new thread can run.
+                        current_scan.store(generation, Ordering::Release);
+                        let Some(action) = action else { continue };
+                        let current = Arc::clone(&current_scan);
+                        let (cfg, tx, ping) = (cfg.clone(), tx.clone(), ping.clone());
+                        thread::spawn(move || {
+                            let cancelled = || current.load(Ordering::Acquire) != generation;
+                            if cancelled() { return; }
+                            let result = system::execute(&action, &cfg, &snapshot, &cancelled);
+                            if !cancelled() {
+                                let _ = tx.send(WorkerResult::Scan(generation, wifi_epoch, result.ok().flatten()));
+                                ping.ping();
+                            }
+                        });
+                    }
                     AsyncRequest::SystemAction { epoch, ticket, wifi_epoch, action, snapshot } => {
                         let cfg = cfg.clone();
                         let tx = tx.clone();
                         let ping = ping.clone();
                         thread::spawn(move || {
                             let part = action.subsystem();
-                            let result = system::execute(&action, &cfg, &snapshot);
+                            let result = system::execute(&action, &cfg, &snapshot, || false);
                             let ok = result.is_ok();
                             if matches!(action, system::SystemAction::WifiConnect { .. }) {
                                 let wifi = result.ok().flatten().map(|sys| sys.wifi).unwrap_or_else(system::probe_wifi);

@@ -1,6 +1,5 @@
 use super::DaemonApp;
 use crate::layout::HitTarget;
-use crate::state::Mode;
 use smithay_client_toolkit::delegate_pointer;
 use smithay_client_toolkit::seat::pointer::{
     AxisScroll, BTN_LEFT, PointerEvent, PointerEventKind, PointerHandler,
@@ -69,6 +68,7 @@ impl DaemonApp {
                 w: bar_w,
             } => {
                 let Some(x) = pointer_x else { return };
+                self.state.armed.clear();
                 self.state.selected = row;
                 let frac = ((x - bar_x) / bar_w.max(1.0)).clamp(0.0, 1.0);
                 let pct = (frac * 100.0).round() as i32;
@@ -102,8 +102,7 @@ impl DaemonApp {
                 && panel.selected != index
             {
                 panel.select(index);
-                self.mark_content_dirty();
-                self.redraw();
+                self.redraw_panel();
             }
             return;
         }
@@ -111,11 +110,13 @@ impl DaemonApp {
         let prev_back = self.state.hovered_back;
         let prev_clear = self.state.hovered_clear;
         let prev_eye = self.state.hovered_eye;
+        let prev_actions = self.state.hovered_actions;
 
         self.state.hovered_row = None;
         self.state.hovered_back = false;
         self.state.hovered_clear = false;
         self.state.hovered_eye = false;
+        self.state.hovered_actions = false;
 
         match target {
             Some(HitTarget::Row(idx) | HitTarget::LevelBar { row: idx, .. }) => {
@@ -124,6 +125,7 @@ impl DaemonApp {
             Some(HitTarget::Back) => self.state.hovered_back = true,
             Some(HitTarget::ClearInput) => self.state.hovered_clear = true,
             Some(HitTarget::TogglePasswordVis) => self.state.hovered_eye = true,
+            Some(HitTarget::TogglePanel) => self.state.hovered_actions = true,
             _ => {}
         }
 
@@ -131,6 +133,7 @@ impl DaemonApp {
             || self.state.hovered_back != prev_back
             || self.state.hovered_clear != prev_clear
             || self.state.hovered_eye != prev_eye
+            || self.state.hovered_actions != prev_actions
         {
             self.mark_content_dirty();
             self.redraw();
@@ -170,11 +173,13 @@ impl PointerHandler for DaemonApp {
                             || self.state.hovered_back
                             || self.state.hovered_clear
                             || self.state.hovered_eye
+                            || self.state.hovered_actions
                         {
                             self.state.hovered_row = None;
                             self.state.hovered_back = false;
                             self.state.hovered_clear = false;
                             self.state.hovered_eye = false;
+                            self.state.hovered_actions = false;
                             if self.state.open {
                                 self.mark_content_dirty();
                                 self.redraw();
@@ -224,9 +229,8 @@ impl PointerHandler for DaemonApp {
                         },
                     ..
                 } if on_sheet => {
-                    let preview = self.state.mode() == Mode::Files && self.window.as_ref()
-                        .and_then(|w| w.last_layout.as_ref()).is_some_and(|l| l.preview_w > 0
-                            && ev.position.0 >= (crate::layout::SHADOW_PAD_X + l.list_w()) as f64);
+                    let preview = self.state.visible_file_path().is_some() && self.window.as_ref()
+                        .and_then(|w| w.last_layout.as_ref()).is_some_and(|l| l.preview_rect().contains(ev.position.0 as f32, ev.position.1 as f32));
                     if !self.state.show_help && !self.state.dashboard() && self.state.panel.is_none()
                         && self.state.pending_network.is_none() && !preview
                     {
@@ -239,7 +243,7 @@ impl PointerHandler for DaemonApp {
                             let delta = if wheel { discrete as f32 * 84. } else { absolute as f32 };
                             win.scroll = Some(crate::motion::ListScroll::retarget(
                                 win.scroll.as_ref(), layout.scroll_y, delta, layout.scroll_limit,
-                                wheel && !self.reduced, std::time::Instant::now(),
+                                wheel && !self.state.reduce_motion(self.reduced), std::time::Instant::now(),
                             ));
                             self.state.effects.interact();
                             self.state.hovered_row = None;
@@ -269,6 +273,8 @@ impl PointerHandler for DaemonApp {
                             // Unlike arrow keys, a wheel stops at the list edges.
                             let next = panel.selected.saturating_add_signed(steps);
                             panel.select(next.min(panel.len().saturating_sub(1)));
+                            self.redraw_panel();
+                            continue;
                         } else if preview {
                             self.scroll_preview(steps);
                         }

@@ -266,7 +266,7 @@ impl KeyboardHandler for DaemonApp {
                     | Keysym::slash
                     | Keysym::question
             ))
-            || (self.modifiers.alt && matches!(cmd_key, Keysym::p | Keysym::h));
+            || (self.modifiers.alt && matches!(cmd_key, Keysym::p | Keysym::h | Keysym::v));
         if self.state.open
             // Delete dismisses a notification, not a character, in the inbox.
             && !(event.keysym == Keysym::Delete && self.state.inbox())

@@ -10,8 +10,14 @@ let
   searchConfig = builtins.toJSON {
     favorites = lib.unique cfg.favorites;
     inherit (cfg)
+      globalFiles
+      snippets
+      fileRoots
+      fileExcludes
       aliases
       commands
+      compositorKeys
+      quicklinks
       webSearches
       webEngines
       webOpenCommand
@@ -29,6 +35,26 @@ in
       description = "The dasi-launcher package to install.";
     };
 
+    globalFiles = lib.mkEnableOption "up to three file matches in Search after three characters";
+
+    snippets = lib.mkOption {
+      type = lib.types.attrsOf lib.types.nonEmptyStr;
+      default = { };
+      description = "Named text to copy. Supports {date} and {time}. Never put secrets in the Nix store.";
+    };
+
+    fileRoots = lib.mkOption {
+      type = lib.types.listOf (lib.types.addCheck lib.types.str (lib.hasPrefix "/"));
+      default = [ ];
+      description = "Absolute file search roots. Empty uses home and ~/.dotfiles if present.";
+    };
+
+    fileExcludes = lib.mkOption {
+      type = lib.types.listOf lib.types.nonEmptyStr;
+      default = [ ];
+      description = "Additional gitignore-style exclusion globs relative to each file root.";
+    };
+
     favorites = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -42,9 +68,38 @@ in
     };
 
     commands = lib.mkOption {
-      type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+      type = lib.types.attrsOf (lib.types.either (lib.types.listOf lib.types.str) (lib.types.submodule {
+        options = {
+          id = lib.mkOption { type = lib.types.nonEmptyStr; };
+          name = lib.mkOption { type = lib.types.nonEmptyStr; };
+          icon = lib.mkOption { type = lib.types.nonEmptyStr; default = "terminal"; };
+          keywords = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; };
+          confirm = lib.mkOption { type = lib.types.bool; default = false; };
+          argv = lib.mkOption { type = lib.types.nonEmptyListOf lib.types.str; };
+        };
+      }));
       default = { };
       description = "Named launcher commands as executable and argument lists.";
+    };
+
+    compositorKeys = lib.mkOption {
+      type = lib.types.attrsOf lib.types.nonEmptyStr;
+      default = { };
+      description = "Compositor chords mapped to help labels. Does not bind keys.";
+    };
+
+    quicklinks = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule {
+        options = {
+          name = lib.mkOption { type = lib.types.nonEmptyStr; };
+          destination = lib.mkOption {
+            type = lib.types.addCheck lib.types.str (v:
+              lib.hasPrefix "https://" v || (lib.hasPrefix "/" v && !(lib.hasInfix "{query}" v)));
+          };
+        };
+      });
+      default = { };
+      description = "Keyword to named HTTPS template or fixed absolute path.";
     };
 
     webOpenCommand = lib.mkOption {
@@ -136,6 +191,11 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [ {
+      assertion = let ids = lib.mapAttrsToList (key: v: if builtins.isList v then key else v.id) cfg.commands;
+        in builtins.length ids == builtins.length (lib.unique ids);
+      message = "Dasi command IDs must be unique, including legacy names.";
+    } ];
     home.packages = [ cfg.package ];
 
     xdg.configFile."dasi-launcher/search.json".text = searchConfig;

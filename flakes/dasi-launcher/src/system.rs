@@ -3,7 +3,6 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -195,6 +194,7 @@ pub fn execute(
     action: &SystemAction,
     cfg: &AppConfig,
     current: &SystemState,
+    cancelled: impl Fn() -> bool,
 ) -> Result<Option<SystemState>, ()> {
     let mut next = current.clone();
     match action {
@@ -225,9 +225,14 @@ pub fn execute(
         SystemAction::WifiScan(false) => return Ok(None), // RequestScan is one-shot.
         SystemAction::WifiScan(true) => {
             let path = &current.wifi.dev_path;
-            if path.is_empty() {
-                return Err(());
-            }
+            if path.is_empty() { return Err(()); }
+            let last_scan = || {
+                let bytes = output("busctl", &["get-property", "org.freedesktop.NetworkManager", path,
+                    "org.freedesktop.NetworkManager.Device.Wireless", "LastScan"]).ok()?;
+                std::str::from_utf8(&bytes).ok()?.split_whitespace().nth(1)?.parse::<i64>().ok()
+            };
+            let before = last_scan().ok_or(())?;
+            if cancelled() { return Ok(None); }
             run(
                 "busctl",
                 &[
@@ -241,6 +246,14 @@ pub fn execute(
                 ],
                 SHORT,
             )?;
+            // RequestScan acknowledges submission, not availability of fresh APs.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if cancelled() { return Ok(None); }
+                if last_scan().is_some_and(|stamp| stamp > before) { break; }
+                if Instant::now() >= deadline { return Err(()); }
+                std::thread::sleep(Duration::from_millis(250));
+            }
             next.wifi = readback(probe_wifi, |w| w.available && w.enabled)?;
         }
         SystemAction::WifiConnect { ssid, psk } => {
@@ -311,18 +324,13 @@ pub fn execute(
         SystemAction::BtDiscover(on) => {
             // BlueZ releases discovery when the requesting D-Bus client exits.
             // Keep one bounded client alive; stopping must release OUR session.
-            static SCAN: AtomicU64 = AtomicU64::new(0);
-            let id = SCAN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-            if !*on {
-                return Ok(None);
-            }
-            let cancelled = || SCAN.load(Ordering::SeqCst) != id;
+            if !*on || cancelled() { return Ok(None); }
             let result = command(
                 Command::new("bluetoothctl").args(["--timeout", "5", "scan", "on"]),
                 7,
                 None,
                 false,
-                cancelled,
+                &cancelled,
             );
             if cancelled() {
                 return Ok(None);
@@ -1011,28 +1019,28 @@ fn parse_power_props(props: &Value) -> PowerState {
             "power-saver",
             "silent",
             "Silent",
-            "low-power · 2.0 GHz",
+            "Power saver",
             "eco",
         ),
         (
             "balanced",
             "balanced",
             "Balanced",
-            "balanced · boost",
+            "Balanced power use",
             "balance",
         ),
         (
             "performance",
             "performance",
             "Performance",
-            "performance · max",
+            "Prefer performance",
             "bolt",
         ),
     ];
 
     let modes: Vec<PowerMode> = specs
         .iter()
-        .filter(|&&(dbus_name, ..)| advertised.is_empty() || advertised.contains(dbus_name))
+        .filter(|&&(dbus_name, ..)| advertised.contains(dbus_name))
         .map(|&(dbus_name, key, name, detail, icon)| PowerMode {
             key: key.into(),
             name: name.into(),
@@ -1045,10 +1053,8 @@ fn parse_power_props(props: &Value) -> PowerState {
     let (active_name, active_icon) = modes
         .iter()
         .find(|m| m.active)
-        .or_else(|| modes.iter().find(|m| m.key == "balanced"))
-        .or_else(|| modes.first())
         .map(|m| (m.name.clone(), m.icon.clone()))
-        .unwrap_or_else(|| ("Balanced".into(), "balance".into()));
+        .unwrap_or_default();
 
     PowerState {
         available: !modes.is_empty(),
@@ -1337,4 +1343,15 @@ mod action_tests {
         assert!(output("sh", &["-c", "printf partial; exit 1"]).is_err());
         assert!(command(Command::new("sh").args(["-c", "exec sleep 2"]), 1, None, false, || true).is_err());
     }
+}
+
+#[test]
+fn power_requires_advertised_profiles_and_explicit_active_state() {
+    let missing = parse_power_props(&serde_json::json!({}));
+    assert!(!missing.available && missing.modes.is_empty() && missing.active_name.is_empty());
+    let unknown = parse_power_props(&serde_json::json!({
+        "Profiles": {"data": [{"Profile": {"data": "balanced"}}]}
+    }));
+    assert_eq!(unknown.modes.len(), 1);
+    assert!(!unknown.modes[0].active && unknown.active_name.is_empty());
 }

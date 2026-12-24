@@ -1,4 +1,5 @@
 //! The update step runs before publishing geometry, independently of paint.
+use crate::experience::RowPress;
 use crate::layout::{DashboardGrid, Direction, HitTarget, SheetLayout, layout_at};
 use crate::presentation::SheetView;
 use crate::state::{
@@ -35,6 +36,7 @@ pub fn resolve_viewport(
     {
         state.viewport_y = Some(layout.scroll_y);
         state.scroll_offset = layout.first_full;
+        state.queue_thumbnails(layout.visible_rows);
     }
     if let Some(panel) = &mut state.panel {
         panel.first_visible = panel.viewport_start(layout.panel_capacity());
@@ -86,8 +88,18 @@ pub fn dispatch(s: &mut LauncherState, target: HitTarget, shift: bool, revision:
         }
         HitTarget::Back => s.step_back(),
         HitTarget::ClearInput => s.clear_input(),
-        HitTarget::TogglePasswordVis => s.show_password = !s.show_password,
-        HitTarget::Row(i) if s.panel.is_none() && !s.show_help => s.activate(i, shift),
+        HitTarget::TogglePasswordVis => s.show_password = !s.qs.privacy && !s.show_password,
+        HitTarget::Row(i) if s.panel.is_none() && !s.show_help => match s.screen_policy().row_press {
+            RowPress::Activate => s.activate(i, shift),
+            RowPress::Select => {
+                if s.pending_network.is_none()
+                    && s.items.get(i).is_some_and(|row| row.kind != crate::state::ItemKind::Hint)
+                {
+                    s.armed.clear();
+                    s.selected = i;
+                }
+            }
+        },
         HitTarget::ConfirmDelete if s.armed == "Delete" => s.activate(s.selected, true),
         HitTarget::ActivateSelected => s.activate(s.selected, shift),
         _ => {}

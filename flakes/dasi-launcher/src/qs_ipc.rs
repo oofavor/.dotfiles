@@ -76,8 +76,8 @@ pub struct QsNoticeAction {
 pub fn call_qs(sock_path: &Path, target: &str, func: &str, args: &[&str]) -> Result<String, String> {
     let mut stream = UnixStream::connect(sock_path).map_err(|e| e.to_string())?;
     let timeout = Some(Duration::from_millis(200));
-    let _ = stream.set_read_timeout(timeout);
-    let _ = stream.set_write_timeout(timeout);
+    stream.set_read_timeout(timeout).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(timeout).map_err(|e| e.to_string())?;
 
     let req = QsRequest { target, func, args };
     let mut line = serde_json::to_string(&req).map_err(|e| e.to_string())?;
@@ -87,11 +87,29 @@ pub fn call_qs(sock_path: &Path, target: &str, func: &str, args: &[&str]) -> Res
 
     let mut reader = BufReader::new(stream);
     let mut reply = String::new();
-    let _ = reader.read_line(&mut reply);
-    Ok(reply.trim().to_string())
+    reader.read_line(&mut reply).map_err(|e| e.to_string())?;
+    parse_reply(&reply)
+}
+
+fn parse_reply(reply: &str) -> Result<String, String> {
+    if !reply.ends_with('\n') || reply.trim().is_empty() {
+        return Err("Incomplete Quickshell reply".into());
+    }
+    let reply = reply.trim().to_owned();
+    if reply.starts_with("err:") { return Err(reply); }
+    Ok(reply)
 }
 
 pub fn fetch_state(sock_path: &Path) -> Option<QsState> {
     let raw = call_qs(sock_path, "state", "", &[]).ok()?;
     serde_json::from_str(&raw).ok()
+}
+
+#[test]
+fn requires_complete_successful_shell_reply() {
+    for invalid in ["", "\n", "ok", "err:unknown-target\n"] {
+        assert!(parse_reply(invalid).is_err());
+    }
+    assert_eq!(parse_reply("ok\n").unwrap(), "ok");
+    assert_eq!(parse_reply("{}\n").unwrap(), "{}");
 }

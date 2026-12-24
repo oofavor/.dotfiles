@@ -49,7 +49,9 @@ when opened from its result. Ctrl+Shift+O walks the recorded navigation history.
   selections contribute, not keystrokes or hover. There is no minimum-use
   threshold. Repeated and recent visits count more. The existing bounded log
   stores up to 128 selections with a 14-day weight half-life; no second usage
-  database. Reset Ranking clears the saved weight for that ID.
+  database. Home and Search freeze learned weights at daemon startup. New
+  selections still update history, but only affect order after a daemon restart.
+  Pins, reordering, hiding, aliases and Reset Ranking take effect immediately.
 - **Search:** hidden IDs stay hidden. Exact personal aliases win. Connector
   names and prefixes have priority over fuzzy matches. A learned boost affects
   rank, not permission to surface a nested action. Explicit favorites may opt a
@@ -99,3 +101,70 @@ opens Wi-Fi, `pair new device` opens Bluetooth, `sign out` opens Power,
 `night shift` opens Display and `dark mode` opens Themes. These phrases do
 not create new path aliases or bypass confirmation. `quiet mode` and
 `focus timer` find the existing standalone notification switches.
+
+## Files, Quicklinks and snippets
+
+- `?invoice` searches names and paths in the background. The worker scans
+  `fileRoots` (default: home and, if present, `~/.dotfiles`) using Rust's `ignore` walker.
+  It respects `.gitignore`, `.ignore`, `.fdignore`, the user `fd/ignore` list and
+  hidden-file rules. It does not follow symlinks or start an `fd` subprocess. Built-in directory exclusions prune
+  dependency stores (`node_modules`, `go/pkg/mod`, `vendor`, virtual environments),
+  generated builds, SDKs and caches before collecting paths. See `FILE_EXCLUDES`
+  in `src/files/walker.rs` for the full list. Add root-relative exclusion globs
+  with `fileExcludes` (a trailing slash limits one to directories).
+  The first query builds an in-memory index. After 30 seconds the next query
+  searches the previous snapshot while one background scan refreshes it. The
+  newest query is replayed when the scan finishes. Obsolete matching is cancelled;
+  edits immediately recheck the last page and keep only still-matching files
+  while the worker searches the full index. An otherwise empty loading frame
+  waits at most 12 ms for a reply. No idle polling, filesystem watcher
+  or persistent file index. The results list shows up to 80 matches.
+- File results rank exact names and stems first, then prefixes, word boundaries,
+  other substrings and fuzzy filenames. Paths are the fallback. `nucleo-matcher`
+  handles fuzzy matches and multiple terms; `!`, `^` and `$` are literal.
+  Empty queries still prioritize recent directories. Apps and commands keep
+  their own scorer.
+- The worker packs lowercase search keys once per snapshot. Extending an ASCII
+  term reuses all matches from the last completed query, not just the visible
+  top 80. Backspacing, changing terms or replacing the index triggers a fresh
+  pass. Cancelled searches never replace the candidate set.
+- `globalFiles` is off by default and enabled in the wawa desktop profile.
+  Three or more characters in Search also request files. Up to three appear
+  before Web. Selecting a file or directory automatically previews it when space
+  allows. `Alt+P` hides or restores previews; `Alt+↑/↓` scrolls the preview.
+  **Show more files** opens `?` with the same query. Use `Ctrl+H`
+  to return. When Web would be the only result, it waits for file matches so
+  the first file gets focus. If none match, Web becomes the first result.
+  Existing selections survive late replies. Typing sends nothing online.
+- Search `GitHub search` or type `gh C++ & Rust`. A template needs its exact
+  keyword and argument before it opens. `downloads` opens a local directory.
+  `quicklinks` accepts HTTPS destinations with optional `{query}` or fixed
+  absolute paths. Home Manager examples live in `home/desktop/launcher.nix`.
+- Search `snippet` or a snippet name such as `Meeting notes`. Enter or `Ctrl+Y`
+  copies the template with local `{date}` (YYYY-MM-DD) and `{time}` (HH:MM).
+  Templates are not shell commands. **Never store secrets in Nix snippets**:
+  the Nix store is readable by other users, and copying can add text to cliphist.
+- `;type:links example` filters clipboard history. Other filters: `type:all`,
+  `type:text`, `type:images`, `type:colors`, `type:code`. Clipboard entries do
+  not appear in global Search. Privacy mode hides files, Quicklinks, snippets
+  and clipboard results. None of these rows are learned as personal commands.
+
+
+### Measuring file search
+
+From the repository root, when a Rust build is authorized:
+
+```sh
+nix develop ./flakes/dasi-launcher --command env CARGO_PROFILE_FAST_OPT_LEVEL=2 cargo test --manifest-path flakes/dasi-launcher/Cargo.toml --locked --profile fast --jobs 2 files:: -- --ignored --nocapture --test-threads=1
+```
+
+`compare_file_matchers` alternates the original scorer and the hybrid matcher on the same
+2,000 and 100,000 synthetic paths. It reports per-query p50/p95 including top-80
+selection. A five-keystroke trace also compares incremental and independent
+queries and checks that every result list is identical. The optimization override
+keeps the launcher and its dependencies at the same level.
+
+`measure_default_file_index` reads the default roots (not custom
+Home Manager roots) and prints only counts and timings. It includes entry and search-key
+construction, so these numbers aren't directly comparable to timing `fd` alone.
+Neither benchmark dispatches actions or restarts the running service.

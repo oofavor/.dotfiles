@@ -7,6 +7,8 @@ mod apps;
 mod assets;
 mod config;
 mod controller;
+mod experience;
+mod files;
 mod fuzzy;
 mod levels;
 mod layout;
@@ -33,19 +35,13 @@ use serde_json::json;
 use std::env;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
+#[cfg(feature = "render-test")]
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-fn runtime_sock(name: &str) -> PathBuf {
-    let dir = env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-    PathBuf::from(dir).join(name)
-}
-
 fn send_daemon_cmd(cmd: &str, prefix: &str) -> Result<(), String> {
-    let sock = env::var("DASI_LAUNCHER_SOCK")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| runtime_sock("dasi-launcher.sock"));
+    let sock = config::socket_path("DASI_LAUNCHER_SOCK", "dasi-launcher.sock");
     let mut stream = UnixStream::connect(&sock)
         .map_err(|e| format!("cannot connect to {}: {e}", sock.display()))?;
     let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
@@ -64,10 +60,7 @@ fn run_qs_cli(args: &[String]) -> ExitCode {
     let target = &args[0];
     let func = &args[1];
     let rest: Vec<&str> = args[2..].iter().map(String::as_str).collect();
-    let sock = env::var("DASI_QS_SOCK")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| runtime_sock("dasi-qs.sock"));
-
+    let sock = config::socket_path("DASI_QS_SOCK", "dasi-qs.sock");
     match qs_ipc::call_qs(&sock, target, func, &rest) {
         Ok(resp) => {
             if !resp.is_empty() && resp != "ok" {

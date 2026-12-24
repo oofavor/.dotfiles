@@ -1,8 +1,10 @@
 use crate::presentation::LauncherView;
 mod accessibility;
+mod files;
 mod input;
 mod pointer;
 mod protocol;
+mod repeat;
 mod shortcuts;
 mod window;
 mod worker;
@@ -33,6 +35,7 @@ use smithay_client_toolkit::shm::slot::SlotPool;
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixListener;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -94,6 +97,8 @@ struct DaemonApp {
     dragging_level: Option<(LevelKind, f32, f32)>,
 
     worker_tx: Sender<AsyncRequest>,
+    preview_tx: Sender<(u64, String)>,
+    previews_in_flight: std::collections::HashSet<String>,
     result_rx: Receiver<WorkerResult>,
     exit: bool,
 }
@@ -106,8 +111,19 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(parent) = cfg.launcher_sock.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::remove_file(&cfg.launcher_sock);
+    // Keep ownership through cleanup; never unlink a live or non-socket path.
+    let lock = fs::File::options().create(true).write(true).truncate(false)
+        .open(cfg.launcher_sock.with_added_extension("lock"))?;
+    lock.try_lock().map_err(|_| "launcher socket already owned")?;
+    if let Ok(meta) = fs::symlink_metadata(&cfg.launcher_sock) {
+        if !meta.file_type().is_socket() || !matches!(std::os::unix::net::UnixStream::connect(&cfg.launcher_sock),
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused) {
+            return Err("launcher socket path already in use".into());
+        }
+        fs::remove_file(&cfg.launcher_sock)?;
+    }
     let listener = UnixListener::bind(&cfg.launcher_sock)?;
+    let bound = fs::symlink_metadata(&cfg.launcher_sock)?;
     listener.set_nonblocking(true)?;
 
     // Connect to Wayland + Niri + scan desktop apps + load emojis + initialize font engine.
@@ -124,6 +140,9 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     let subcompositor = globals.bind::<WlSubcompositor, _, _>(&qh, 1..=1, ()).ok();
     let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
 
+    if subcompositor.is_none() || viewporter.is_none() {
+        return Err("Dasi requires wl_subcompositor and wp_viewporter to display the launcher".into());
+    }
     let mut event_loop: EventLoop<DaemonApp> = EventLoop::try_new()?;
     let loop_handle = event_loop.handle();
 
@@ -154,7 +173,8 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     let niri = NiriClient::start(Some(refresh_ping.clone()));
     let emojis = sources::load_emojis(&cfg.emoji_file);
     let mut renderer = Renderer::new(&cfg);
-    let state = LauncherState::new(cfg.clone(), apps.clone(), niri.clone(), emojis);
+    let mut state = LauncherState::new(cfg.clone(), apps.clone(), niri.clone(), emojis);
+    state.file_worker = true;
 
     // Pre-warm glyph cache with a single offscreen render so the VERY FIRST hotkey press is ~1ms!
     {
@@ -167,7 +187,9 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
     let pool = SlotPool::new(8 * 1024 * 1024, &shm)?;
     let scrim_pool = SlotPool::new(4096, &shm)?;
 
+    let preview_tx = worker::spawn_previews(&cfg, &result_tx, &ping)?;
     spawn_worker(
+        state.prefs.file_roots.clone(), state.prefs.file_excludes.clone(),
         cfg.clone(),
         apps,
         niri,
@@ -176,44 +198,54 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         ping,
         refresh_ping,
     );
-    // Pre-warm file index in the background so `?` file search is immediately populated.
-    let _ = worker_tx.send(AsyncRequest::Files);
-
     loop_handle.insert_source(ping_source, |_, _, app: &mut DaemonApp| {
         app.drain_worker_results();
     })?;
 
     loop_handle.insert_source(refresh_source, |_, _, app: &mut DaemonApp| {
         if app.state.open {
-            app.state.rebuild_items();
+            app.rebuild_preserving_selected();
             app.mark_content_dirty();
             app.redraw();
         }
     })?;
 
-    // Register Unix control socket in calloop.
+    // Preserve command ordering (notably double toggles) without reading on the UI thread.
+    let (incoming, clients) = mpsc::sync_channel::<(std::os::unix::net::UnixStream, Instant)>(32);
+    let (commands, received) = calloop::channel::channel::<(DaemonCmd, Instant)>();
+    std::thread::Builder::new().name("dasi-control".into()).spawn(move || {
+        for (stream, at) in clients {
+            let deadline = at + Duration::from_millis(250);
+            let mut reader = BufReader::new(stream);
+            let mut line = Vec::new();
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                if reader.get_ref().set_read_timeout(Some(left)).is_err() { break; }
+                let Ok(bytes) = reader.fill_buf() else { break };
+                if bytes.is_empty() || line.len() + bytes.len() > 16384 { break; }
+                if let Some(end) = bytes.iter().position(|&b| b == b'\n') {
+                    line.extend_from_slice(&bytes[..end]);
+                    if let Ok(cmd) = serde_json::from_slice(&line) {
+                        let _ = commands.send((cmd, at));
+                    }
+                    break;
+                }
+                line.extend_from_slice(bytes);
+                let n = bytes.len();
+                reader.consume(n);
+            }
+        }
+    })?;
+    loop_handle.insert_source(received, |event, _, app: &mut DaemonApp| {
+        if let calloop::channel::Event::Msg((cmd, at)) = event {
+            app.open_or_toggle(&cmd.cmd, &cmd.prefix, at);
+        }
+    })?;
     loop_handle.insert_source(
         Generic::new(listener, Interest::READ, CalloopMode::Level),
-        |_, listener, app: &mut DaemonApp| {
-            loop {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let received_at = Instant::now();
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                        let mut line = String::new();
-                        let mut reader = BufReader::new(stream);
-                        if reader.read_line(&mut line).is_ok() {
-                            let trimmed = line.trim();
-                            if !trimmed.is_empty()
-                                && let Ok(cmd) = serde_json::from_str::<DaemonCmd>(trimmed)
-                            {
-                                app.open_or_toggle(&cmd.cmd, &cmd.prefix, received_at);
-                            }
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(_) => break,
-                }
+        move |_, listener, _: &mut DaemonApp| {
+            for _ in 0..32 {
+                let Ok((stream, _)) = listener.accept() else { break };
+                let _ = incoming.try_send((stream, Instant::now()));
             }
             Ok(PostAction::Continue)
         },
@@ -258,6 +290,8 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         scroll_accum: 0.0,
         dragging_level: None,
         worker_tx,
+        preview_tx,
+        previews_in_flight: Default::default(),
         result_rx,
         exit: false,
     };
@@ -270,10 +304,32 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    let mut shell_tick = None::<Instant>;
     let mut dashboard_tick = None::<Instant>;
     let mut hardware_tick = None::<Instant>;
+    let mut files_warmed = false;
+    let mut idle_home = None::<Instant>;
     while !app.exit {
         let now = Instant::now();
+        if !app.state.open {
+            shell_tick = None;
+            idle_home = None;
+        } else if shell_tick.is_none_or(|t| t <= now) {
+            if shell_tick.is_some() { let _ = app.worker_tx.send(AsyncRequest::QsState); }
+            if !files_warmed && app.state.prefs.global_files && !app.state.qs.privacy
+                && app.state.active_prefix.is_empty() && app.state.input.is_empty()
+                && !app.state.show_help && app.state.panel.is_none()
+            {
+                if now.duration_since(*idle_home.get_or_insert(now)) >= Duration::from_secs(1) {
+                    let _ = app.worker_tx.send(AsyncRequest::WarmFiles);
+                    files_warmed = true;
+                }
+            } else {
+                idle_home = None;
+            }
+            if app.state.tick_scan(now) { app.flush_async_requests(); }
+            shell_tick = Some(now + Duration::from_millis(500));
+        }
         if app.state.dashboard() && app.state.open && !app.state.show_help {
             if dashboard_tick.is_none_or(|t| t <= now) {
                 app.state.pending_requests.push(AsyncRequest::DashboardStats);
@@ -281,7 +337,6 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
                 // Opening already queued a hardware probe. Avoid running one for each stats sample.
                 if hardware_tick.is_some_and(|t| t <= now) {
                     app.state.pending_requests.extend([
-                        AsyncRequest::QsState,
                         AsyncRequest::SystemLevels,
                         AsyncRequest::SystemState { epoch: app.state.effects.system_epoch, wifi_epoch: app.state.wifi_epoch },
                     ]);
@@ -299,15 +354,12 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
             .window
             .as_ref()
             .and_then(|w| w.wake)
-            .into_iter().chain(dashboard_tick).min()
+            .into_iter().chain(dashboard_tick).chain(shell_tick).min()
             .map(|t| t.saturating_duration_since(Instant::now()));
         event_loop.dispatch(timeout, &mut app)?;
-        if app
-            .window
-            .as_ref()
-            .and_then(|w| w.wake)
-            .is_some_and(|t| t <= Instant::now())
-        {
+        let frame_due = app.window.as_ref().and_then(|w| w.wake).is_some_and(|t| t <= Instant::now());
+        if frame_due || shell_tick.is_some_and(|t| t <= Instant::now()) {
+            let mut repaint = frame_due;
             // The palette file is published before the switcher finishes updating apps.
             let theme_interval = if app.state.effects.busy(crate::state::effects::Lane::Theme) {
                 Duration::from_millis(50)
@@ -319,13 +371,16 @@ pub fn run_daemon(cfg: AppConfig) -> Result<(), Box<dyn std::error::Error>> {
                 if app.state.theme.reload_if_changed(&app.state.cfg.theme_file) {
                     app.rebuild_preserving_selected();
                     app.mark_content_dirty();
+                    repaint = true;
                 }
             }
-            app.redraw();
+            if repaint { app.redraw(); }
         }
         let _ = conn.flush();
     }
 
-    let _ = fs::remove_file(&cfg.launcher_sock);
+    if fs::symlink_metadata(&cfg.launcher_sock).is_ok_and(|m| m.dev() == bound.dev() && m.ino() == bound.ino()) {
+        let _ = fs::remove_file(&cfg.launcher_sock);
+    }
     Ok(())
 }

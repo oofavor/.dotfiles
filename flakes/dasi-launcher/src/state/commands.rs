@@ -525,22 +525,51 @@ impl LauncherState {
                 list.push((row, format!("{op} vaultwarden bitwarden rbw")));
             }
         }
-        for (name, args) in &self.prefs.commands {
-            if args.first().is_none_or(String::is_empty) { continue; }
-            let mut item = cmd_item("Run", name, "Custom", &args[0], "terminal", false,
+        use crate::preferences::CustomCommand;
+        for (key, command) in &self.prefs.commands {
+            let (id, name, args, icon, words, confirm) = match command {
+                CustomCommand::Legacy(argv) => (key, key, argv, "terminal", key.clone(), false),
+                CustomCommand::Named { id, name, argv, icon, keywords, confirm } =>
+                    (id, name, argv, if icon.is_empty() { "terminal" } else { icon.as_str() }, keywords.join(" "), *confirm),
+            };
+            if id.is_empty() || name.trim().is_empty() || args.first().is_none_or(String::is_empty) { continue; }
+            let verb = if matches!(command, CustomCommand::Legacy(_)) { "Run" } else { "" };
+            let mut item = cmd_item(verb, name, "Custom", "Home Manager", icon, confirm,
                 ItemAction::ExecDetached(args.clone()));
-            item.key = format!("cmd:custom:{name}");
-            list.push((item, name.clone()));
+            item.key = format!("cmd:custom:{id}");
+            list.push((item, words));
         }
         list
     }
 
-    pub(super) fn web_shortcut(&self) -> Option<LauncherItem> {
-        let (key, term) = self.arg().split_once(char::is_whitespace).unwrap_or((self.arg(), ""));
-        let template = self.prefs.web_searches.get(&key.to_lowercase())?;
-        if !template.contains("{query}") && !term.is_empty() { return None; }
-        Some(cmd_item("Open", key, "Web", term, "open_in_browser", false,
-            ItemAction::ExecDetached(self.web_command(template, term))))
+    // Keep arguments and local paths out of preference keys. A partial match
+    // on a template fills the keyword, never sends the search text.
+    pub(super) fn quicklinks(&self, q: &str) -> Vec<(LauncherItem, f64)> {
+        if q.is_empty() || self.qs.privacy { return Vec::new(); }
+        let pq = crate::fuzzy::PreparedQuery::new(q);
+        let (keyword, term) = self.arg().split_once(char::is_whitespace).unwrap_or((self.arg(), ""));
+        let keyword = keyword.to_lowercase();
+        let links = self.prefs.quicklinks.iter().map(|(k, v)| (k, &v.name, &v.destination))
+            .chain(self.prefs.web_searches.iter().filter(|(k, _)| !self.prefs.quicklinks.contains_key(*k))
+                .map(|(k, url)| (k, k, url)));
+        let mut rows = vec![];
+        for (key, name, dest) in links {
+            let exact = keyword == *key;
+            let template = dest.contains("{query}");
+            if exact && !term.is_empty() && !template { continue; }
+            let score = if exact { -80. } else if let Some(s) = pq.score_raw(&[key, name]) { s + 5. } else { continue };
+            let action = if template && (!exact || term.is_empty()) {
+                ItemAction::EnterPrefix(format!("{key} "))
+            } else if dest.starts_with('/') {
+                ItemAction::ExecDetached(vec!["xdg-open".into(), dest.clone()])
+            } else {
+                ItemAction::ExecDetached(self.web_command(dest, term))
+            };
+            let detail = if template && (!exact || term.is_empty()) { format!("{key} <query>") }
+                else if exact && !term.is_empty() { term.to_owned() } else { key.clone() };
+            rows.push((cmd_item("Open", name, "Quicklink", &detail, "open_in_browser", false, action), score));
+        }
+        rows
     }
 
     pub(crate) fn web_command(&self, template: &str, term: &str) -> Vec<String> {
