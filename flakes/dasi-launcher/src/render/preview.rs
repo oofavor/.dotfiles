@@ -10,7 +10,7 @@ use tiny_skia::Pixmap;
 
 use crate::layout::PreviewArea;
 impl Renderer {
-    /// Telescope-style split preview pane on the right side of the body.
+    /// Split preview pane in the resolved body region.
     pub(super) fn draw_preview_pane(
         &mut self,
         pm: &mut Pixmap,
@@ -27,12 +27,44 @@ impl Renderer {
         let area = PreviewArea::new(layout);
 
         match item.kind {
+            ItemKind::App => self.draw_preview_app(pm, state, item, area, scale),
             ItemKind::Scheme => self.draw_preview_scheme(pm, state, item, area, scale),
             ItemKind::Clip => self.draw_preview_clip(pm, state, item, area, scale),
             ItemKind::Sum => self.draw_preview_calc(pm, state, item, area, scale),
             ItemKind::Notice => self.draw_preview_notice(pm, state, item, area, scale),
             ItemKind::File => self.draw_preview_file(pm, state, item, area, scale),
             _ => self.draw_preview_general(pm, state, item, area, scale),
+        }
+    }
+
+    // A desktop entry's command is implementation detail, often a long Nix store path.
+    fn draw_preview_app(
+        &mut self, pm: &mut Pixmap, state: &LauncherView, item: &RowView,
+        area: PreviewArea, scale: f32,
+    ) {
+        let t = state.theme;
+        let font = self.sans_family.clone();
+        let height = area.max_y - area.cy;
+        let cx = area.inner_x + area.inner_w * 0.5;
+        let size = (height * 0.25).clamp(32., 64.);
+        let top = area.cy + ((height - size - 78.) * 0.45).max(0.);
+        if let Some(img) = state.icon(item.app_icon) {
+            blit_image_fit(pm, scale, &img, cx - size * 0.5, top, size, size);
+        } else {
+            self.draw_icon_centered(pm, scale, item.fallback_icon(), size * 0.8, cx, top + size * 0.5, t.accent);
+        }
+        let lines = if height >= 130. { 2 } else { 1 };
+        let y = self.draw_wrapped_lines(pm, scale, &item.display_title(), &font, 17., t.text_strong,
+            area.inner_x, top + size + 12., area.inner_w, lines, true);
+        let detail = item.detail.trim();
+        let subtitle = if detail.is_empty() || detail.eq_ignore_ascii_case(item.name) {
+            item.kind_label()
+        } else {
+            detail
+        };
+        if y + 22. <= area.max_y {
+            self.draw_wrapped_lines(pm, scale, subtitle, &font, 12.5, t.dim,
+                area.inner_x, y + 3., area.inner_w, 1, true);
         }
     }
 

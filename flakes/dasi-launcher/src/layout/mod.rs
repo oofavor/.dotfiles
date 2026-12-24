@@ -1,4 +1,5 @@
 mod interaction;
+use crate::experience::{InputEdge, ActionsPlacement};
 use crate::levels::LevelKind;
 use crate::presentation::{Mode, SheetView};
 pub use interaction::*;
@@ -56,6 +57,7 @@ pub enum HitTarget {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HitMap {
+    pub grid_label: Option<&'static str>,
     pub revision: u64,
     pub sheet_rect: Option<LogicalRect>,
     pub list_rect: Option<LogicalRect>,
@@ -79,7 +81,50 @@ pub enum DisplayEntry {
     Row(usize),
 }
 
+/// Shared visual and input geometry. Only expose complete rows to input.
+#[derive(Clone, Copy)]
+pub struct TileGrid {
+    pub spec: crate::experience::GridSpec,
+    body_y: i32,
+    pub columns: usize,
+    width: f32,
+    height: f32,
+    first: usize,
+    end: usize,
+}
+
+impl TileGrid {
+    pub fn neighbor(self, i: usize, count: usize, dir: Direction) -> usize {
+        let cols = self.columns;
+        match dir {
+            Direction::Up => i.checked_sub(cols).unwrap_or(i),
+            Direction::Down if (i / cols + 1) * cols < count => (i + cols).min(count - 1),
+            Direction::Left if i % cols != 0 => i - 1,
+            Direction::Right if (i + 1) % cols != 0 && i + 1 < count => i + 1,
+            _ => i,
+        }
+    }
+
+    pub fn cells(self) -> impl Iterator<Item = (usize, LogicalRect)> {
+        (self.first..self.end).map(move |i| {
+            let offset = i - self.first;
+            (i, LogicalRect {
+                x: SHADOW_PAD_X as f32 + 12. + (offset % self.columns) as f32 * self.width,
+                y: (SHADOW_PAD_TOP + self.body_y + LIST_TOP_PAD) as f32 + (offset / self.columns) as f32 * self.height,
+                w: self.width, h: self.height,
+            })
+        })
+    }
+}
+
 pub struct SheetLayout {
+    pub top: i32,
+    pub input_y: i32,
+    pub body_y: i32,
+    pub body_h: i32,
+    pub has_footer: bool,
+    pub preview_left: bool,
+    pub grid: Option<TileGrid>,
     pub sheet_w: i32,
     pub sheet_h: i32,
     pub preview_w: i32,
@@ -97,6 +142,41 @@ pub struct SheetLayout {
 }
 
 impl SheetLayout {
+    pub fn list_x(&self) -> i32 {
+        SHADOW_PAD_X + if self.preview_left { self.preview_w } else { 0 }
+    }
+
+    pub fn preview_rect(&self) -> LogicalRect {
+        LogicalRect {
+            x: (SHADOW_PAD_X + if self.preview_left { 0 } else { self.list_w() }) as f32,
+            y: (SHADOW_PAD_TOP + self.body_y) as f32,
+            w: self.preview_w as f32,
+            h: self.body_h as f32,
+        }
+    }
+
+    pub fn inline_actions(&self) -> Option<LogicalRect> {
+        (!self.has_footer).then_some(LogicalRect {
+            x: (SHADOW_PAD_X + self.sheet_w - 48) as f32,
+            y: (SHADOW_PAD_TOP + self.input_y + INPUT_H / 2 - 16) as f32,
+            w: 32., h: 32.,
+        })
+    }
+
+    /// The password eye and clear button occupy the same slot. Reserve room
+    /// for the inline menu only when the current result actually has actions.
+    pub fn input_controls(&self, has_actions: bool) -> (Option<LogicalRect>, LogicalRect) {
+        let actions = self.inline_actions().filter(|_| has_actions);
+        let right = actions.map_or((SHADOW_PAD_X + self.sheet_w - 16) as f32, |r| r.x - 8.);
+        let trailing = LogicalRect {
+            x: right - 26.,
+            y: (SHADOW_PAD_TOP + self.input_y + INPUT_H / 2 - 13) as f32,
+            w: 26.,
+            h: 26.,
+        };
+        (actions, trailing)
+    }
+
     pub fn panel_capacity(&self) -> usize {
         ((self.footer_y - INPUT_H - 96) / 30).clamp(1, 7) as usize
     }
@@ -114,7 +194,7 @@ impl SheetLayout {
     }
 
     pub fn row_y(&self, index: usize, row_h: f32) -> Option<f32> {
-        let mut y = (SHADOW_PAD_TOP + INPUT_H + 1 + LIST_TOP_PAD) as f32 + self.content_offset;
+        let mut y = (SHADOW_PAD_TOP + self.body_y + LIST_TOP_PAD) as f32 + self.content_offset;
         for entry in &self.entries {
             y += match entry {
                 DisplayEntry::Header { is_first: true, .. } => FIRST_HEADER_H as f32,
@@ -134,7 +214,7 @@ pub fn sheet_top(bar_offset: i32, height: i32) -> i32 {
     (bar_offset + 24).max((height as f32 * 0.16).round() as i32)
 }
 
-fn body_height(state: &SheetView, screen_h: i32, preview_w: i32) -> i32 {
+fn body_height(state: &SheetView, available: i32, preview_w: i32) -> i32 {
     if state.prompt {
         return if state.wifi_error { 48 } else { 0 };
     }
@@ -168,8 +248,10 @@ fn body_height(state: &SheetView, screen_h: i32, preview_w: i32) -> i32 {
         // 376px body -> 492px sheet height shared identically by Search, Commands, and Dashboard.
         LIST_TOP_PAD + 26 + 8 * 42 + LIST_BOTTOM_PAD
     };
-    (screen_h - sheet_top(state.bar_offset, screen_h) - INPUT_H - FOOTER_H - 2 - 20)
-        .clamp(140, max_body)
+    let max_body = max_body.min(state.spec.body_limit.unwrap_or(max_body));
+    available
+        // Compact control pickers can be shorter than the usual minimum.
+        .clamp(140.min(max_body), max_body)
 }
 
 pub fn compute_layout(state: &SheetView, screen_w: i32, screen_h: i32) -> SheetLayout {
@@ -184,7 +266,7 @@ pub fn layout_at(
 ) -> SheetLayout {
     let preview = state.preview_visible && !state.show_help;
     // Give clipboard media more room, retaining enough list width for dimensions.
-    let sheet_w = (screen_w - 32).clamp(320, 760);
+    let sheet_w = (screen_w - 32).clamp(320, state.spec.max_width);
     let preview_w = if preview && sheet_w >= MIN_PREVIEW_WIDTH {
         if state.mode == Mode::Clip {
             ((sheet_w as f32 * 0.62).round() as i32).min(sheet_w - 252)
@@ -194,8 +276,50 @@ pub fn layout_at(
     } else {
         0
     };
-    let body_h = body_height(state, screen_h, preview_w);
+    let has_footer = matches!(state.spec.actions, ActionsPlacement::Footer);
+    let footer_h = if has_footer { FOOTER_H } else { 0 };
+    let min_top = if state.spec.centered { state.bar_offset + 16 } else { sheet_top(state.bar_offset, screen_h) };
+    let body_h = body_height(state, screen_h - min_top - INPUT_H - footer_h - 22, preview_w);
+    let body_span = if body_h == 0 { 0 } else { body_h + 2 };
+    let (input_y, body_y) = match state.spec.input {
+        InputEdge::Top => (0, INPUT_H + 1),
+        InputEdge::Bottom => (body_span, 1),
+    };
+    let footer_y = INPUT_H + body_span;
+    let sheet_h = footer_y + footer_h;
+    let top = if state.spec.centered { min_top.max((screen_h - sheet_h) / 2) } else { min_top };
+    let preview_left = state.spec.preview_left;
     let avail = (body_h - LIST_TOP_PAD - LIST_BOTTOM_PAD).max(0) as f32;
+    if let Some(spec) = state.grid
+        && !state.show_help && !state.prompt && !state.items.is_empty()
+        // Passive feedback (e.g. Calculating…) belongs in the list, not a clickable tile.
+        && !(state.items.len() == 1 && state.items.at(0).kind == crate::presentation::ItemKind::Hint)
+        && (preview_w == 0 || !spec.list_on_preview)
+    {
+        let count = state.items.len();
+        let columns = ((sheet_w - 24) / i32::from(spec.min_width)).max(1) as usize;
+        let rows = ((avail / f32::from(spec.min_height)) as usize).max(1);
+        let height = avail / rows as f32;
+        let max_start = count.div_ceil(columns).saturating_sub(rows);
+        let target = state.selected.min(count - 1) / columns;
+        let old = state.viewport_y.unwrap_or_default();
+        let start = if let Some(y) = pixels {
+            (y / height).round() as usize
+        } else {
+            ((old / height).round() as usize).clamp((target + 1).saturating_sub(rows), target)
+        }.min(max_start);
+        let first = start * columns;
+        let end = (first + columns * rows).min(count);
+        return SheetLayout {
+            top, input_y, body_y, body_h, has_footer, preview_left,
+            grid: Some(TileGrid { spec, body_y, columns, width: (sheet_w - 24) as f32 / columns as f32, height, first, end }),
+            sheet_w, sheet_h, preview_w: 0, surface_w: sheet_w + 2 * SHADOW_PAD_X,
+            surface_h: sheet_h + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM,
+            max_rows: rows * columns, visible_rows: end - first, first_full: first,
+            scroll_y: start as f32 * height, scroll_limit: max_start as f32 * height,
+            content_offset: 0., sticky_header: None, entries: Vec::new(), footer_y,
+        };
+    }
     let row_h = state.active_row_height as f32;
     let header_height = |i: usize| if i == 0 { FIRST_HEADER_H } else { SUB_HEADER_H } as f32;
     // Keep headings in the document so their positions determine the handoff.
@@ -295,14 +419,9 @@ pub fn layout_at(
             entries.push(DisplayEntry::Row(i));
         }
     }
-    let footer_y = if body_h == 0 {
-        INPUT_H
-    } else {
-        INPUT_H + 1 + body_h + 1
-    };
-    let sheet_h = footer_y + FOOTER_H;
-
     SheetLayout {
+        top, input_y, body_y, body_h, has_footer, preview_left,
+        grid: None,
         sheet_w,
         sheet_h,
         preview_w,
@@ -332,10 +451,7 @@ pub(super) struct PreviewArea {
 
 impl PreviewArea {
     pub(super) fn new(layout: &SheetLayout) -> Self {
-        let px = SHADOW_PAD_X as f32 + layout.list_w() as f32;
-        let py = SHADOW_PAD_TOP as f32 + (INPUT_H + 1) as f32;
-        let pw = layout.preview_w as f32;
-        let ph = (layout.footer_y - INPUT_H - 2) as f32;
+        let LogicalRect { x: px, y: py, w: pw, h: ph } = layout.preview_rect();
         let pad = 14.0;
         let inner_x = px + pad;
         let inner_w = (pw - pad * 2.0).max(40.0);

@@ -1,16 +1,18 @@
 use crate::layout::{Direction, HitTarget};
 use crate::controller::{dispatch, move_dashboard};
-use super::{DaemonApp, RepeatKey};
+use super::DaemonApp;
 use crate::state::Mode;
-use calloop::timer::{TimeoutAction, Timer};
-use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym, RepeatInfo};
-use std::time::Duration;
+use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use super::shortcuts::{Navigation, navigation};
 
 impl DaemonApp {
     pub(super) fn handle_key_action(&mut self, keysym: Keysym, utf8: Option<&str>) {
-        if !self.state.open || matches!(keysym, Keysym::Tab | Keysym::ISO_Left_Tab) {
+        // Wayland delivers modifiers separately. Do not spend a full frame painting
+        // an unchanged sheet (or clear hover/scroll) before the actual shortcut.
+        if !self.state.open || keysym.is_modifier_key()
+            || matches!(keysym, Keysym::Tab | Keysym::ISO_Left_Tab)
+        {
             return;
         }
         let ctrl = self.modifiers.ctrl;
@@ -56,10 +58,13 @@ impl DaemonApp {
         self.dragging_level = None;
         self.state.hovered_row = None;
         self.state.effects.interact();
+        let in_panel = self.state.panel.is_some();
         self.dispatch_key(keysym, utf8, max_rows);
         self.flush_async_requests();
         if !self.state.open {
             self.close_window();
+        } else if in_panel && self.state.panel.is_some() && !self.state.show_help {
+            self.redraw_panel();
         } else {
             self.mark_content_dirty();
             self.redraw();
@@ -78,6 +83,10 @@ impl DaemonApp {
             return;
         }
         if self.state.pending_network.is_none() && self.state.panel.is_none() && !self.state.show_help {
+            if keysym == Keysym::F5 && !ctrl && !alt && !shift {
+                self.state.rescan();
+                return;
+            }
             // Direct keyboard mode switching: Alt+1 Search, Alt+2 Commands, Alt+3 Dashboard.
             if alt && !ctrl {
                 match cmd_key {
@@ -278,12 +287,30 @@ impl DaemonApp {
         let ctrl = self.modifiers.ctrl;
         let shift = self.modifiers.shift;
         let alt = self.modifiers.alt;
+        if !alt && !self.state.items.is_empty()
+            && let Some(grid) = self.window.as_ref().and_then(|w| w.last_layout.as_ref()).and_then(|l| l.grid)
+            && self.state.screen_policy().grid.is_some()
+        {
+            let direction = match keysym {
+                Keysym::Up => Some(Direction::Up),
+                Keysym::Down => Some(Direction::Down),
+                Keysym::Left => Some(Direction::Left),
+                Keysym::Right => Some(Direction::Right),
+                _ => None,
+            };
+            if let Some(dir) = direction {
+                let i = self.state.selected;
+                let next = grid.neighbor(i, self.state.items.len(), dir);
+                self.state.page_selection(next as isize - i as isize, max_rows);
+                return;
+            }
+        }
         match keysym {
             Keysym::Return | Keysym::KP_Enter => {
                 let confirm = self.state.armed == "Delete";
                 dispatch(&mut self.state, HitTarget::ActivateSelected, confirm, None);
             }
-            Keysym::Up | Keysym::Down if alt && self.state.mode() == Mode::Files && self.state.preview_visible() => {
+            Keysym::Up | Keysym::Down if alt && self.state.visible_file_path().is_some() => {
                 self.scroll_preview(if keysym == Keysym::Up { -1 } else { 1 });
             }
             Keysym::Up => {
@@ -370,9 +397,9 @@ impl DaemonApp {
             Keysym::C if ctrl && shift && !alt && self.state.pending_network.is_none() => {
                 self.state.copy_selected_quick();
             }
-            Keysym::v | Keysym::h if alt && !ctrl => {
+            Keysym::v if alt && !ctrl && !shift => {
                 if self.state.pending_network.is_some() {
-                    self.state.show_password = !self.state.show_password;
+                    self.state.show_password = !self.state.qs.privacy && !self.state.show_password;
                 }
             }
             Keysym::space if ctrl && !alt && self.state.mode() == Mode::Clip => self.state.mark_clip(),
@@ -411,55 +438,7 @@ impl DaemonApp {
         }
     }
 
-    pub(super) fn start_repeat(&mut self, event: KeyEvent) {
-        let RepeatInfo::Repeat { rate, delay } = self.repeat_info else {
-            return;
-        };
-        let rate_hz = rate.get().max(1) as u64;
-        let interval = Duration::from_micros(1_000_000 / rate_hz);
-        let initial = Duration::from_millis(delay as u64);
-        let KeyEvent {
-            raw_code,
-            keysym,
-            utf8,
-            ..
-        } = event;
 
-        let dashboard = self.state.dashboard();
-        if dashboard && keysym == Keysym::space { return; }
-        let help = self.state.show_help;
-        let in_panel = self.state.panel.is_some();
-        let password = self.state.pending_network.is_some();
-        let mode = self.state.mode();
-        let ctrl = self.modifiers.ctrl;
-        let alt = self.modifiers.alt;
-        if let Ok(token) = self.loop_handle.insert_source(
-            Timer::from_duration(initial),
-            move |_, _, app: &mut DaemonApp| {
-                if !app.state.open
-                    || app.state.dashboard() != dashboard
-                    || app.state.show_help != help
-                    || app.state.panel.is_some() != in_panel
-                    || app.state.pending_network.is_some() != password
-                    || app.state.mode() != mode
-                    || app.modifiers.ctrl != ctrl
-                    || app.modifiers.alt != alt
-                {
-                    return TimeoutAction::Drop;
-                }
-                app.handle_key_action(keysym, utf8.as_deref());
-                TimeoutAction::ToDuration(interval)
-            },
-        ) {
-            self.repeat_key = Some(RepeatKey { raw_code, token });
-        }
-    }
-
-    pub(super) fn cancel_repeat(&mut self) {
-        if let Some(rep) = self.repeat_key.take() {
-            self.loop_handle.remove(rep.token);
-        }
-    }
 }
 
 pub(super) fn normalize_command_keysym(ks: Keysym) -> Keysym {
@@ -532,23 +511,8 @@ fn closes_launcher(key: Keysym, ctrl: bool, alt: bool, shift: bool) -> bool {
 
 pub(super) fn is_repeatable(ks: Keysym, before: Mode, after: Mode) -> bool {
     // A prefix that opened a mode has already been consumed.
-    before == after
-        && !matches!(
-            ks,
-            Keysym::Escape
-                | Keysym::Tab
-                | Keysym::ISO_Left_Tab
-                | Keysym::Return
-                | Keysym::KP_Enter
-                | Keysym::Shift_L
-                | Keysym::Shift_R
-                | Keysym::Control_L
-                | Keysym::Control_R
-                | Keysym::Alt_L
-                | Keysym::Alt_R
-                | Keysym::Super_L
-                | Keysym::Super_R
-        )
+    before == after && !ks.is_modifier_key()
+        && !matches!(ks, Keysym::F5 | Keysym::Escape | Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Return | Keysym::KP_Enter)
 }
 
 #[cfg(test)]
@@ -582,8 +546,10 @@ mod tests {
 
     #[test]
     fn mode_prefix_is_consumed_once() {
+        assert!(!is_repeatable(Keysym::Control_L, Mode::Search, Mode::Search));
         assert!(!is_repeatable(Keysym::question, Mode::Search, Mode::Files));
         assert!(!is_repeatable(Keysym::at, Mode::Search, Mode::Controls));
+        assert!(!is_repeatable(Keysym::F5, Mode::Controls, Mode::Controls));
         assert!(!is_repeatable(Keysym::Tab, Mode::Controls, Mode::Controls));
         assert!(!is_repeatable(Keysym::ISO_Left_Tab, Mode::Controls, Mode::Controls));
         assert!(is_repeatable(Keysym::at, Mode::Note, Mode::Note));

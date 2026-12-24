@@ -193,6 +193,7 @@ pub struct Renderer {
     wrap_gen: u64,
     chrome_cache: Vec<(ChromeKey, Pixmap)>,
     scratch: Option<Pixmap>,
+    panel_backdrop: Option<Pixmap>,
     caret_backup: Option<CaretBackup>,
     sans_family: String,
     mono_code_family: String,
@@ -345,6 +346,7 @@ impl Renderer {
             wrap_gen: 0,
             chrome_cache: Vec::with_capacity(4),
             scratch: None,
+            panel_backdrop: None,
             caret_backup: None,
             sans_family,
             mono_code_family,
@@ -587,7 +589,30 @@ impl Renderer {
         scale: f32,
         frame: &crate::motion::Frame,
     ) -> &Pixmap {
-        let footer = layout::footer(state, layout, frame, &mut TextMetrics(self, scale));
+        let footer = layout::footer(state, layout, &mut TextMetrics(self, scale));
+        self.paint(state, layout, scale, frame, footer)
+    }
+
+    pub fn clear_panel_backdrop(&mut self) {
+        self.panel_backdrop = None;
+    }
+
+    // Only the foreground changed. Always lay out and paint the current footer,
+    // including confirmation, empty filter and nested menu states.
+    pub fn paint_panel_update(
+        &mut self, state: &LauncherView, layout: &SheetLayout, scale: f32,
+        frame: &crate::motion::Frame, footer: layout::Footer,
+    ) -> &Pixmap {
+        if state.panel.is_some() && self.has_scratch_matching(layout, scale)
+            && let Some(base) = &self.panel_backdrop
+            && self.scratch.as_ref().is_some_and(|pm| pm.width() == base.width() && pm.height() == base.height())
+        {
+            let mut pm = self.scratch.take().unwrap();
+            pm.data_mut().copy_from_slice(base.data());
+            self.caret_backup = None;
+            self.draw_footer(&mut pm, state, layout, scale, frame, footer);
+            return self.scratch.insert(pm);
+        }
         self.paint(state, layout, scale, frame, footer)
     }
 
@@ -620,10 +645,10 @@ impl Renderer {
         let sw = layout.sheet_w as f32;
         let t = state.theme;
         if layout.preview_w > 0 {
-            let fy = oy + layout.footer_y as f32;
-            let split_x = ox + layout.list_w() as f32;
-            let body_top = oy + (INPUT_H + 1) as f32;
-            let body_h = (fy - 1.0 - body_top).max(0.0);
+            let preview = layout.preview_rect();
+            let split_x = if layout.preview_left { preview.x + preview.w } else { preview.x };
+            let body_top = preview.y;
+            let body_h = preview.h;
             let input_div = t.hairline;
             let recess = if t.is_light {
                 t.bg_alt.alpha(0.45)
@@ -633,7 +658,7 @@ impl Renderer {
             fill_rect(
                 &mut pixmap,
                 scale,
-                split_x + 1.0,
+                preview.x + 1.0,
                 body_top,
                 (layout.preview_w as f32 - 2.0).max(0.0),
                 body_h,
@@ -654,7 +679,7 @@ impl Renderer {
             &mut pixmap,
             scale,
             ox + 1.0,
-            oy + INPUT_H as f32,
+            oy + if layout.input_y == 0 { INPUT_H } else { layout.input_y - 1 } as f32,
             sw - 2.0,
             1.0,
             t.fg.alpha(if t.is_light { 0.08 } else { 0.07 }),
@@ -666,7 +691,19 @@ impl Renderer {
         } else {
             self.draw_body(&mut pixmap, state, layout, scale, frame);
         }
-        self.draw_footer(&mut pixmap, state, layout, scale, frame, footer);
+        if state.panel.is_some() && layout.has_footer {
+            Self::dim_panel_backdrop(&mut pixmap, state.theme, layout, scale);
+            if let Some(base) = self.panel_backdrop.as_mut().filter(|pm| pm.width() == pixmap.width() && pm.height() == pixmap.height()) {
+                base.data_mut().copy_from_slice(pixmap.data());
+            } else {
+                self.panel_backdrop = Some(pixmap.clone());
+            }
+        } else {
+            self.clear_panel_backdrop();
+        }
+        if layout.has_footer {
+            self.draw_footer(&mut pixmap, state, layout, scale, frame, footer);
+        }
 
         self.scratch.insert(pixmap)
     }

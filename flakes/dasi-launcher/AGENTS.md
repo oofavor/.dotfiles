@@ -19,6 +19,9 @@ never dispatch effects or update selection from a drawing helper.
 - `src/layout/`: `mod.rs` owns sheet, viewport, preview and file geometry. `interaction.rs` owns
   target order and clipping, dashboard grid and focus, menus and footer fitting. `Metrics` takes
   text measurements without requiring a pixel buffer. AccessKit and pointer input share `HitMap`.
+- `src/files/` owns native file traversal (`walker.rs`) and the file-only Nucleo
+  scorer (`matcher.rs`). `src/wayland/files.rs` schedules matching and refreshes.
+  Keep filenames in memory and guard replies by epoch. See `SEARCH.md` for benchmarks.
 - `src/assets.rs`: decoded image data and SVG/PNG rasterization, shared by apps and previews.
 - `src/traces.rs` replays synthetic events, including zero/one/repeated paints. `src/architecture.rs`
   guards dependency direction. Run both ordinary tests and the `render-test` executable.

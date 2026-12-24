@@ -2,7 +2,7 @@ use crate::presentation::DecodedImage;
 use crate::config::Rgba;
 use crate::presentation::{ItemKind, RowView};
 #[cfg(feature="render-test")]
-use crate::{layout::{SHADOW_PAD_TOP, SHADOW_PAD_X, compute_layout, sheet_top}, presentation::LauncherView, render::Renderer};
+use crate::{layout::{SHADOW_PAD_TOP, SHADOW_PAD_X, compute_layout}, presentation::LauncherView, render::Renderer};
 use tiny_skia::{
     FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, PixmapRef, Stroke,
     Transform,
@@ -1034,7 +1034,7 @@ pub fn render_full_preview(
 
     let layout = compute_layout(&state.sheet, width, height);
     let sheet_pm = renderer.render_sheet(state, &layout, scale);
-    let top_y = sheet_top(state.sheet.bar_offset, height);
+    let top_y = layout.top;
     let sheet_x = (width - layout.sheet_w) / 2 - SHADOW_PAD_X;
     let sheet_y = top_y - SHADOW_PAD_TOP;
 

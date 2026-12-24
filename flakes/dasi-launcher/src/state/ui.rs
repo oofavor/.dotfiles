@@ -109,11 +109,27 @@ impl LauncherState {
     }
 
     pub fn primary_action_label(&self) -> String {
-        if self.items.get(self.selected).is_some_and(|i| self.effects.blocks(&i.action)) { return String::new(); }
+        // Keep the footer in place while the shell acknowledges a switch. Activation
+        // still checks effects.blocks, so a second press cannot toggle it twice.
+        if let Some(item) = self.items.get(self.selected) {
+            let enabled = match &item.action {
+                ItemAction::QsCall { target: "toggles", func: "caffeine", .. } => Some(self.qs.toggles.caffeine),
+                ItemAction::QsCall { target: "toggles", func: "nightLight", .. } => Some(self.qs.toggles.night_light),
+                ItemAction::QsCall { target: "notifications", func: "toggleDnd", .. } => Some(self.qs.toggles.dnd),
+                _ => None,
+            };
+            if let Some(on) = enabled && self.armed.is_empty() && self.pending_network.is_none() {
+                return if on { "Turn off" } else { "Turn on" }.into();
+            }
+            if self.effects.blocks(&item.action) { return String::new(); }
+        }
         if self.pending_network.is_some() {
             return "Connect".into();
         }
         if !self.armed.is_empty() {
+            if let Some(item) = self.items.get(self.selected).filter(|i| i.confirm) {
+                return format!("Confirm {}", item.display_title());
+            }
             return format!("Confirm {}", self.armed);
         }
         if self.inbox() && self.action_notice.is_some() {
@@ -135,6 +151,10 @@ impl LauncherState {
         match item.kind {
             ItemKind::App => "Open".into(),
             ItemKind::Window => "Focus".into(),
+            ItemKind::Command if matches!(item.action, ItemAction::None) => String::new(),
+            ItemKind::Command if item.key == "files:more" => "Show more files".into(),
+            ItemKind::Command if matches!(item.action, ItemAction::Snippet(_)) => "Copy snippet".into(),
+            ItemKind::Command if matches!(item.action, ItemAction::EnterPrefix(_)) => "Enter query".into(),
             ItemKind::Command if matches!(item.action, ItemAction::WebSearch(_)) => "Search".into(),
             ItemKind::Command if item.verb == "Open" || item.key.starts_with("vault:") => item.verb.clone(),
             ItemKind::Command => "Run command".into(),
@@ -228,8 +248,8 @@ impl LauncherState {
             Mode::Run => "Run a shell command…".into(),
             Mode::Note => format!("Append a note to {}…", self.cfg.note_name()),
             Mode::Emoji => "Search symbols & emoji…".into(),
-            Mode::Clip => "Filter clipboard history…".into(),
-            Mode::Files => "Search files by name or path…".into(),
+            Mode::Clip => "Filter history or try type:links…".into(),
+            Mode::Files => self.file_warning.unwrap_or("Search files by name or path…").into(),
             Mode::Controls => "Filter controls and commands…".into(),
         }
     }
@@ -303,6 +323,12 @@ impl LauncherState {
         if !self.armed.is_empty() { return String::new(); }
         if self.pending_network.is_some() { return "Alt+V  Show / hide".into(); }
         if let Some(status) = self.effects.status() { return status; }
+        if self.mode() == Mode::Emoji && let Some(item) = self.items.get(self.selected) {
+            return item.name.clone();
+        }
+        if self.mode() == Mode::Files && !self.qs.privacy && let Some(message) = self.file_warning {
+            return message.into();
+        }
         if self.dashboard() {
             return match self.selected {
                 0 if self.sys.wifi.available => "Space  Toggle Wi-Fi · ↑↓ / ←→  Move",
@@ -313,6 +339,14 @@ impl LauncherState {
                 _ => "↑↓ / ←→  Move",
             }.into();
         }
+        if !self.qs.privacy && ((self.mode() == Mode::Files && self.file_worker && !self.loading_files)
+            || (self.mode() == Mode::Controls && matches!(self.locked_section.as_str(), "ssh" | "tmux")))
+        {
+            return "F5  Refresh".into();
+        }
+        if self.can_rescan() {
+            return if self.scan_failed { "F5  Retry scan" } else { "F5  Rescan" }.into();
+        }
         if self.undo_hidden.is_some() && !self.qs.privacy { return "Ctrl+Z  Undo hide".into(); }
         if self.mode() == Mode::Clip && !self.marked_clips.is_empty() && !self.qs.privacy {
             return format!("Ctrl+Y  Copy {} marked", self.marked_clips.len());
@@ -320,7 +354,7 @@ impl LauncherState {
         let Some(item) = self.items.get(self.selected) else { return String::new() };
         match &item.action {
             ItemAction::None if self.locked_section == "wifi" && self.locked_action == "connect" => {
-                "Esc  Back".into()
+                "Ctrl+H  Back".into()
             }
             ItemAction::AdjustLevel { .. } if self.input.is_empty() => "←→  Adjust".into(),
             ItemAction::AdjustLevel { .. } => "Alt+←→  Adjust".into(),
@@ -357,18 +391,38 @@ impl LauncherState {
         if self.inbox() && self.arg().eq_ignore_ascii_case("unread") {
             return "No unread notifications.".into();
         }
+        if self.qs.privacy && matches!(self.locked_section.as_str(), "wifi" | "bluetooth" | "ssh") {
+            return "Hidden for privacy.".into();
+        }
+        if self.locked_section == "power" && self.sys.power.modes.is_empty() {
+            return "Power profiles unavailable.".into();
+        }
+        if self.scan_failed { return "Scan failed. Press F5 to retry.".into(); }
         if self.scanning_wifi && self.sys.wifi.networks.is_empty() {
             return "Scanning for nearby Wi-Fi networks…".into();
         }
         if self.discovering_bt {
             return "Searching for nearby Bluetooth devices…".into();
         }
+        if self.arg().is_empty() && self.locked_section == "bluetooth" && self.locked_action == "pair" {
+            return "No nearby unpaired devices found.".into();
+        }
+        if self.arg().is_empty() && self.locked_section == "wifi" && self.locked_action == "connect" {
+            return "No Wi-Fi networks found.".into();
+        }
         if self.mode() == Mode::Clip && self.qs.privacy {
             return "Clipboard history is hidden while screen sharing.".into();
         }
+        if self.mode() == Mode::Files {
+            if self.qs.privacy { return "File search is hidden while screen sharing.".into(); }
+            if let Some(warning) = self.file_warning { return warning.into(); }
+        }
+        if self.mode() == Mode::Search && self.loading_files && !self.qs.privacy {
+            return "Searching files…".into();
+        }
         if self.is_loading() {
             return if self.mode() == Mode::Files {
-                "Indexing files…".into()
+                "Searching files…".into()
             } else {
                 "Loading…".into()
             };
@@ -380,7 +434,7 @@ impl LauncherState {
             Mode::Search => "Search for an app, a control or the dashboard.".into(),
             Mode::Windows => "No other open windows.".into(),
             Mode::Clip => "Clipboard history is empty.".into(),
-            Mode::Files => "No files found in home directory.".into(),
+            Mode::Files => "No files found. Check your file roots and exclusions.".into(),
             Mode::Run => {
                 "Type a command. Enter runs it in Ghostty. Use Ctrl+O to run it in the background.".into()
             }
@@ -425,21 +479,26 @@ impl LauncherState {
     }
 
     pub fn toggle_preview(&mut self) {
-        if self.pending_network.is_some() {
-            return;
+        if !self.can_preview() { return; }
+        let mode = self.mode();
+        let show = !self.preview_visible();
+        if !show { self.keep_search_preview = false; }
+        if show && self.auto_preview_mode() {
+            self.preview_modes.remove(&mode);
+        } else {
+            self.preview_modes.insert(mode, show);
         }
-        let next = !self.preview_visible();
-        self.preview_override = Some(next);
-        if next && self.mode() == Mode::Files {
-            self.file_previews.retain(|_, content| {
-                !matches!(content, crate::sources::FilePreviewContent::Unavailable)
-            });
+        if let Some(path) = self.visible_file_path()
+            && matches!(self.file_previews.get(path), Some(crate::sources::FilePreviewContent::Unavailable))
+        {
+            let path = path.to_owned();
+            self.file_previews.remove(&path);
         }
-        self.queue_selected_file_preview();
     }
 
     pub fn context_path(&self) -> Vec<String> {
         if let Some(ref net) = self.pending_network {
+            if self.qs.privacy { return vec!["@".into(), "wi-fi".into()]; }
             return vec!["@".into(), "wi-fi".into(), net.clone()];
         }
         if let Some(ref n) = self.action_notice {
@@ -472,7 +531,7 @@ impl LauncherState {
             .min(self.help_bindings().len().saturating_sub(1));
     }
 
-    pub fn help_bindings(&self) -> Vec<(&'static str, &'static str, &'static str)> {
+    pub fn help_bindings(&self) -> Vec<(&'static str, &str, &str)> {
         let q = self.help_query.to_lowercase();
         if self.dashboard() {
             return [
@@ -491,13 +550,15 @@ impl LauncherState {
                 q.split_whitespace().all(|word| text.contains(word))
             }).collect();
         }
-        let mut bindings = [
+        let mut bindings = vec![
             ("Navigation", "↑ / ↓", "Move selection"),
             ("Navigation", "Ctrl+J / Ctrl+K", "Move selection (Vim)"),
+            ("Navigation", "Ctrl+N / Ctrl+P", "Next / previous result"),
+            ("Navigation", "Ctrl+C", "Close launcher immediately"),
             ("Navigation", "Ctrl+D / Ctrl+U", "Half page down or up"),
             ("Navigation", "Ctrl+H", "Step back one level"),
             ("Navigation", super::shortcuts::HISTORY, "Jump back in history"),
-            ("Navigation", "Esc", "Step back, disarm or close"),
+            ("Navigation", "Esc", "Dismiss overlay, cancel or close"),
             ("Modes", "Alt+1 / Alt+2 / Alt+3", "Search, Controls, Dashboard"),
             ("Query prefixes (at start)", "@", "Controls (@w, @bt, @p)"),
             ("Query prefixes (at start)", "#", "Dashboard"),
@@ -511,6 +572,7 @@ impl LauncherState {
             ("Controls & files", "Alt+← / Alt+→", "Adjust volume or brightness"),
             ("Actions", "↵ / Ctrl+L", "Open selection (2× for power)"),
             ("Actions", super::shortcuts::ACTIONS, "Contextual actions"),
+            ("Actions", "Alt+Enter", "Contextual actions"),
             ("Actions", "Ctrl+Y", "Copy selection"),
             ("Actions", "Alt+P", "Toggle preview"),
             ("Actions", "Alt+V", "Show or hide password"),
@@ -520,17 +582,35 @@ impl LauncherState {
             ("Editing", "Ctrl+R", "Recent searches"),
             ("Editing", "Ctrl+Z / Alt+H", "Undo or restore hidden"),
             ("Dashboard", "↑↓ / ←→", "Move across tiles"),
+            ("Controls & files", "F5", "Refresh files, SSH hosts or tmux sessions"),
+            ("Connectivity", "F5", "Rescan Wi-Fi networks or nearby Bluetooth devices"),
             ("Dashboard", "Space", "Toggle switch or mute"),
             ("Dashboard", "← / →", "Adjust focused slider"),
             ("Clipboard", "Ctrl+Space", "Mark clipboard text"),
+            ("Clipboard", "type:", "all, text, links, images, colors, code"),
+            ("Emoji", "←↑↓→", "Move between symbols"),
             ("Clipboard", super::shortcuts::ACTIONS, "Delete clipboard entry"),
             ("Notifications", super::shortcuts::ACTIONS, "Open notice actions"),
             ("Notifications", "Del", "Dismiss notification"),
         ];
+        bindings.extend(self.prefs.compositor_keys.iter().map(|(key, name)| ("Niri", key.as_str(), name.as_str())));
+        if !self.qs.privacy {
+            for (group, aliases) in [("Home Manager aliases", &self.prefs.managed), ("Local aliases", &self.prefs.aliases)] {
+                let offset = bindings.len();
+                for (key, id) in aliases {
+                    if self.prefs.alias(key) == Some(id) && !self.prefs.hidden.contains(id) {
+                        bindings.push((group, key.as_str(), id.as_str()));
+                    }
+                }
+                bindings[offset..].sort_by_key(|row| row.1);
+            }
+        }
         let current = match self.mode() {
             Mode::Clip => "Clipboard",
+            Mode::Emoji => "Emoji",
             Mode::Files => "Controls & files",
             _ if self.inbox() => "Notifications",
+            _ if matches!(self.locked_section.as_str(), "wifi" | "bluetooth") => "Connectivity",
             _ if matches!(self.locked_section.as_str(), "audio" | "display") => "Controls & files",
             _ => "",
         };

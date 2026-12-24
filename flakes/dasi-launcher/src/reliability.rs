@@ -45,7 +45,7 @@ fn repeated_sessions(s: &mut LauncherState) {
         assert_eq!((s.selected, s.scroll_offset), (1, 1));
         s.mark_clip();
         s.toggle_preview();
-        assert_eq!(s.preview_override, Some(false));
+        assert_eq!(s.preview_modes.get(&s.mode()).copied(), Some(false));
         match cycle % 3 {
             0 => {
                 s.toggle_panel();
@@ -70,7 +70,7 @@ fn repeated_sessions(s: &mut LauncherState) {
         assert!(s.pending_network.is_none() && s.password.is_empty());
         assert!(s.password_cursor == 0 && !s.show_password && !s.wifi_error);
         assert!(s.clip_entries.is_empty() && s.marked_clips.is_empty());
-        assert!(s.preview_override.is_none() && s.nav_history.is_empty());
+        assert!(s.preview_modes.is_empty() && s.nav_history.is_empty());
         assert!(s.input.is_empty() && s.cursor == 0 && s.current_prefix_sig().is_empty());
         s.pending_requests.clear();
     }
@@ -86,6 +86,10 @@ fn clipboard_privacy(s: &mut LauncherState) {
     s.rebuild_items();
     s.mark_clip();
     assert_eq!(s.marked_clips, ["7"]);
+    let wide = crate::layout::compute_layout(&SheetView::new(s), 1280, 900);
+    // Two frames of the same viewport must schedule just one thumbnail.
+    s.queue_thumbnails(wide.visible_rows);
+    s.queue_thumbnails(wide.visible_rows);
     assert_eq!(
         s.pending_requests
             .iter()
@@ -96,7 +100,6 @@ fn clipboard_privacy(s: &mut LauncherState) {
         1
     );
     assert_eq!(s.items[1].name, "Image (2×2)");
-    let wide = crate::layout::compute_layout(&SheetView::new(s), 1280, 900);
     assert!(wide.preview_w > wide.list_w());
     assert_eq!(crate::layout::compute_layout(&SheetView::new(s), 560, 900).preview_w, 0);
     s.selected = 1;

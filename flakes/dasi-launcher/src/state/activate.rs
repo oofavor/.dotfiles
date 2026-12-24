@@ -154,7 +154,7 @@ impl LauncherState {
                 self.wl_copy(copy_value);
                 true
             }
-            ItemAction::ClipEntry { .. } => {
+            ItemAction::Snippet(_) | ItemAction::ClipEntry { .. } => {
                 self.activate(self.selected, false);
                 true
             }
@@ -265,7 +265,7 @@ impl LauncherState {
                 !matches!(req, AsyncRequest::SetLevel { kind: k, .. } if *k == kind)
             });
             let label = if kind == LevelKind::Volume { "Volume change" } else { "Brightness change" };
-            let ticket = self.effects.begin(kind.into(), label);
+            let ticket = self.effects.begin_control(kind.into(), label);
             self.pending_requests.push(AsyncRequest::SetLevel { ticket, kind, value: val });
 
             let keep_key = self.items.get(self.selected).map(|i| i.key.clone());
@@ -293,7 +293,7 @@ impl LauncherState {
 
     pub fn toggle_mute(&mut self, mic: bool) {
         if self.effects.busy(Lane::Volume) { return; }
-        let ticket = self.effects.begin(Lane::Volume, if mic { "Microphone change" } else { "Mute change" });
+        let ticket = self.effects.begin_control(Lane::Volume, if mic { "Microphone change" } else { "Mute change" });
         self.pending_requests.push(AsyncRequest::ToggleMute { ticket, mic });
     }
 
@@ -305,7 +305,15 @@ impl LauncherState {
             self.connecting_wifi = None;
             self.failed_wifi = None;
         }
-        let ticket = self.effects.begin(Lane::System, effects::operation(&action));
+        let operation = effects::operation(&action);
+        let ticket = match &action {
+            SystemAction::PowerSet(_) | SystemAction::WifiToggle | SystemAction::WifiEnable
+            | SystemAction::BtToggle | SystemAction::BtEnable | SystemAction::MediaPrevious
+            | SystemAction::MediaTogglePlaying | SystemAction::MediaNext => {
+                self.effects.begin_control(Lane::System, operation)
+            }
+            _ => self.effects.begin(Lane::System, operation),
+        };
         self.pending_requests.push(AsyncRequest::SystemAction {
             epoch: self.effects.system_epoch, ticket: Some(ticket), wifi_epoch: self.wifi_epoch, action, snapshot,
         });
@@ -348,10 +356,44 @@ impl LauncherState {
             }
         }
         self.armed.clear();
-        if !self.dashboard() && !(shift && matches!(item.action, ItemAction::SshConnect { .. })) {
-            self.learn_selection(&item);
+        let selection = if self.dashboard() || (shift && matches!(item.action, ItemAction::SshConnect { .. })) {
+            None
+        } else {
+            self.selection_record(&item)
+        };
+        let usage = match &item.action {
+            ItemAction::LaunchApp(a) if !self.qs.privacy => Some(a.id.clone()),
+            ItemAction::FocusWindow { app: Some(a), .. } if shift && !self.qs.privacy => Some(a.id.clone()),
+            _ => None,
+        };
+        let before = self.pending_requests.len();
+        self.dispatch_item(item, shift);
+        let ticket = self.pending_requests.iter().skip(before).find_map(|request| match request {
+            AsyncRequest::Launch(t, ..) | AsyncRequest::FocusWindow(t, _)
+            | AsyncRequest::RexCreate { ticket: t, .. } => Some(*t),
+            _ => None,
+        });
+        if let Some(ticket) = ticket {
+            self.pending_learning = Some((ticket, selection, usage));
+        } else if let Some(record) = selection {
+            self.learn_selection(record);
         }
+    }
 
+    pub(crate) fn finish_launch(&mut self, ticket: effects::Ticket, ok: bool) {
+        if !self.pending_learning.as_ref().is_some_and(|(t, ..)| *t == ticket) { return; }
+        let Some((_, selection, usage)) = self.pending_learning.take() else { return };
+        if !ok || self.qs.privacy { return; }
+        if let Some(id) = usage { self.apps.bump_usage(&id); }
+        if let Some(record) = selection { self.learn_selection(record); }
+    }
+
+    fn focus_window(&mut self, id: u64) {
+        let ticket = self.effects.begin_handoff(Lane::Launch, "Focus window");
+        self.pending_requests.push(AsyncRequest::FocusWindow(ticket, id));
+    }
+
+    fn dispatch_item(&mut self, item: super::LauncherItem, shift: bool) {
         match item.action {
             ItemAction::None => {}
             ItemAction::EnterPrefix(pref) => {
@@ -359,8 +401,7 @@ impl LauncherState {
             }
             ItemAction::FocusWindow { win_id, app } => {
                 if !shift || app.is_none() {
-                    self.niri.focus_window(win_id);
-                    self.close();
+                    self.focus_window(win_id);
                 } else if let Some(a) = app {
                     self.launch_app(&a);
                 }
@@ -372,14 +413,20 @@ impl LauncherState {
                 let ticket = if (target, func) == ("panels", "open") {
                     self.effects.begin_handoff(Lane::Shell, "Open panel")
                 } else {
-                    self.effects.begin(Lane::Shell, "Shell request")
+                    self.effects.begin_control(Lane::Shell, "Shell request")
                 };
                 self.pending_requests.push(AsyncRequest::Shell { ticket, target, func, args });
             }
             ItemAction::System { action } => self.request_system_action(action),
             ItemAction::SetTheme(id) => {
-                let ticket = self.effects.begin(Lane::Theme, "Theme change");
+                let ticket = self.effects.begin_control(Lane::Theme, "Theme change");
                 self.pending_requests.push(AsyncRequest::Theme(ticket, id));
+            }
+            ItemAction::Snippet(name) => {
+                if !self.qs.privacy && let Some(template) = self.prefs.snippets.get(&name) {
+                    let ticket = self.effects.begin(Lane::Clipboard, "Copy");
+                    self.pending_requests.push(AsyncRequest::CopySnippet(ticket, template.clone()));
+                }
             }
             ItemAction::CopyValue(v) => {
                 self.wl_copy(&v);
@@ -453,8 +500,7 @@ impl LauncherState {
                     && let Some(wid) = entry.window_id
                     && niri.windows.contains_key(&wid)
                 {
-                    self.niri.focus_window(wid);
-                    self.close();
+                    self.focus_window(wid);
                     return;
                 }
                 if !shift
@@ -463,7 +509,7 @@ impl LauncherState {
                         .iter()
                         .find(|w| w.name.as_deref() == Some("code"))
                 {
-                    self.niri.focus_workspace(ws.id);
+                    self.pending_requests.push(AsyncRequest::PrepareFocus(crate::niri::Focus::Workspace(ws.id)));
                 }
                 let mut cmd = vec![
                     self.cfg.terminal_bin.clone(),
@@ -496,13 +542,13 @@ impl LauncherState {
                         .values()
                         .find(|w| w.app_id.as_deref() == Some("dev.shuv.rex-rune"))
                     {
-                        self.niri.focus_window(w.id);
+                        self.pending_requests.push(AsyncRequest::PrepareFocus(crate::niri::Focus::Window(w.id)));
                     } else if let Some(ws) = niri
                         .workspaces
                         .iter()
                         .find(|w| w.name.as_deref() == Some("code"))
                     {
-                        self.niri.focus_workspace(ws.id);
+                        self.pending_requests.push(AsyncRequest::PrepareFocus(crate::niri::Focus::Workspace(ws.id)));
                     }
                 }
                 let mut cmd = vec![self.cfg.rex_rune_bin.clone()];
@@ -528,13 +574,13 @@ impl LauncherState {
                         .values()
                         .find(|w| w.app_id.as_deref() == Some("dev.shuv.rex-rune"))
                     {
-                        self.niri.focus_window(w.id);
+                        self.pending_requests.push(AsyncRequest::PrepareFocus(crate::niri::Focus::Window(w.id)));
                     } else if let Some(ws) = niri
                         .workspaces
                         .iter()
                         .find(|w| w.name.as_deref() == Some("code"))
                     {
-                        self.niri.focus_workspace(ws.id);
+                        self.pending_requests.push(AsyncRequest::PrepareFocus(crate::niri::Focus::Workspace(ws.id)));
                     }
                 }
                 let is_local = host_label == "local";
@@ -598,11 +644,11 @@ impl LauncherState {
                 self.toggle_mute(true);
             }
             ItemAction::AudioSelectOutput { id } => {
-                let ticket = self.effects.begin(Lane::Volume, "Audio output change");
+                let ticket = self.effects.begin_control(Lane::Volume, "Audio output change");
                 self.pending_requests.push(AsyncRequest::SelectAudioOutput { ticket, id });
             }
             ItemAction::DisplaySetRefresh { rate } => {
-                let ticket = self.effects.begin(Lane::Display, "Refresh rate change");
+                let ticket = self.effects.begin_control(Lane::Display, "Refresh rate change");
                 self.pending_requests.push(AsyncRequest::SetDisplayRefresh {
                     ticket, info: self.display.clone(), rate,
                 });
@@ -648,7 +694,6 @@ impl LauncherState {
     }
 
     fn launch_app(&mut self, app: &DesktopApp) {
-        if !self.qs.privacy { self.apps.bump_usage(&app.id); }
         if app.terminal {
             let mut cmd = vec![self.cfg.terminal_bin.clone(), "-e".into()];
             cmd.extend(app.command.clone());

@@ -224,30 +224,37 @@ impl AppStore {
             return;
         }
         let valid_ids: HashSet<&str> = apps.iter().map(|a| a.id.as_str()).collect();
-        let next = if let Ok(mut g) = self.usage.write() {
+        if let Ok(mut g) = self.usage.write() {
             let map = Arc::make_mut(&mut *g);
             let before = map.len();
             map.retain(|id, _| valid_ids.contains(id.as_str()));
             if map.len() == before {
                 return;
             }
-            map.clone()
         } else {
             return;
         };
         if persist {
-            self.write_usage_async(next);
+            self.write_usage_async();
         }
     }
 
-    fn write_usage_async(&self, counts: HashMap<String, u32>) {
-        let path = self.usage_path.clone();
+    fn write_usage_async(&self) {
+        let store = self.clone();
         thread::spawn(move || {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
+            // Take the snapshot after acquiring the writer lock: even a late
+            // thread sees the newest counts, never its original stale copy.
+            static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+            let path = &store.usage_path;
+            if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+            let counts = (*store.snapshot_usage()).clone();
             if let Ok(json) = serde_json::to_string_pretty(&UsageFile { counts }) {
-                let _ = fs::write(&path, json);
+                let tmp = path.with_added_extension(format!("{}.tmp", std::process::id()));
+                if let Err(e) = fs::write(&tmp, json).and_then(|_| fs::rename(&tmp, path)) {
+                    let _ = fs::remove_file(tmp);
+                    eprintln!("Dasi cannot save app usage: {e}");
+                }
             }
         });
     }
@@ -267,14 +274,13 @@ impl AppStore {
     }
 
     pub fn bump_usage(&self, app_id: &str) {
-        let next = if let Ok(mut g) = self.usage.write() {
+        if let Ok(mut g) = self.usage.write() {
             let map = Arc::make_mut(&mut *g);
             *map.entry(app_id.to_string()).or_insert(0) += 1;
-            map.clone()
         } else {
             return;
         };
-        self.write_usage_async(next);
+        self.write_usage_async();
     }
 
     pub fn lookup_by_app_id(&self, app_id: &str) -> Option<DesktopApp> {

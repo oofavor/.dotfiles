@@ -17,7 +17,7 @@ impl Renderer {
         frame: &crate::motion::Frame,
     ) {
         let ox = SHADOW_PAD_X as f32;
-        let oy = SHADOW_PAD_TOP as f32;
+        let oy = (SHADOW_PAD_TOP + layout.input_y) as f32;
         let sw = layout.sheet_w as f32;
         let t = state.theme;
         let armed = !state.armed.is_empty();
@@ -25,7 +25,13 @@ impl Renderer {
         let placeholder_col = t.dim;
         let input_h = INPUT_H as f32;
         let cy = oy + input_h * 0.5;
-        let mut input_right = ox + sw - 16.;
+        let (actions, trailing) = layout.input_controls(state.has_actions);
+        let mut input_right = trailing.x + trailing.w;
+        if let Some(rect) = actions {
+            let fill = if state.hovered_actions { 0.14 } else { 0.06 };
+            fill_rounded_rect(pixmap, scale, rect.x, rect.y, rect.w, rect.h, 8., t.fg.alpha(fill));
+            self.draw_icon_centered(pixmap, scale, "more_horiz", 21., rect.x + rect.w / 2., cy, t.fg);
+        }
 
         // Integrated Shortcut Help header: eliminates dual stacked search bars.
         if state.sheet.show_help {
@@ -276,12 +282,7 @@ impl Renderer {
         }
 
         if state.pending_network.is_some() {
-            let eye_rect = LogicalRect {
-                x: input_right - 26.0,
-                y: oy + (input_h - 26.0) * 0.5,
-                w: 26.0,
-                h: 26.0,
-            };
+            let eye_rect = trailing;
             self.draw_icon_centered(
                 pixmap,
                 scale,
@@ -298,12 +299,7 @@ impl Renderer {
             input_right = eye_rect.x - 8.0;
         } else {
             if !state.input.is_empty() && state.action_notice.is_none() {
-                let clr_rect = LogicalRect {
-                    x: input_right - 26.0,
-                    y: oy + (input_h - 26.0) * 0.5,
-                    w: 26.0,
-                    h: 26.0,
-                };
+                let clr_rect = trailing;
                 if state.hovered_clear {
                     fill_rounded_rect(
                         pixmap,
@@ -326,6 +322,16 @@ impl Renderer {
                     (if state.hovered_clear { t.fg } else { t.dim }).alpha(frame.clear),
                 );
                 input_right = clr_rect.x - 8.0;
+            }
+
+            if let Some(position) = state.result_position(layout.sheet_w, layout.max_rows) {
+                let width = self.measure_text(scale, &position, &sans, 12., Weight::NORMAL, None);
+                input_right -= width + 2.;
+                self.draw_text(
+                    pixmap, scale, &position, &sans, 12., Weight::NORMAL, Style::Normal,
+                    None, t.dim.mix(t.fg, 0.28), input_right, cy - 7.5, width + 2., false,
+                );
+                input_right -= 12.;
             }
 
             if !state.sheet.items.is_empty()
@@ -488,7 +494,8 @@ impl Renderer {
                 true,
             );
         } else if state.input.is_empty() {
-            let ph_x = if show_main_caret { cx + 3.0 } else { cx };
+            // Reserve the caret gap even when Actions takes focus. Dashboard has no caret.
+            let ph_x = if state.sheet.dashboard { cx } else { cx + 3.0 };
             let ph_w = (input_right - ph_x).max(24.0);
             let full_ph = state.placeholder.as_str();
             let placeholder = if self.measure_text(

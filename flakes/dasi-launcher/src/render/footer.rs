@@ -22,7 +22,7 @@ impl Renderer {
         let h = FOOTER_H as f32;
         let cy = y + h * 0.5;
         let armed = !state.armed.is_empty();
-        let panel = state.panel.as_ref().filter(|_| frame.panel_alpha >= 0.35);
+        let panel = state.panel.as_ref();
         // Full-span 1px hairline matching the header divider.
         fill_rect(
             pixmap,
@@ -117,7 +117,7 @@ impl Renderer {
             && layout.file_scroll_limit(content) == 0
         {
             hint = if state.can_step_back {
-                "Esc  Back".into()
+                "Ctrl+H  Back".into()
             } else {
                 String::new()
             };

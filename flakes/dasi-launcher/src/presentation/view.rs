@@ -13,6 +13,11 @@ pub(crate) use crate::state::{
 };
 use std::borrow::Cow;
 fn group_title(state: &Rows, item: &LauncherItem) -> &'static str {
+    if state.file_results {
+        return if item.kind == ItemKind::File || item.key == "files:more" { "Files" }
+            else if matches!(item.action, ItemAction::WebSearch(_)) { "Web" }
+            else { "Results" };
+    }
     if state.controls {
         item.destination().map_or("Commands", |c| c.group)
     } else if state.favorites.contains(&item.key)
@@ -34,14 +39,21 @@ fn group_title(state: &Rows, item: &LauncherItem) -> &'static str {
 }
 
 fn grouped(state: &LauncherState) -> bool {
-    state.arg().is_empty() && (state.mode() == Mode::Search || state.controls_root())
+    // Reserve the first heading before the file worker replies. Dropping and
+    // reinserting it on every keystroke shifts the selected row by 24 px.
+    match state.mode() {
+        Mode::Search => state.arg().is_empty() || (state.file_worker && state.prefs.global_files),
+        _ => state.arg().is_empty() && state.controls_root(),
+    }
 }
 
 // Project only requested rows. A 4000-file result set must not allocate 4000 views.
 pub struct Rows<'a> {
     rows: &'a [LauncherItem],
     controls: bool,
+    file_results: bool,
     favorites: &'a [String],
+    shortcuts: Option<&'a crate::preferences::Preferences>,
 }
 impl<'a> Rows<'a> {
     pub fn len(&self) -> usize {
@@ -63,6 +75,12 @@ impl<'a> Rows<'a> {
         RowView::new(&self.rows[i])
     }
 }
+#[derive(Debug, PartialEq, Eq)]
+pub enum ControlMark {
+    Choice(bool),
+    Switch(bool),
+}
+
 pub struct RowView<'a> {
     pub name: &'a String,
     pub body: &'a String,
@@ -157,7 +175,7 @@ pub struct ChoiceView<'a> {
     pub shortcut: &'static str,
     pub icon: &'static str,
     pub danger: bool,
-    pub meta: bool,
+    pub group: &'static str,
 }
 impl<'a> PanelView<'a> {
     fn new(p: &'a ActionPanel) -> Self {
@@ -179,7 +197,7 @@ impl<'a> PanelView<'a> {
             shortcut: c.shortcut,
             icon: c.icon,
             danger: c.danger,
-            meta: c.is_launcher_meta(),
+            group: c.group(),
         })
     }
     pub fn has_parent(&self) -> bool {
@@ -195,10 +213,12 @@ impl<'a> PanelView<'a> {
         self.menu.viewport_start(n)
     }
 }
-type Binding = (&'static str, &'static str, &'static str);
+type Binding<'a> = (&'static str, &'a str, &'a str);
 /// All inputs to sheet sizing and scrolling. In particular this projection doesn't
 /// allocate labels, shape text, inspect icons or collect help bindings on a caret tick.
 pub struct SheetView<'a> {
+    pub spec: crate::experience::SheetSpec,
+    pub grid: Option<crate::experience::GridSpec>,
     pub items: Rows<'a>,
     pub grouped: bool,
     pub bar_offset: i32,
@@ -220,11 +240,16 @@ pub struct SheetView<'a> {
 impl<'a> SheetView<'a> {
     pub fn new(s: &'a LauncherState) -> Self {
         let controls_root = s.controls_root();
+        let policy = s.screen_policy();
         Self {
+            spec: policy.sheet,
+            grid: policy.grid,
             items: Rows {
                 rows: &s.items,
                 controls: controls_root,
+                file_results: s.mode() == Mode::Search && !s.arg().is_empty(),
                 favorites: &s.prefs.favorites,
+                shortcuts: (!s.qs.privacy && (s.mode() == Mode::Search || controls_root)).then_some(&s.prefs),
             },
             grouped: grouped(s),
             bar_offset: s.bar_offset(),
@@ -252,8 +277,14 @@ pub struct LauncherView<'a> {
     pub hovered_back: bool,
     pub hovered_clear: bool,
     pub hovered_eye: bool,
+    pub hovered_actions: bool,
     pub show_password: bool,
     pub shell_online: bool,
+    wifi_enabled: bool,
+    bluetooth_enabled: bool,
+    night_light: bool,
+    caffeine: bool,
+    dnd: bool,
     pub scanning_wifi: bool,
     pub discovering_bt: bool,
     pub cursor: usize,
@@ -291,13 +322,41 @@ pub struct LauncherView<'a> {
     pub muted: bool,
     pub online: [bool; 3],
     levels: [Option<(LevelKind, u8)>; 2],
-    pub help_bindings: Vec<Binding>,
+    pub help_bindings: Vec<Binding<'a>>,
     pub clip_preview: Option<&'a (String, Option<DecodedImage>)>,
     pub file_content: Option<&'a FilePreviewContent>,
     pub clip_thumbs: Option<&'a std::collections::HashMap<String, DecodedImage>>,
     icons: &'a std::sync::RwLock<std::collections::HashMap<String, Option<DecodedImage>>>,
 }
 impl<'a> LauncherView<'a> {
+    /// Only stable, scrollable result sets need a position indicator.
+    pub fn result_position(&self, width: i32, capacity: usize) -> Option<String> {
+        let s = &self.sheet;
+        let count = s.items.len();
+        (width >= 560 && count > capacity && s.selected < count
+            && !s.dashboard && !s.show_help && !s.prompt && self.panel.is_none()
+            && self.action_notice.is_none() && self.armed.is_empty()
+            && !self.is_loading && !self.scanning_wifi && !self.discovering_bt)
+            .then(|| format!("{} / {count}", s.selected + 1))
+    }
+
+    pub fn control_mark(&self, row: &RowView) -> Option<ControlMark> {
+        use crate::system::SystemAction;
+        use ControlMark::{Choice, Switch};
+        Some(match &row.source.action {
+            ItemAction::System { action: SystemAction::PowerSet(_) }
+            | ItemAction::SetTheme(_)
+            | ItemAction::AudioSelectOutput { .. }
+            | ItemAction::DisplaySetRefresh { .. } => Choice(row.active),
+            ItemAction::System { action: SystemAction::WifiToggle | SystemAction::WifiEnable } => Switch(self.wifi_enabled),
+            ItemAction::System { action: SystemAction::BtToggle | SystemAction::BtEnable } => Switch(self.bluetooth_enabled),
+            ItemAction::QsCall { target: "toggles", func: "nightLight", .. } => Switch(self.night_light),
+            ItemAction::QsCall { target: "toggles", func: "caffeine", .. } => Switch(self.caffeine),
+            ItemAction::QsCall { target: "notifications", func: "toggleDnd", .. } => Switch(self.dnd),
+            _ => return None,
+        })
+    }
+
     pub fn icon(&self, name: &str) -> Option<DecodedImage> {
         if name.is_empty() {
             return None;
@@ -318,7 +377,7 @@ impl<'a> LauncherView<'a> {
                 .get(s.selected)
                 .and_then(|r| s.file_previews.get(r.file_path()?))
         };
-        let (password, password_cursor) = if s.show_password {
+        let (password, password_cursor) = if s.show_password && !privacy {
             (Cow::Borrowed(s.password.as_str()), s.password_cursor)
         } else {
             (
@@ -332,8 +391,14 @@ impl<'a> LauncherView<'a> {
             hovered_back: s.hovered_back,
             hovered_clear: s.hovered_clear,
             hovered_eye: s.hovered_eye,
-            show_password: s.show_password,
+            hovered_actions: s.hovered_actions,
+            show_password: s.show_password && !privacy,
             shell_online: s.shell_online,
+            wifi_enabled: s.sys.wifi.enabled,
+            bluetooth_enabled: s.sys.bluetooth.enabled,
+            night_light: s.qs.toggles.night_light,
+            caffeine: s.qs.toggles.caffeine,
+            dnd: s.qs.toggles.dnd,
             scanning_wifi: s.scanning_wifi,
             discovering_bt: s.discovering_bt,
             cursor: s.cursor,
@@ -371,7 +436,7 @@ impl<'a> LauncherView<'a> {
             },
 
             panel: s.panel.as_ref().map(PanelView::new),
-            pending_network: s.pending_network.as_deref(),
+            pending_network: s.pending_network.as_deref().map(|name| if privacy { "Wi-Fi" } else { name }),
             action_notice: s.action_notice.as_ref().filter(|_| !privacy).map(|n| {
                 if n.summary.is_empty() {
                     n.sender.as_str()
@@ -403,12 +468,20 @@ impl<'a> LauncherView<'a> {
 }
 
 pub fn row_metadata<'a>(
-    state: &LauncherView,
+    state: &'a LauncherView,
     item: &'a RowView,
     uniform_kind: bool,
     is_notice_unread: bool,
 ) -> &'a str {
     let in_control_sub = state.sheet.mode == Mode::Controls && !state.sheet.controls_root;
+    if !is_notice_unread && let Some(prefs) = state.sheet.items.shortcuts {
+        if !item.source.key.is_empty() && let Some(alias) = prefs.shortcut_for(&item.source.key) {
+            return alias;
+        }
+        if item.kind == ItemKind::Mode && !item.source.prefix.is_empty() {
+            return item.source.prefix.trim();
+        }
+    }
     let metadata: &str = if is_notice_unread {
         ""
     } else {

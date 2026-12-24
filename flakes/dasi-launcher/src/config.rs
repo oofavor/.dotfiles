@@ -20,6 +20,7 @@ impl Rgba {
 
     pub fn from_hex(s: &str) -> Self {
         let hex = s.trim().trim_start_matches('#');
+        if !hex.bytes().all(|c| c.is_ascii_hexdigit()) { return Self::new(0, 0, 0, 255); }
         if hex.len() == 6 {
             let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
             let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0);
@@ -281,7 +282,6 @@ pub struct AppConfig {
     pub lock_command: String,
     pub terminal_bin: String,
     pub editor_bin: String,
-    pub fd_bin: String,
     pub rex_bin: String,
     pub rex_rune_bin: String,
     pub internal_output: String,
@@ -297,16 +297,18 @@ pub fn install_visual_catalog() {
     LOADED_SWATCHES.set(fixtures).expect("install fixture before loading config");
 }
 
+pub fn socket_path(variable: &str, name: &str) -> PathBuf {
+    env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into())).join(name)
+    })
+}
+
 impl AppConfig {
     pub fn load() -> Self {
         let home = env::var("HOME").unwrap_or_else(|_| "/tmp".into());
         let xdg_config = env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| format!("{home}/.config"));
         let xdg_state =
             env::var("XDG_STATE_HOME").unwrap_or_else(|_| format!("{home}/.local/state"));
-        let runtime_dir = PathBuf::from(
-            env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into()),
-        );
-
         let env_or = |var: &str, fallback: &str| -> String {
             if let Ok(v) = env::var(var)
                 && !v.is_empty()
@@ -331,8 +333,8 @@ impl AppConfig {
         let usage_file = PathBuf::from(&xdg_state).join("dasi-launcher/usage.json");
 
         Self {
-            launcher_sock: runtime_dir.join("dasi-launcher.sock"),
-            qs_sock: runtime_dir.join("dasi-qs.sock"),
+            launcher_sock: socket_path("DASI_LAUNCHER_SOCK", "dasi-launcher.sock"),
+            qs_sock: socket_path("DASI_QS_SOCK", "dasi-qs.sock"),
             theme_file: PathBuf::from(env_or(
                 "DASI_THEME_FILE",
                 &format!("{xdg_config}/theme/current.json"),
@@ -360,7 +362,6 @@ impl AppConfig {
                 .filter(|s| !s.is_empty())
                 .or_else(|| env::var("EDITOR").ok().filter(|s| !s.is_empty()))
                 .unwrap_or_else(|| "nvim".into()),
-            fd_bin: env_or("DASI_FD", "fd"),
             rex_bin: env_or("DASI_REX", "rex"),
             rex_rune_bin: env_or("DASI_REX_RUNE", "rex-rune"),
             internal_output: env_or("DASI_INTERNAL_OUTPUT", ""),
@@ -375,4 +376,12 @@ impl AppConfig {
             .unwrap_or("DUMP.md")
             .to_string()
     }
+}
+
+#[test]
+fn colors_reject_invalid_utf8_boundaries() {
+    for invalid in ["#€", "#€€", "#ffzzff"] {
+        assert_eq!(Rgba::from_hex(invalid), Rgba::new(0, 0, 0, 255));
+    }
+    assert_eq!(Rgba::from_hex("#abc"), Rgba::new(170, 187, 204, 255));
 }

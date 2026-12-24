@@ -43,6 +43,40 @@ in
   config = lib.mkIf config.ofavor.desktop.enable {
     programs.dasi-launcher = {
       enable = true;
+      globalFiles = true;
+      snippets = {
+        "ISO date" = "{date}";
+        "Meeting notes" = "## {date} {time}\n\n- Decisions: \n- Next steps: ";
+      };
+      compositorKeys = let keys = lib.importJSON ./niri/keys.json; in {
+        ${keys.search} = "Search";
+        ${keys.searchAlt} = "Search";
+        ${keys.dashboard} = "Dashboard";
+        ${keys.connectors} = "Controls";
+        ${keys.clipboard} = "Clipboard history";
+        ${keys.emoji} = "Symbols & emoji";
+        ${keys.themes} = "Themes";
+        ${keys.projects} = "Tmux projects";
+        ${keys.ssh} = "SSH";
+        ${keys.notifications} = "Notifications";
+      };
+      commands.dotfiles = {
+        id = "open-dotfiles";
+        name = "Open Dotfiles";
+        icon = "folder";
+        keywords = [ "nix" "configuration" ];
+        argv = [ "${lib.getExe' pkgs.xdg-utils "xdg-open"}" "${config.home.homeDirectory}/.dotfiles" ];
+      };
+      quicklinks = {
+        gh = {
+          name = "GitHub search";
+          destination = "https://github.com/search?q={query}";
+        };
+        downloads = {
+          name = "Downloads folder";
+          destination = config.xdg.userDirs.download or "${config.home.homeDirectory}/Downloads";
+        };
+      };
       webOpenCommand = [
         "${pkgs.python3}/bin/python3"
         (toString zenSearch)

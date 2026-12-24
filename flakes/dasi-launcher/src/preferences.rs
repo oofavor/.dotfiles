@@ -14,12 +14,40 @@ pub struct WebEngine {
     pub url: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum CustomCommand {
+    Legacy(Vec<String>),
+    Named {
+        id: String, name: String, argv: Vec<String>,
+        #[serde(default)] icon: String,
+        #[serde(default)] keywords: Vec<String>,
+        #[serde(default)] confirm: bool,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Quicklink {
+    pub name: String,
+    pub destination: String,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Config {
+    #[serde(rename = "globalFiles")]
+    global_files: bool,
+    snippets: BTreeMap<String, String>,
+    #[serde(rename = "compositorKeys")]
+    compositor_keys: BTreeMap<String, String>,
+    quicklinks: BTreeMap<String, Quicklink>,
+    #[serde(rename = "fileExcludes")]
+    file_excludes: Vec<String>,
+    #[serde(rename = "fileRoots")]
+    file_roots: Vec<String>,
     favorites: Vec<String>,
     aliases: HashMap<String, String>,
-    commands: BTreeMap<String, Vec<String>>,
+    commands: BTreeMap<String, CustomCommand>,
     vault: BTreeMap<String, String>,
     #[serde(rename = "webOpenCommand")]
     web_open_command: Vec<String>,
@@ -32,6 +60,18 @@ struct Config {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    #[serde(skip)]
+    pub global_files: bool,
+    #[serde(skip)]
+    pub snippets: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub compositor_keys: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub quicklinks: BTreeMap<String, Quicklink>,
+    #[serde(skip)]
+    pub file_excludes: Vec<String>,
+    #[serde(skip)]
+    pub file_roots: Vec<String>,
     pub favorites: Vec<String>,
     configured: Vec<String>,
     pub hidden: HashSet<String>,
@@ -39,7 +79,7 @@ pub struct Preferences {
     #[serde(skip)]
     pub managed: HashMap<String, String>,
     #[serde(skip)]
-    pub commands: BTreeMap<String, Vec<String>>,
+    pub commands: BTreeMap<String, CustomCommand>,
     #[serde(skip)]
     pub vault: BTreeMap<String, String>,
     #[serde(skip)]
@@ -61,6 +101,32 @@ pub fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Only learned scores are frozen. Explicit pins, aliases and hiding stay live.
+#[derive(Default)]
+pub(crate) struct Ranking {
+    base: HashMap<String, f64>,
+    queries: HashMap<String, HashMap<String, f64>>,
+}
+
+impl Ranking {
+    pub(crate) fn score(&self, id: &str, query: &str) -> Option<f64> {
+        let base = *self.base.get(id)?;
+        let bonus = self.queries.get(query).and_then(|scores| scores.get(id)).copied().unwrap_or_default();
+        Some((base + bonus).ln_1p() * 3.)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.base.is_empty()
+    }
+
+    pub(crate) fn reset(&mut self, id: &str) {
+        self.base.remove(id);
+        for scores in self.queries.values_mut() {
+            scores.remove(id);
+        }
+    }
 }
 
 impl Preferences {
@@ -96,7 +162,17 @@ impl Preferences {
     }
 
     fn configure(&mut self, config: Config) {
+        self.global_files = config.global_files;
+        self.snippets = config.snippets;
+        self.file_roots = config.file_roots;
+        self.file_excludes = config.file_excludes;
         self.commands = config.commands;
+        self.compositor_keys = config.compositor_keys;
+        self.quicklinks = config.quicklinks.into_iter().filter(|(k, v)| {
+            !k.is_empty() && !k.contains(char::is_whitespace) && !v.name.trim().is_empty()
+                && (v.destination.starts_with("https://") ||
+                    (v.destination.starts_with('/') && !v.destination.contains("{query}")))
+        }).map(|(k, v)| (k.to_lowercase(), v)).collect();
         self.vault = config.vault;
         self.web_open_command = config.web_open_command;
         self.web_engines = config.web_engines.into_iter()
@@ -148,6 +224,16 @@ impl Preferences {
         self.managed.get(q).or_else(|| self.aliases.get(q))
     }
 
+    pub fn configured_pin(&self, id: &str) -> bool {
+        self.configured.iter().any(|key| key == id)
+    }
+
+    pub fn shortcut_for(&self, id: &str) -> Option<&str> {
+        self.managed.iter().filter(|(_, key)| key.as_str() == id).map(|(k, _)| k.as_str()).min()
+            .or_else(|| self.aliases.iter().filter(|(alias, key)| key.as_str() == id && !self.managed.contains_key(*alias))
+                .map(|(k, _)| k.as_str()).min())
+    }
+
     pub fn needs_ssh(&self) -> bool {
         self.favorites
             .iter()
@@ -178,23 +264,25 @@ impl Preferences {
         self.recent.truncate(128);
     }
 
-    pub fn boosts(&self, q: &str, time: u64, usage: &HashMap<String, u32>) -> HashMap<String, f64> {
+    pub(crate) fn ranking(&self, time: u64, usage: &HashMap<String, u32>) -> Ranking {
         let decay = |t| 0.5_f64.powf(time.saturating_sub(t) as f64 / (14. * 86400.));
-        let mut scores = HashMap::new();
+        let mut ranking = Ranking::default();
         for (app, &count) in usage {
             let id = format!("app:{app}");
             if !self.reset.contains(&id) {
-                scores.insert(id, (count as f64).ln_1p().min(3.) * decay(self.since));
+                ranking.base.insert(id, (count as f64).ln_1p().min(3.) * decay(self.since));
             }
         }
         for (id, query, when) in &self.recent {
-            let weight = if !q.is_empty() && q == query { 10. } else { 1. };
-            *scores.entry(id.clone()).or_default() += weight * decay(*when);
+            let weight = decay(*when);
+            *ranking.base.entry(id.clone()).or_default() += weight;
+            if !query.is_empty() {
+                // An exact query gets ten times the normal history weight.
+                let scores = ranking.queries.entry(query.clone()).or_default();
+                *scores.entry(id.clone()).or_default() += 9. * weight;
+            }
         }
-        for score in scores.values_mut() {
-            *score = score.ln_1p() * 3.;
-        }
-        scores
+        ranking
     }
 }
 
@@ -208,18 +296,23 @@ impl LauncherItem {
 }
 
 impl LauncherState {
+    pub(crate) fn reset_ranking(&mut self, id: &str) {
+        self.prefs.reset(id);
+        self.ranking.reset(id);
+    }
+
     pub fn save_preferences(&mut self) {
         self.pending_requests
             .push(AsyncRequest::SavePreferences(Box::new(self.prefs.clone())));
     }
 
-    pub fn learn_selection(&mut self, item: &LauncherItem) {
+    pub(crate) fn selection_record(&self, item: &LauncherItem) -> Option<(String, String)> {
         if self.qs.privacy
             || !item.personal()
             || item.key.starts_with("ssh:")
             || item.key.starts_with("rex:remote:")
         {
-            return;
+            return None;
         }
         let q = self.arg().to_lowercase();
         // Keep only recognizable root searches, never titles, paths or free-form input.
@@ -235,7 +328,12 @@ impl LauncherState {
         } else {
             ""
         };
-        self.prefs.record(&item.key, query, now());
+        Some((item.key.clone(), query.to_owned()))
+    }
+
+    pub(crate) fn learn_selection(&mut self, (key, query): (String, String)) {
+        if self.qs.privacy { return; }
+        self.prefs.record(&key, &query, now());
         self.save_preferences();
     }
 }
@@ -249,14 +347,14 @@ mod tests {
         p.record("app:a", "g", 10);
         p.record("app:a", "g", 11);
         p.record("app:b", "b", 12);
-        let score = |p: &Preferences, q, t| p.boosts(q, t, &HashMap::new())["app:a"];
+        let score = |p: &Preferences, q, t| p.ranking(t, &HashMap::new()).score("app:a", q).unwrap();
         assert!(score(&p, "g", 12) > score(&p, "b", 12));
         assert!(score(&p, "g", 12) > score(&p, "g", 12 + 14 * 86400));
         assert_eq!(p.history(), ["b", "g"]);
         p.reset("app:a");
         assert!(
-            !p.boosts("g", 12, &HashMap::from([("a".into(), 100)]))
-                .contains_key("app:a")
+            p.ranking(12, &HashMap::from([("a".into(), 100)]))
+                .score("app:a", "g").is_none()
         );
         p.hidden.insert("app:b".into());
         assert!(p.history().is_empty());
@@ -301,5 +399,39 @@ mod tests {
         assert_eq!(p.favorites, ["project:local", "mode:@"]);
         p.configure(Config::default());
         assert_eq!(p.favorites, ["project:local"]);
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use crate::state::ItemAction;
+
+    #[test]
+    fn commands_and_links_preserve_argument_boundaries() {
+        let mut s = LauncherState::fixture();
+        let cfg = serde_json::from_str(r#"{
+            "commands": {
+                "Legacy": ["old"],
+                "new": {"id":"stable", "name":"Rename me", "keywords":["zebra"],
+                        "argv":["demo", "a b"], "confirm":true}
+            },
+            "quicklinks": {
+                "docs":{"name":"Docs", "destination":"https://example.org/{query}"},
+                "work":{"name":"Work", "destination":"/mock/a b"}
+            }
+        }"#).unwrap();
+        s.prefs.configure(cfg);
+        s.start("legacy");
+        assert!(s.items.iter().any(|i| i.key == "cmd:custom:Legacy"));
+        s.start("zebra");
+        let row = s.items.iter().find(|i| i.key == "cmd:custom:stable").unwrap();
+        assert!(row.confirm);
+        assert!(matches!(&row.action, ItemAction::ExecDetached(a) if a.as_slice() == ["demo", "a b"]));
+        s.start("docs C++ & café");
+        assert!(matches!(&s.items[0].action, ItemAction::ExecDetached(a)
+            if a.last().unwrap() == "https://example.org/C%2B%2B%20%26%20caf%C3%A9"));
+        s.start("work");
+        assert!(matches!(&s.items[0].action, ItemAction::ExecDetached(a) if a.as_slice() == ["xdg-open", "/mock/a b"]));
     }
 }

@@ -6,7 +6,7 @@ use crate::qs_ipc::QsNotice;
 use crate::sources::{RexEntry, RexHost, SshEntry, TmuxEntry};
 use crate::system::SystemAction;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mode {
     Search,
     Windows,
@@ -78,6 +78,7 @@ pub enum ItemAction {
     },
     SetTheme(String),
     CopyValue(String),
+    Snippet(String),
     ClipEntry {
         line: String,
     },

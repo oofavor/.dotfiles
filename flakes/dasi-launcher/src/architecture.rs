@@ -33,6 +33,9 @@ fn check(path: &Path, forbidden: &[&str]) {
 #[test]
 fn dependency_directions() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for module in ["render", "layout", "presentation", "controller.rs", "wayland/input.rs"] {
+        check(&src.join(module), &["ScreenPolicy"]);
+    }
     let graphics = [
         "render",
         "wayland",
@@ -53,6 +56,7 @@ fn dependency_directions() {
         "presentation",
         "layout",
         "controller.rs",
+        "experience.rs",
         "apps.rs",
         "config.rs",
     ] {

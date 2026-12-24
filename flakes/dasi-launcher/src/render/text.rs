@@ -67,6 +67,15 @@ impl Renderer {
         max_w: f32,
         max_lines: usize,
     ) -> f32 {
+        self.draw_wrapped_lines(pm, scale, text, family, size, color, x, y, max_w, max_lines, false)
+    }
+
+    /// Center each shaped line independently, keeping the same wrapping and ellipsis cache.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_wrapped_lines(
+        &mut self, pm: &mut Pixmap, scale: f32, text: &str, family: &str, size: f32,
+        color: Rgba, x: f32, y: f32, max_w: f32, max_lines: usize, centered: bool,
+    ) -> f32 {
         if text.is_empty() || max_w <= 1.0 || max_lines == 0 {
             return y;
         }
@@ -181,10 +190,12 @@ impl Renderer {
             (arc, cur_y)
         };
 
-        let draw_x = (x * scale).round() as i32;
-        let clip_x = Some(0..((x + max_w) * scale).round() as i32);
+        let left = if centered { (x * scale).round() as i32 } else { 0 };
+        let clip_x = Some(left..((x + max_w) * scale).round() as i32);
         for line in lines.iter() {
             if !line.run.glyphs.is_empty() {
+                let inset = if centered { (max_w * scale - line.run.line_w).max(0.) * 0.5 } else { 0. };
+                let draw_x = (x * scale + inset).round() as i32;
                 draw_cached_run(
                     &mut self.font_system,
                     &mut self.swash_cache,

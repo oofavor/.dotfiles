@@ -1,14 +1,14 @@
 use super::Renderer;
 use super::layout::{
-    DisplayEntry, FIRST_HEADER_H, FOOTER_FADE, LIST_BOTTOM_PAD, INPUT_H, LIST_TOP_PAD,
-    SHADOW_PAD_TOP, SHADOW_PAD_X, SUB_HEADER_H, SheetLayout,
+    DisplayEntry, FIRST_HEADER_H, FOOTER_FADE, LIST_BOTTOM_PAD, LIST_TOP_PAD,
+    SHADOW_PAD_TOP, SUB_HEADER_H, SheetLayout,
 };
 use super::primitives::{
     blit_image_fit, draw_preview_image, draw_icon_tile, draw_wifi_signal_arcs, fill_circle, fill_rounded_rect,
     stroke_rounded_rect,
 };
 use crate::config::Rgba;
-use crate::presentation::{ItemKind, RowView, LauncherView, Mode};
+use crate::presentation::{ControlMark, ItemKind, RowView, LauncherView, Mode};
 use cosmic_text::{Style, Weight};
 use tiny_skia::Pixmap;
 
@@ -21,7 +21,7 @@ impl Renderer {
         scale: f32,
         frame: &crate::motion::Frame,
     ) {
-        let ox = SHADOW_PAD_X as f32;
+        let ox = layout.list_x() as f32;
         let oy = SHADOW_PAD_TOP as f32;
         let sw = layout.sheet_w as f32;
         let t = state.theme;
@@ -29,7 +29,7 @@ impl Renderer {
         let sans = self.sans_family.clone();
 
         // ── 2. Body Area (List Pane + Optional Telescope Split Preview) ──
-        let mut y = oy + (INPUT_H + 1) as f32;
+        let mut y = oy + layout.body_y as f32;
         let list_w = layout.list_w() as f32;
 
         if state.sheet.show_help {
@@ -53,6 +53,42 @@ impl Renderer {
                     true,
                 );
             }
+        } else if let Some(grid) = layout.grid {
+            let font = self.emoji_family.clone();
+            let alpha = frame.content_alpha.clamp(0., 1.);
+            for (i, rect) in grid.cells() {
+                let selected = state.sheet.selected == i;
+                let labeled = grid.spec.content == crate::experience::TileContent::IconLabel;
+                let fill = if selected { t.accent.alpha(0.30 * alpha) }
+                    else { t.fg.alpha(if state.hovered_row == Some(i) { 0.12 * alpha } else { 0.045 * alpha }) };
+                if !labeled || selected || state.hovered_row == Some(i) {
+                    fill_rounded_rect(pixmap, scale, rect.x + 3., rect.y + 3., rect.w - 6., rect.h - 6., 10., fill);
+                }
+                if selected && labeled {
+                    stroke_rounded_rect(pixmap, scale, rect.x + 3.5, rect.y + 3.5, rect.w - 7., rect.h - 7.,
+                        9.5, 1., t.accent.alpha(0.85 * alpha));
+                } else if selected {
+                    fill_rounded_rect(pixmap, scale, rect.x + rect.w * 0.32, rect.y + rect.h - 6., rect.w * 0.36, 2., 1., t.accent.alpha(alpha));
+                }
+                let item = state.sheet.items.at(i);
+                if labeled {
+                    let cx = rect.x + rect.w * 0.5;
+                    let cy = rect.y + rect.h * 0.5 - 18.;
+                    if let Some(img) = state.icon(item.app_icon) {
+                        blit_image_fit(pixmap, scale, &img, cx - 16., cy - 16., 32., 32.);
+                    } else {
+                        let ink = if item.confirm { t.bar_alert } else { t.accent };
+                        self.draw_icon_centered(pixmap, scale, item.fallback_icon(), 26., cx, cy, ink.alpha(alpha));
+                    }
+                    self.draw_wrapped_lines(pixmap, scale, &item.display_title(), &sans, 12.5,
+                        t.fg.alpha(alpha), rect.x + 9., cy + 19., rect.w - 18., 2, true);
+                    continue;
+                }
+                let emoji = item.emoji;
+                let width = self.measure_text(scale, emoji, &font, 23., Weight::NORMAL, None).min(rect.w - 8.);
+                self.draw_text(pixmap, scale, emoji, &font, 23., Weight::NORMAL, Style::Normal, None,
+                    t.fg.alpha(alpha), rect.x + (rect.w - width) / 2., rect.y + (rect.h - 29.) / 2., width + 2., false);
+            }
         } else if !layout.entries.is_empty() {
             y += LIST_TOP_PAD as f32;
             let body_start_y = y;
@@ -60,7 +96,7 @@ impl Renderer {
             let is_answer = state.calculator_answer;
             let uniform_kind = state.sheet.items.uniform();
             let has_scroll = layout.scroll_limit > 0.;
-            let bottom = oy + (layout.footer_y - 1 - LIST_BOTTOM_PAD) as f32;
+            let bottom = oy + (layout.body_y + layout.body_h - LIST_BOTTOM_PAD) as f32;
             let list_h = bottom - body_start_y;
             // Rows draw directly into the sheet. Save just the edge strips so the
             // clip and fade include icons, text and pills without tinting the glass.
@@ -105,7 +141,7 @@ impl Renderer {
                     hy,
                     pill_w,
                     row_h,
-                    10.,
+                    state.sheet.spec.selection_radius,
                     t.fg.alpha(0.05 * frame.hover * content_a),
                 );
             }
@@ -122,10 +158,10 @@ impl Renderer {
                     let bg = if armed && !panel_open {
                         t.bar_alert.alpha(0.20 * sel_content_a)
                     } else {
-                        let base = t.selection().mix(t.accent, 0.04);
+                        let base = t.selection().mix(t.accent, state.sheet.spec.accent_mix);
                         base.alpha((base.a as f32 / 255.0) * sel_a)
                     };
-                    fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, 10., bg);
+                    fill_rounded_rect(pixmap, scale, pill_x, sy, pill_w, row_h, state.sheet.spec.selection_radius, bg);
                     // Clean inset leading stripe matching Action Panel with zero double-edge border noise.
                     let bar_max_h = (row_h - 14.0).max(16.0);
                     let bar_h = bar_max_h * (0.65 + 0.35 * frame.selection_alpha.clamp(0.0, 1.0));
@@ -266,7 +302,7 @@ impl Renderer {
             }
         } else {
             let msg = &state.empty_message;
-            let mid = (y + oy + layout.footer_y as f32) * 0.5;
+            let mid = y + (layout.body_h + 1) as f32 * 0.5;
             let mw = self.measure_text(scale, &msg, &sans, 13.0, Weight::NORMAL, None);
             if mw > sw - 40.0 {
                 self.draw_wrapped_text(
@@ -531,6 +567,33 @@ impl Renderer {
             if is_notice_unread {
                 fill_circle(pixmap, scale, rx - 4.0, ry + row_h * 0.5, 2.8, t.accent);
                 rx -= 14.0;
+            }
+            // Reserve the trailing edge before fitting labels, including shortcut aliases.
+            if rx - lx >= 88.0 && let Some(mark) = state.control_mark(item) {
+                let cy = ry + row_h * 0.5;
+                let alpha = frame.content_alpha.clamp(0.0, 1.0);
+                let accent = t.accent.mix(t.fg, 0.18).alpha(alpha);
+                let quiet = t.dim.mix(t.fg, 0.24).alpha(alpha);
+                match mark {
+                    ControlMark::Choice(active) => {
+                        let ink = if active { accent } else { quiet };
+                        stroke_rounded_rect(pixmap, scale, rx - 14., cy - 7., 14., 14., 7., 1.5, ink);
+                        if active {
+                            fill_circle(pixmap, scale, rx - 7., cy, 3.5, ink);
+                        }
+                        rx -= 22.;
+                    }
+                    ControlMark::Switch(on) => {
+                        if on {
+                            fill_rounded_rect(pixmap, scale, rx - 26., cy - 7., 26., 14., 7., accent);
+                            fill_circle(pixmap, scale, rx - 7., cy, 4.5, t.bg.alpha(alpha));
+                        } else {
+                            stroke_rounded_rect(pixmap, scale, rx - 26., cy - 7., 26., 14., 7., 1.5, quiet);
+                            fill_circle(pixmap, scale, rx - 19., cy, 3.5, quiet);
+                        }
+                        rx -= 34.;
+                    }
+                }
             }
             let metadata = crate::presentation::row_metadata(state, item, uniform_kind, is_notice_unread);
             let (m_fam, m_sz) = (&sans, 12.5);
